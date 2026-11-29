@@ -812,7 +812,18 @@ const CASE_COLUMN_SPECS = [
 	// 回流读取端（cases.reviewImport）按 JSON 数组解析本列，缺了就无法逐条对账。
 	{ key: 'review_findings', header: '逐条发现', width: 40, get: (item) => item.review_findings || '' },
 	{ key: 'reviewer', header: '评审人', width: 12, get: (item) => item.reviewer || '' },
-	{ key: 'gaps', header: '待完善项', width: 40, get: (item) => [...new Set([...(item.gaps || []), ...(item.deferred_items || []).map((d) => (typeof d === 'string' ? d : [d?.field, d?.reason || d?.unresolved].filter(Boolean).join('：')))].filter(Boolean))].join('；') },
+	{ key: 'gaps', header: '待完善项', width: 40, get: (item) => {
+		const baseGaps = [...new Set([...(item.gaps || []), ...(item.deferred_items || []).map((d) => (typeof d === 'string' ? d : [d?.field, d?.reason || d?.unresolved].filter(Boolean).join('：')))].filter(Boolean))];
+		const joined = baseGaps.join('；');
+		for (const note of item._dbc_gap_notes || []) {
+			if (!note) continue;
+			// 若现有待完善项已提到同一信号/报文名则不重复堆叠
+			const sigMatch = /(?:信号|报文)\s+([A-Za-z0-9_]+)/.exec(note)?.[1];
+			if (joined.includes(note) || (sigMatch && joined.includes(sigMatch))) continue;
+			baseGaps.push(note);
+		}
+		return baseGaps.join('；');
+	} },
 	{ key: 'basis', header: '依据说明', width: 40, get: (item) => {
 		const raw = String(item.basis || '').trim();
 		const pageTag = item.prd_page ? `P.${item.prd_page}` : '';

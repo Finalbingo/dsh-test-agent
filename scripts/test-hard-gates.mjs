@@ -2,9 +2,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { parseDbc, auditCase, auditQuotes } from '../signal-audit.js';
+import { parseDbc, auditCase, auditQuotes, suggestSignals } from '../signal-audit.js';
 import { validateAnchors } from '../case-structure.js';
 import { structureCase, attachPrdTaxonomy, exportCases } from '../artifacts.js';
+import { applyReviewExport } from '../quality-gate.js';
+import { parseXlsx } from '../parsers/xlsx.js';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cts-hard-gates-'));
 
@@ -98,6 +100,43 @@ try {
 	assert.ok(sampleCases[0].prd_location.includes('5.1 存储空间'));
 	const xlsxFile = await exportCases(tmp, 'P-TEST', sampleCases, '系统设置', 'test-hard', '', 1);
 	assert.ok(fs.existsSync(xlsxFile), '必须成功导出 Excel');
+
+	// 5. 文档编号不误报为 unknown_signal；suggestSignals 只读候选；通用场所词不报 STEP_NO_PLACE；deferred 隔离
+	const docIdCase = {
+		case_id: 'C-DOC',
+		steps: ['1. 在测试环境中确认 FTR_812 与 REQ_001 需求状态正常', '2. 在系统电源处执行上电启动'],
+		expected: '1. 状态正常',
+		deferred_items: [{ id: 'd1', object: 'Missing_SigName', target: '待确认', unresolved: 'DBC 缺失' }]
+	};
+	const docAudit = auditCase(docIdCase, dbc);
+	assert.ok(!docAudit.some((r) => r.signal === 'FTR_812' || r.signal === 'REQ_001'), '全大写前缀+数字文档编号不得误报为 unknown_signal');
+	assert.ok(docAudit.some((r) => r.field === 'deferred' && r.status === 'unknown_signal'), 'deferred 字段仍可审计但应标记为 deferred 供下游豁免');
+	const cands = suggestSignals(dbc, 'vSig_TwoBit', 3);
+	assert.ok(cands.some((c) => c.includes('Sig_TwoBit@MSG_DEMO')), 'suggestSignals 应返回去前缀后的只读候选');
+	const placeCase = structureCase({
+		case_id: 'C-PLACE',
+		steps: ['在系统电源处执行上电启动', '在测试环境中恢复连接'],
+		expected_items: []
+	});
+	assert.ok(!validateAnchors(placeCase).some((e) => e.code === 'STEP_NO_PLACE'), '通用测试场所词不应误报 STEP_NO_PLACE');
+
+	// 6. DBC_SIGNAL_MISSING finding 同步写入 逐条发现 与 待完善项（同一信号不重复堆叠）
+	const syncCases = [
+		{ case_id: 'C-SYNC-1', point_id: 'T-1', title: '缺失信号', steps: ['1. 观察'], expected: '1. 正常', deferred_items: [] },
+		{ case_id: 'C-SYNC-2', point_id: 'T-2', title: '已有说明', steps: ['1. 观察'], expected: '1. 正常', gaps: ['已有记录 CCM_usagemode 待确认'] }
+	];
+	const decisions = {
+		'C-SYNC-1': { conclusion: '待评审', comment: '', reviewer: '', findings: [{ code: 'DBC_SIGNAL_MISSING', field: 'step', message: '当前 DBC 没有信号 CCM_usagemode（PRD 提及但当前 DBC 未定义，需与通信确认）' }] },
+		'C-SYNC-2': { conclusion: '待评审', comment: '', reviewer: '', findings: [{ code: 'DBC_SIGNAL_MISSING', field: 'step', message: '当前 DBC 没有信号 CCM_usagemode（PRD 提及但当前 DBC 未定义，需与通信确认）' }] }
+	};
+	const exportedSync = applyReviewExport(syncCases, decisions, true).items;
+	const syncXlsx = await exportCases(tmp, 'P-SYNC', exportedSync, '仪表', 'test-sync', '', 1);
+	const wbSync = parseXlsx(fs.readFileSync(syncXlsx));
+	const [syncHdr, ...syncRows] = wbSync[0].rows;
+	const findIdx = syncHdr.indexOf('逐条发现');
+	const gapIdx = syncHdr.indexOf('待完善项');
+	assert.ok(String(syncRows[0][findIdx]).includes('DBC_SIGNAL_MISSING') && String(syncRows[0][gapIdx]).includes('CCM_usagemode'), '逐条发现与待完善项须同步包含 DBC_SIGNAL_MISSING');
+	assert.equal(String(syncRows[1][gapIdx]).match(/CCM_usagemode/g)?.length, 1, '待完善项已包含同信号时不得重复堆叠');
 
 	console.log('test-hard-gates ok');
 } finally {

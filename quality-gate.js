@@ -212,6 +212,10 @@ export function applyReviewExport(items, decisions, includeAll = false) {
 		item.review_comment = decision.comment;
 		item.review_findings = decision.findings?.length ? JSON.stringify(decision.findings) : '';
 		item.reviewer = decision.reviewer || '';
+		const dbcGapNotes = (decision.findings || [])
+			.filter((f) => f && (f.code === 'DBC_SIGNAL_MISSING' || f.code === 'DBC_MESSAGE_MISSING') && f.message)
+			.map((f) => String(f.message));
+		if (dbcGapNotes.length) item._dbc_gap_notes = [...new Set(dbcGapNotes)];
 	}
 	return { items: rows, excluded: items.length - rows.length };
 }

@@ -204,7 +204,7 @@ const START_CAPTURE = /(?:启动|开启|开始).{0,12}(?:采集|录制|记录)|�
 const STOP_CAPTURE = /(?:停止|关闭|结束).{0,10}(?:采集|录制)/;
 const readsCapture = (value) => /(?:原始采集记录|实时采集|实时报文列表).{0,14}(?:读取|读回|复核|确认)/.test(value)
 	&& !/无法读回|不执行/.test(value);
-const GENERIC_PLACE = ['页面', '界面', '面板', '屏幕', '屏', '栏', '弹窗', '弹层', '桌面', '文档', '表格', '原文', 'PRD', '设计稿', '配图', '采集', '工具', '设备', '台架', '整车', 'Tab', '页签', '标签页', '选项', '卡片', '抽屉', '列表', '菜单'];
+const GENERIC_PLACE = ['页面', '界面', '面板', '屏幕', '屏', '栏', '弹窗', '弹层', '桌面', '文档', '表格', '原文', 'PRD', '设计稿', '配图', '采集', '工具', '设备', '台架', '整车', 'Tab', '页签', '标签页', '选项', '卡片', '抽屉', '列表', '菜单', '测试环境', '电源', '硬线', '接线口', '实车', '车辆', '道路', '开关', '按键'];
 const PROTOCOL_PLACE = ['CAN', 'CANoe', 'DBC', '诊断'];
 const stepPlace = () => termsPattern([...GENERIC_PLACE, ...surfaces(), ...(hasCapability('protocol') ? PROTOCOL_PLACE : []), ...(hasCapability('bench') ? ['台架'] : [])]);
 

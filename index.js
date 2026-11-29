@@ -49,7 +49,7 @@ import { startFlow as startPixsoOAuth, finishFlow as finishPixsoOAuth, loadToken
 import { build as buildEcsm, currentVersion as currentEcsmVersion, versions as ecsmVersions, freeze as freezeEcsm, impact as ecsmImpact, frozenModel, modelIssues } from './ecsm.js';
 import { derive as deriveQuestions, load as loadQuestions, save as saveQuestions, merge as mergeQuestions } from './questions.js';
 import { startRun, recordBatch, finishRun, loadRun, listRuns, pendingPoints } from './case-runs.js';
-import { parseDbc, auditCases, auditQuotes, locateSignal, directionOf } from './signal-audit.js';
+import { parseDbc, auditCases, auditQuotes, locateSignal, directionOf, suggestSignals } from './signal-audit.js';
 import { auditMutationSensitivity } from './mutation-audit.js';
 import { enqueueJob, listJobs, getJob, pauseJob, resumeJob, steerJob, isJobPauseRequested, getJobSteeringNotes } from './job-runner.js';
 import { caseContentDigest as caseDigest, REVIEW_FIELDS, loadReviews, recordReview, recordReviews, approvalGate, applyReviewExport, firstReviewStats, PASS, validateReceipts, loadReviewPages, saveReviewPage, reviewConfigKey, classifyApprovalBuckets } from './quality-gate.js';
@@ -2112,6 +2112,36 @@ export function apply(ctx, config) {
 			if (!byIndex.has(index)) byIndex.set(index, []);
 			byIndex.get(index).push(entry);
 		}
+		const dbcFindingsByCase = new Map();
+		const dbcRel = declaredSource('dbc');
+		if (hasCapability('protocol') && dbcRel) {
+			const dbcFile = path.join(root, 'projects', projectId, dbcRel);
+			if (fsSync.existsSync(dbcFile)) {
+				const dbc = parseDbc(dbcFile);
+				const codeMap = {
+					unknown_signal: 'DBC_SIGNAL_MISSING',
+					unknown_message: 'DBC_MESSAGE_MISSING',
+					ambiguous_message: 'DBC_MESSAGE_AMBIGUOUS',
+					value_out_of_range: 'DBC_VALUE_OUT_OF_RANGE'
+				};
+				const seenByCase = new Map();
+				for (const row of auditCases(cases.items, dbc)) {
+					const code = codeMap[row.status];
+					if (!code) continue;
+					if (!seenByCase.has(row.case_id)) seenByCase.set(row.case_id, new Set());
+					const dedupeKey = `${row.status}|${row.signal || row.message_token || row.detail}`;
+					if (seenByCase.get(row.case_id).has(dedupeKey)) continue;
+					seenByCase.get(row.case_id).add(dedupeKey);
+					const cands = row.status === 'unknown_signal' && !row.available ? suggestSignals(dbc, row.signal, 3).join('、') : row.available;
+					if (!dbcFindingsByCase.has(row.case_id)) dbcFindingsByCase.set(row.case_id, []);
+					dbcFindingsByCase.get(row.case_id).push({
+						code,
+						field: row.field || 'signal',
+						message: `${row.detail}${cands ? `（DBC候选：${cands}）` : '（PRD 提及但当前 DBC 未定义，需与通信确认）'}`
+					});
+				}
+			}
+		}
 		const stale = [];
 		const unexpanded = [];
 		const decisions = {};
@@ -2124,7 +2154,7 @@ export function apply(ctx, config) {
 				rejected: Boolean(rec) && !PASS.has(rec.conclusion),
 				conclusion: rec ? rec.conclusion : (item.review_status === 'approved' ? '记录失效' : '待评审'),
 				comment: gate.ok ? (rec?.basis || '') : gate.reasons.join('；'),
-				findings: rec?.findings || [],
+				findings: [...(rec?.findings || []), ...(dbcFindingsByCase.get(item.case_id) || [])],
 				reviewer: rec?.reviewer || ''
 			};
 		});
@@ -3329,8 +3359,21 @@ export function apply(ctx, config) {
 				const ids = new Set(points.items.map((point) => point.point_id));
 				const fids = new Set(factsForLint.items.map((fact) => fact.fact_id));
 				const pmap = new Map(points.items.map((point) => [point.point_id, point]));
-				const defective = new Set(retained.filter((item) => lint([item], ids, fids, pmap)
-					.some((error) => error.severity !== 'warning')).map((item) => item.case_id));
+				const defective = new Set();
+				const defectNotes = new Map();
+				const pushDefectNote = (caseId, msg) => {
+					if (!msg) return;
+					if (!defectNotes.has(caseId)) defectNotes.set(caseId, []);
+					const arr = defectNotes.get(caseId);
+					if (arr.length < 8 && !arr.includes(msg)) arr.push(msg);
+				};
+				for (const item of retained) {
+					const errs = lint([item], ids, fids, pmap).filter((error) => error.severity !== 'warning');
+					if (errs.length) {
+						defective.add(item.case_id);
+						for (const e of errs) pushDefectNote(item.case_id, `[${e.code}] ${e.message}`);
+					}
+				}
 				// 报文/字段/方向对不上本版 DBC 也是不合格，不能靠人工事后发现。
 				// 只查项目声明的那份 DBC；没声明协议来源的项目跳过本项，不猜文件。
 				const dbcRelative = declaredSource('dbc');
@@ -3338,7 +3381,10 @@ export function apply(ctx, config) {
 					const dbc = parseDbc(path.join(root, 'projects', projectId, dbcRelative));
 					const hard = new Set(['unknown_signal', 'unknown_message', 'ambiguous_message', 'value_out_of_range']);
 					for (const row of auditCases(retained, dbc)) {
-						if (hard.has(row.status)) defective.add(row.case_id);
+						if (row.field === 'deferred' || !hard.has(row.status)) continue;
+						defective.add(row.case_id);
+						const cands = row.status === 'unknown_signal' && !row.available ? suggestSignals(dbc, row.signal, 3).join('、') : row.available;
+						pushDefectNote(row.case_id, `[DBC:${row.status}] ${row.detail}${cands ? `（合法候选：${cands.slice(0, 120)}）` : '（当前 DBC 确无此信号，请移入 deferred_items 标待通信确认）'}`);
 					}
 				}
 				// 内容评审退回也是不合格：只看结构错误会把语义退回当成已有产物跳过。
@@ -3347,11 +3393,21 @@ export function apply(ctx, config) {
 				const semantic = new Map();
 				for (const item of retained) {
 					const entry = reviewByCase.get(item.case_id);
-					if (!entry || (entry.review_kind !== 'content' && entry.review_kind !== 'model')) continue;
-					if (entry.case_digest !== caseDigest(item)) continue;
-					if (PASS.has(entry.conclusion)) continue;
-					defective.add(item.case_id);
-					semantic.set(caseVariant(item), { case_id: item.case_id, basis: entry.basis || '', fields: entry.fields || {}, findings: entry.findings || [] });
+					const notes = defectNotes.get(item.case_id) || [];
+					const hasContentReject = entry && (entry.review_kind === 'content' || entry.review_kind === 'model')
+						&& entry.case_digest === caseDigest(item) && !PASS.has(entry.conclusion);
+					if (hasContentReject) {
+						defective.add(item.case_id);
+						semantic.set(caseVariant(item), {
+							case_id: item.case_id, basis: entry.basis || '', fields: entry.fields || {},
+							findings: [...(entry.findings || []), ...notes.map((n) => ({ detail: n }))]
+						});
+					} else if (notes.length) {
+						semantic.set(caseVariant(item), {
+							case_id: item.case_id, basis: '结构/DBC 硬门禁自修', fields: {},
+							findings: notes.map((n) => ({ detail: n }))
+						});
+					}
 				}
 				if (repair) {
 					defective.add(repair.item.case_id);
@@ -3625,18 +3681,19 @@ export function apply(ctx, config) {
 					const parsed = parseJson(rawText);
 					if (!parsed) send('batch.parse_failed', { batch: index + 1, chars: String(rawText || '').length, tail: String(rawText || '').slice(-200) });
 					const merged = mergeCasesDetailed(sliceUntouched, parsed, new Set(sliceIds), writingPointMap);
-					// Step 3: 批内接入 DBC 硬缺陷即时回炉（unknown_message / unknown_signal / value_out_of_range）
+					// Step 3: 批内接入 DBC 硬缺陷即时回炉（unknown_message / unknown_signal / value_out_of_range，跳过 deferred）
 					const dbcRejectsByPoint = new Map();
 					if (hintDbc && merged.added.length > 0) {
 						const tempTagged = merged.added.map((c, idx) => ({ ...c, case_id: c.case_id || `TMP-${idx}` }));
 						const tempToPoint = new Map(tempTagged.map((c) => [c.case_id, c.point_id]));
 						for (const row of auditCases(tempTagged, hintDbc)) {
-							if (!hardDbcStatuses.has(row.status)) continue;
+							if (row.field === 'deferred' || !hardDbcStatuses.has(row.status)) continue;
 							const pid = tempToPoint.get(row.case_id);
 							if (!pid) continue;
 							if (!dbcRejectsByPoint.has(pid)) dbcRejectsByPoint.set(pid, []);
+							const cands = row.status === 'unknown_signal' && !row.available ? suggestSignals(hintDbc, row.signal, 3).join('、') : row.available;
 							dbcRejectsByPoint.get(pid).push({
-								message: `${row.status}: ${row.detail}${row.available ? `（合法候选：${row.available.slice(0, 120)}）` : ''}`
+								message: `${row.status}: ${row.detail}${cands ? `（合法候选：${cands.slice(0, 120)}）` : '（当前 DBC 确无此信号，禁止写入 precondition/prepare/steps/expected，请移入 deferred_items 标待通信确认）'}`
 							});
 						}
 						if (dbcRejectsByPoint.size > 0) {
@@ -3646,9 +3703,28 @@ export function apply(ctx, config) {
 							}
 						}
 					}
+					// Step 3.5: 批内接入 lint 硬错误（severity !== 'warning'）即时回炉
+					if (merged.added.length > 0) {
+						const tempTagged2 = merged.added.map((c, idx) => ({ ...c, case_id: c.case_id || `TMP2-${idx}` }));
+						const tempToPoint2 = new Map(tempTagged2.map((c) => [c.case_id, c.point_id]));
+						const lintRejectsByPoint = new Map();
+						for (const err of lint(tempTagged2, new Set(sliceIds), factIds, writingPointMap)) {
+							if (err.severity === 'warning') continue;
+							const pid = tempToPoint2.get(err.case_id);
+							if (!pid) continue;
+							if (!lintRejectsByPoint.has(pid)) lintRejectsByPoint.set(pid, []);
+							lintRejectsByPoint.get(pid).push({ message: `[${err.code}] ${err.message}` });
+						}
+						if (lintRejectsByPoint.size > 0) {
+							merged.added = merged.added.filter((c) => !lintRejectsByPoint.has(c.point_id));
+							for (const [pid, issues] of lintRejectsByPoint) {
+								merged.dropped.push({ point_id: pid, reason: 'LINT_HARD_DEFECT', assertion_refs: [], issues });
+							}
+						}
+					}
 					const repairable = new Set(['CAPTURE_NOT_RECORDING', 'TRIGGER_MISSING', 'OBSERVATION_MISSING',
 						'OBSERVATION_OBJECT_MISMATCH', 'OBSERVATION_WRONG_SURFACE', 'EXPECTED_EMPTY',
-						'ASSERTION_COVERAGE_MISSING', 'ASSERTION_FRAME_COUNT_MISMATCH', 'ASSERTION_REF_MISMATCH', 'DBC_HARD_DEFECT']);
+						'ASSERTION_COVERAGE_MISSING', 'ASSERTION_FRAME_COUNT_MISMATCH', 'ASSERTION_REF_MISMATCH', 'DBC_HARD_DEFECT', 'LINT_HARD_DEFECT']);
 					const returned = merged.dropped.filter((drop) => (repairable.has(drop.reason) || drop.issues?.length)
 						&& !merged.added.some((item) => item.point_id === drop.point_id));
 					if (returned.length) {
@@ -3660,7 +3736,7 @@ export function apply(ctx, config) {
 						try {
 							const retryInput = casePrompt(retryPoints, projectInfo.name, hints)
 								+ '\n只重新提交本次校验未通过的测试点。修正下列问题：\n' + feedback.join('\n')
-								+ '\n修正提示：若为 OBSERVATION_OBJECT_MISMATCH，请将对应 expected_items[].object 名称一字不差写入其锚定的 observe 步骤的【】内（且每个 observe 步骤仅保留一对【】）；若为 STEP_MULTIPLE_OBJECTS，请拆成多个独立 observe 步骤；若为 EXPECTED_EMPTY，请补全非空的 expected_items（含 object/target/kind/observe），若确有阻断缺口则写入 deferred_items 并写明 unresolved；若为 DBC 硬缺陷（unknown_signal / unknown_message / value_out_of_range），请优先替换为提示中给出的 DBC 合法报文/信号并确保赋值不超位宽；若 DBC 确无对应信号，请勿编造报文名，改为写入 deferred_items 标待确认。'
+								+ '\n修正提示：若为 OBSERVATION_OBJECT_MISMATCH，请将对应 expected_items[].object 名称一字不差写入其锚定的 observe 步骤的【】内（且每个 observe 步骤仅保留一对【】）；若为 STEP_MULTIPLE_OBJECTS，请拆成多个独立 observe 步骤；若为 EXPECTED_EMPTY，请补全非空的 expected_items（含 object/target/kind/observe），若确有阻断缺口则写入 deferred_items 并写明 unresolved；若为 DBC 硬缺陷（unknown_signal / unknown_message / value_out_of_range），请优先替换为提示中给出的 DBC 合法报文/信号并确保赋值不超位宽，若 DBC 确无对应信号请勿写入可执行字段，改移入 deferred_items 标待确认；若为 LINT_HARD_DEFECT，请按错误码修正（STEP_NO_PLACE 补齐执行/观察位置；BASELINE_NO_MESSAGE 补齐报文或移入 deferred_items；STEP_UNNAMED_SIGNAL 点名具体信号或报文；ASSERTION_COMPOUND_OBJECT 拆成独立判据；PASSIVE_READBACK_AS_TRIGGER 改关联真实触发步骤；STEP_NOT_OBSERVATION 将纯等待/操作改为 role: action）。'
 								+ (environment ? '\n本轮环境可观察范围：' + environment : '');
 							const retryVisuals = Object.fromEntries([...retryIds].map((id) => [id, visualsByPoint[id]]));
 							const repair = parseJson(await collectCase(model, projectId, instructions + retryInput, retryVisuals, emitImageWarning));

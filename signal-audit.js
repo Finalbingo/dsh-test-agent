@@ -245,6 +245,8 @@ export function auditCase(item, dbc, { purpose = '' } = {}) {
 						row.detail = `原文写「${dependency.signal}」，DBC 字段为「${normalized}」（分隔符不同）。须由产品/通信确认是同一信号后才能用，不自动替换`;
 						row.available = normalized;
 					} else {
+						// 排除全大写前缀+纯数字的内部/文档编号（如 FTR_812、REQ_001），避免误报为 DBC 信号
+						if (/^[A-Z]{2,5}_\d+$/.test(dependency.signal)) continue;
 						row.status = 'unknown_signal';
 						row.detail = `当前 DBC 没有信号 ${dependency.signal}`;
 						row.available = similarNames(dbc, dependency.signal).join('、');
@@ -327,6 +329,32 @@ export function auditQuotes(cases = [], evidenceItems = []) {
 		}
 	}
 	return findings;
+}
+
+/**
+ * 只读 DBC 近似信号候选提示：用于批内自修提示，严禁自动替换原信号。
+ */
+export function suggestSignals(dbc, name, limit = 3) {
+	if (!dbc || !dbc.messages) return [];
+	const raw = String(name || '').trim();
+	if (!raw) return [];
+	const low = raw.toLowerCase();
+	const stripped = low.replace(/^[a-z]{1,2}(?=sts_|cmd_|sig_|flg_|req_|ind_)/, '');
+	const key = stripped.length >= 4 ? stripped : low;
+	const candidates = [];
+	for (const message of dbc.messages.values()) {
+		for (const signal of message.signals || []) {
+			const sLow = signal.name.toLowerCase();
+			if (sLow === low || sLow.includes(key) || (sLow.length >= 4 && key.includes(sLow))) {
+				candidates.push({
+					label: `${signal.name}@${message.name}(${message.id})`,
+					diff: Math.abs(sLow.length - low.length) + (sLow === low ? 0 : 1)
+				});
+			}
+		}
+	}
+	candidates.sort((a, b) => a.diff - b.diff || a.label.localeCompare(b.label));
+	return [...new Set(candidates.map((c) => c.label))].slice(0, Math.max(1, limit));
 }
 
 export const DEPENDENCY_COLUMNS = ['case_id', 'field', 'ref_id', 'written', 'message_token', 'signal', 'message_name', 'message_id', 'transmitter', 'direction', 'range', 'value_table', 'purpose', 'status', 'detail', 'available', 'dbc_file', 'dbc_sha256', 'evidence'];
