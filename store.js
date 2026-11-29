@@ -69,7 +69,7 @@ export async function listProjects(config) {
 			seen.set(id, {
 				id,
 				name: typeof meta?.name === 'string' && meta.name.trim() !== '' ? meta.name : entry.name,
-				modules: Array.isArray(meta?.modules) ? meta.modules.map((m) => ({ id: m.id, name: m.name })) : [],
+				modules: Array.isArray(meta?.modules) ? meta.modules.map((m) => ({ id: m.id, name: m.name, quality: m.quality && typeof m.quality === 'object' ? m.quality : null })) : [],
 				quality: meta?.quality && typeof meta.quality === 'object' ? meta.quality : null,
 				dir,
 				readonly: root.readonly,

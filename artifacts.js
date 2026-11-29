@@ -13,7 +13,7 @@ import { caseFigurePath, renderVisual } from './case-visuals.js';
 import { compose } from './skills.js';
 import { stepDigest, stepKey } from './steps.js';
 import { buildStructuredCase, validateAnchors, withSourceGaps, renderLegacyFields } from './case-structure.js';
-import { formatSemanticDesignEvidence, stripDesignComponentPrefix } from './evidence.js';
+import { formatSemanticDesignEvidence, stripDesignComponentPrefix, evidenceItems } from './evidence.js';
 
 const KINDS = ['facts', 'points', 'cases'];
 
@@ -646,13 +646,157 @@ export function lint(cases, pointIds, factIds, pointById = null) {
 	return errors;
 }
 
+/**
+ * PRD 编号章节 → 用例分类列（纯结构推导，零词汇表）：
+ * 证据 location 里的「5.1.2 Beta 配置」按编号多数票归一，
+ * 同一标题挂在 2 个以上父编号下、且自己从不带子节＝通用叶子小节（维度类），不能当功能节点。
+ */
+const CLAUSE_SEG = /^(\d+(?:\.\d+){0,5})[、.\s]+(\S.*?)\s*$/;
+// 正文表格单元格里「编号 + 一句话」会被当成章节：真标题短、不含句读，长句一律不进大纲。
+const CLAUSE_TITLE = /^[\p{L}\p{N}][^\p{L}\p{N}]*[\p{L}\p{N}]/u;
+
+function clauseTitle(title, max = 24) {
+	// 目录条目折行时点线会留在行尾（"功能描述.........."），先去引导点再判长度。
+	const clean = String(title || '').trim().replace(/[.·…]{3,}\s*\d*$/, '').trim();
+	// 「5.6风量」这类无分隔号的写法会被切成编号 5 + 标题「6风量」：标题不以数字开头。
+	if (/^\d/.test(clean)) return '';
+	return clean.length <= max && !/[。；;，,]/.test(clean) && CLAUSE_TITLE.test(clean) ? clean : '';
+}
+
+export function prdOutline(items = []) {
+	const votes = new Map();
+	const parents = new Map();
+	const children = new Map();
+	const record = (num, title, weight) => {
+		if (!votes.has(num)) votes.set(num, new Map());
+		const tally = votes.get(num);
+		tally.set(title, (tally.get(title) || 0) + weight);
+		if (!num.includes('.')) return true;
+		const parent = num.slice(0, num.lastIndexOf('.'));
+		if (!parents.has(title)) parents.set(title, new Set());
+		parents.get(title).add(parent);
+		if (!children.has(parent)) children.set(parent, new Set());
+		children.get(parent).add(num);
+		return true;
+	};
+	// 目录是文档自己的编号索引：章节名以它为准，正文表格里的同编号写法压不过它。
+	for (const item of items) {
+		if (item.location !== '章节目录') continue;
+		for (const line of String(item.text || '').split('\n')) {
+			const match = CLAUSE_SEG.exec(line.trim());
+			// 目录行不会带句读，长标题是真章节名：这里放宽长度，只挡句子。
+			const title = match ? clauseTitle(match[2], 40) : '';
+			if (title) record(match[1], title, 1e6);
+		}
+	}
+	for (const item of items) {
+		for (const seg of String(item.location || '').split(' / ')) {
+			const match = CLAUSE_SEG.exec(seg.trim());
+			if (!match) continue;
+			const num = match[1];
+			const title = clauseTitle(match[2]);
+			if (!title) continue;
+			record(num, title, 1);
+		}
+	}
+	const titleOf = new Map();
+	for (const [num, tally] of votes) titleOf.set(num, [...tally].sort((a, b) => b[1] - a[1])[0][0]);
+	// 表格里「11. 某信号名」这种序号列也带编号：真章节要么有子节、要么自己有父节，孤零零的一律不算条款。
+	const usable = (num) => (children.get(num)?.size || 0) > 0 || (num.includes('.') && titleOf.has(num.slice(0, num.lastIndexOf('.'))));
+	// 当过父节的标题就是功能对象，哪怕重名（同名功能出现在两个分区下）；只有永远是叶子的标题才是通用小节。
+	const container = new Set([...children.keys()].filter((num) => (children.get(num)?.size || 0) > 0).map((num) => titleOf.get(num)).filter(Boolean));
+	return { titleOf, usable, generic: new Set([...parents].filter(([title, set]) => set.size >= 2 && !container.has(title)).map(([title]) => title)) };
+}
+
+/** 条款号沿祖先链取名：最后一个非通用节点＝功能对象（四级），它的上一层＝分区（三级）。 */
+export function prdTaxonomy(outline, clause) {
+	const parts = String(clause || '').split('.').filter(Boolean);
+	if (!parts.length) return { clause: '', l3: '', l4: '' };
+	const chain = [];
+	for (const skipGeneric of [true, false]) {
+		for (let index = 1; index <= parts.length; index += 1) {
+			const num = parts.slice(0, index).join('.');
+			const title = outline.titleOf.get(num);
+			if (!title || !outline.usable(num)) continue;
+			if (skipGeneric && outline.generic.has(title)) continue;
+			chain.push(title);
+		}
+		if (chain.length) break; // 整条链都是通用小节时退回最深节点，分类列至少不留空
+	}
+	// 一个都不可用＝这不是真条款（表格序号），留空让该行落进「未分类」，不拿单元格文案冒充章节。
+	if (!chain.length) return { clause: '', l3: '', l4: '' };
+	const leaf = chain.length - 1;
+	return { clause: parts.join('.'), l3: leaf > 0 ? chain[leaf - 1] : chain[0], l4: leaf > 0 ? chain[leaf] : '' };
+}
+
+/**
+ * 就地给用例行写 prd_l3/prd_l4/prd_l5/prd_clause；来源没有编号章节的行留空，不猜。
+ * 大纲必须按文档分开：两份 PRD 都有「5.1」，混在一起投票会把章节名张冠李戴。
+ */
+export function attachPrdTaxonomy(cases, { points, facts, evidenceItems } = {}) {
+	const pointById = new Map((points?.items || []).map((item) => [item.point_id, item]));
+	const factById = new Map((facts?.items || []).map((item) => [item.fact_id, item]));
+	const byId = new Map((evidenceItems || []).map((item) => [item.id, item]));
+	const outlines = new Map();
+	const outlineFor = (source) => {
+		if (!outlines.has(source)) outlines.set(source, prdOutline((evidenceItems || []).filter((item) => item.source === source)));
+		return outlines.get(source);
+	};
+	const overlapScore = (title, context) => {
+		const a = String(title || '').replace(/[\d.\s、]+/g, '');
+		const b = String(context || '').replace(/\s+/g, '');
+		if (a.length < 2 || !b) return 0;
+		let hits = 0;
+		for (let i = 0; i <= a.length - 2; i += 1) if (b.includes(a.slice(i, i + 2))) hits += 1;
+		return hits;
+	};
+	for (const item of cases) {
+		const point = pointById.get(item.point_id);
+		const caseCtx = `${item.title || ''} ${point?.requirement || ''}`;
+		const refs = new Set([...(point?.fact_refs || []), ...String(item.source_reference || '').split(/[,，、\s]+/).filter(Boolean)]);
+		let best = null;
+		let bestClause = null;
+		const better = (cand, cur) => !cur || cand.score > cur.score || (cand.score === cur.score && cand.level > cur.level);
+		for (const ref of refs) for (const id of factById.get(ref)?.evidence_refs || []) {
+			const located = byId.get(id);
+			for (const seg of String(located?.location || '').split(' / ')) {
+				const match = CLAUSE_SEG.exec(seg.trim());
+				if (!match || !clauseTitle(match[2])) continue;
+				const level = match[1].split('.').length;
+				const candidate = { source: located.source, num: match[1], level, location: located.location || '', page: located.page || 0, score: overlapScore(match[2], caseCtx) };
+				if (better(candidate, best)) best = candidate;
+				if (outlineFor(located.source).usable(match[1]) && better(candidate, bestClause)) bestClause = candidate;
+			}
+		}
+		const chosen = bestClause || best;
+		const tax = chosen ? prdTaxonomy(outlineFor(chosen.source), chosen.num) : { clause: '', l3: '', l4: '' };
+		item.prd_clause = tax.clause;
+		item.prd_l3 = tax.l3;
+		item.prd_l4 = tax.l4;
+		item.prd_l5 = item.type || point?.type || '';
+		if (!item.prd_l3 && ((item.signals || []).length > 0 || item.prd_l5)) {
+			item.prd_l3 = (item.signals || []).length > 0 ? '协议通信' : item.prd_l5;
+		}
+		item.prd_location = chosen?.location || '';
+		item.prd_page = chosen?.page || 0;
+	}
+	return cases;
+}
+
 const CASE_COLUMN_SPECS = [
 	{ key: 'case_id', header: '用例ID', width: 18, get: (item, index) => item.case_id || index + 1 },
-	{ key: 'module', header: '模块', width: 14, get: (item) => item.module || '' },
+	{ key: 'module', header: '二级模块', width: 14, get: (item) => item.module || '' },
+	{ key: 'prd_l3', header: '三级模块', width: 16, get: (item) => item.prd_l3 || '' },
+	{ key: 'prd_l4', header: '四级模块', width: 18, get: (item) => item.prd_l4 || '' },
+	{ key: 'prd_l5', header: '五级模块', width: 12, get: (item) => item.prd_l5 || '' },
+	{ key: 'prd_clause', header: 'PRD条款号', width: 12, get: (item) => item.prd_clause || '' },
+	{ key: 'req_id', header: '关联需求ID', width: 14, get: (item) => item.req_id || item.prd_clause || '' },
 	{ key: 'feature_id', header: '功能点ID', width: 12, get: (item) => item.feature_id || '' },
 	{ key: 'point_id', header: '来源测试点ID', width: 16, get: (item) => item.point_id || '' },
 	{ key: 'title', header: '用例标题', width: 34, get: (item) => item.title || '' },
 	{ key: 'type', header: '用例类型', width: 12, get: (item) => item.type || '' },
+	{ key: 'test_method', header: '测试方法', width: 18, get: (item) => item.test_method || ((item.signals || []).length ? '总线注入+实机观察' : '实机界面操作') },
+	{ key: 'test_env', header: '测试环境要求', width: 22, get: (item) => item.test_env || ((item.signals || []).length ? '台架/实车 + 总线采集工具' : '实机/台架') },
 	{ key: 'priority', header: '优先级', width: 8, get: (item) => item.priority || '' },
 	{ key: 'precondition', header: '前置条件', width: 40, get: (item) => item.precondition || '' },
 	{ key: 'steps', header: '操作步骤', width: 44, get: (item) => (item.steps || []).join('\n') },
@@ -665,16 +809,24 @@ const CASE_COLUMN_SPECS = [
 	{ key: 'source_reference', header: '来源引用', width: 30, get: (item) => item.source_reference || '' },
 	{ key: 'review_conclusion', header: '评审结论', width: 12, get: (item) => item.review_conclusion || '待评审' },
 	{ key: 'review_comment', header: '修改意见', width: 24, get: (item) => item.review_comment || '' },
+	// 回流读取端（cases.reviewImport）按 JSON 数组解析本列，缺了就无法逐条对账。
+	{ key: 'review_findings', header: '逐条发现', width: 40, get: (item) => item.review_findings || '' },
 	{ key: 'reviewer', header: '评审人', width: 12, get: (item) => item.reviewer || '' },
-	{ key: 'gaps', header: '待完善项', width: 40, get: (item) => (item.gaps || []).join('；') },
-	{ key: 'basis', header: '依据说明', width: 40, get: (item) => item.basis || '' }
+	{ key: 'gaps', header: '待完善项', width: 40, get: (item) => [...new Set([...(item.gaps || []), ...(item.deferred_items || []).map((d) => (typeof d === 'string' ? d : [d?.field, d?.reason || d?.unresolved].filter(Boolean).join('：')))].filter(Boolean))].join('；') },
+	{ key: 'basis', header: '依据说明', width: 40, get: (item) => {
+		const raw = String(item.basis || '').trim();
+		const pageTag = item.prd_page ? `P.${item.prd_page}` : '';
+		const prefix = [item.prd_clause, pageTag, item.prd_location].filter(Boolean).join(' ');
+		if (!prefix || (item.prd_clause && raw.includes(item.prd_clause))) return raw;
+		return `[${prefix}]${raw ? ' ' + raw : ''}`;
+	} }
 ];
 
 const CASE_COLUMN_BY_KEY = new Map(CASE_COLUMN_SPECS.map((col) => [col.key, col]));
 
 export const EXPORT_TEMPLATES = {
 	standard: {
-		label: '标准完整模板（21 列）',
+		label: `标准完整模板（${CASE_COLUMN_SPECS.length} 列）`,
 		columns: CASE_COLUMN_SPECS.map(({ key, header }) => ({ key, label: header }))
 	},
 	zentao: {
@@ -777,6 +929,12 @@ export async function exportCases(dataRoot, projectId, cases, moduleName = '', m
 	const cols = resolveExportColumns(options);
 	const headers = cols.map((col) => col.header);
 	const widths = cols.map((col) => col.width || 22);
+	// shortcut: 分类按当前 PRD 章节现算（含历史快照导出），快照冻结后若改过章节号需重跑导出才对得上。
+	attachPrdTaxonomy(cases, {
+		points: await load(dataRoot, projectId, 'points'),
+		facts: await load(dataRoot, projectId, 'facts'),
+		evidenceItems: await evidenceItems(projectId, dataRoot)
+	});
 	const rows = cases.map((item, index) => cols.map((col) => {
 		const val = col.get(item, index);
 		return col.key === 'module' && !val ? moduleName : val;
@@ -2285,6 +2443,15 @@ export function buildExhaustiveExpansionHints(batch = [], signalIndex = new Map(
 	if (signalIndex instanceof Map) {
 		for (const [k, v] of signalIndex.entries()) sigLookup.set(normKey(k), v);
 	}
+	// 展开方向由协议矩阵发送方与被测节点比对得出；方向不明时不得同时索要请求与反馈两类用例。
+	const expansionSide = (meta) => {
+		const dut = String(dutNode() || '').trim();
+		const tx = String(meta?.transmitter || '').trim();
+		if (!dut || !tx) return '收发方向待核（项目未声明被测节点或矩阵未写发送方），只展开该信号自身方向的测试点';
+		return tx.toLowerCase() === dut.toLowerCase()
+			? `由 ${dut} 发送，按请求方向展开`
+			: `由 ${tx} 发送，按对端反馈方向展开（注入后看反馈与显示，不得写成被测方发送请求）`;
+	};
 	for (const b of bindings || []) {
 		if (b.kind === 'signal' && b.status === 'bound' && b.target) {
 			const k = normKey(b.subject?.name);
@@ -2306,7 +2473,7 @@ export function buildExhaustiveExpansionHints(batch = [], signalIndex = new Map(
 				const lo = Number(rangeMatch[1]);
 				const hi = Number(rangeMatch[2]);
 				if (Number.isInteger(lo) && Number.isInteger(hi) && hi > lo && hi - lo <= 16 && !/(?:预留|保留|无效|无输入|Invalid|Reserved)/i.test(rangeMatch[3])) {
-					hints.push(`离散档位逐项展开：信号 ${meta.name}（${meta.description || '协议信号'}，来自 ${f.fact_id}）定义连续档位 ${rangeMatch[1]}~${rangeMatch[2]}（${rangeMatch[3].trim()}），请为每一有效档位分别生成独立的请求发送/状态显示测试点，勿仅做单点等价类抽样`);
+					hints.push(`离散档位逐项展开：信号 ${meta.name}（${meta.description || '协议信号'}，来自 ${f.fact_id}）定义连续档位 ${rangeMatch[1]}~${rangeMatch[2]}（${rangeMatch[3].trim()}）；${expansionSide(meta)}，为每一有效档位分别生成独立测试点，勿仅做单点等价类抽样`);
 					continue;
 				}
 			}
@@ -2319,7 +2486,7 @@ export function buildExhaustiveExpansionHints(batch = [], signalIndex = new Map(
 			}
 			const uniqEnums = [...new Set(validEnums)];
 			if (uniqEnums.length >= 3 && uniqEnums.length <= 14) {
-				hints.push(`离散枚举逐项展开：信号 ${meta.name}（${meta.description || '协议信号'}，来自 ${f.fact_id}）含 ${uniqEnums.length} 个有效取值（${uniqEnums.join('、')}），请逐枚举展开独立的触发请求与反馈显示测试点`);
+				hints.push(`离散枚举逐项展开：信号 ${meta.name}（${meta.description || '协议信号'}，来自 ${f.fact_id}）含 ${uniqEnums.length} 个有效取值（${uniqEnums.join('、')}）；${expansionSide(meta)}，为每个有效取值分别生成独立测试点`);
 			}
 		}
 	}

@@ -1,3 +1,5 @@
+import { canId } from './xlsx.js';
+
 /**
  * DBC (CAN database) → one block per message, carrying its signals and comments.
  * Signal names, ranges and value tables are the vocabulary the agent needs to
@@ -91,7 +93,7 @@ export function parseDbc(buffer) {
 
 	return messages.map((message) => {
 		const lines = [
-			`报文 ${message.name}（ID 0x${message.rawId.toString(16).toUpperCase()} / ${message.rawId}，DLC ${message.dlc}，发送方 ${message.sender}）`,
+			`报文 ${message.name}（ID ${canId(message.rawId)} / 原始 ${message.rawId}，DLC ${message.dlc}，发送方 ${message.sender}）`,
 			message.comment ? `说明：${message.comment}` : '',
 			`信号 ${message.signals.length} 条：`
 		].filter(Boolean);

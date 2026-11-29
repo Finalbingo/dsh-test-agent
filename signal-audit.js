@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { dutNode, dutLabel } from './scope.js';
-import { extractSignalMatrix, parseMessageId } from './parsers/xlsx.js';
+import { extractSignalMatrix, parseMessageId, canId } from './parsers/xlsx.js';
 
 /** 请求还是反馈由项目声明的被测节点决定；没声明就写待核，不猜方向。 */
 export const directionOf = (transmitter) => {
@@ -20,12 +20,15 @@ export const directionOf = (transmitter) => {
  */
 export function parseDbc(file) {
 	const buffer = fs.readFileSync(file);
+	// 扩展帧在 dbc/矩阵里带 0x80000000 标志位，PRD 只写 29 位编号；按去标志位的编号查报文。
+	const byNumericId = (messages) => new Map([...messages.values()].map((message) => [message.rawId & 0x1FFFFFFF, message]));
 	if (String(file).toLowerCase().endsWith('.xlsx')) {
 		const matrix = extractSignalMatrix(buffer, file);
 		return {
 			file: matrix.file || path.basename(file),
 			sha256: matrix.sha256,
 			messages: matrix.messages,
+			byId: byNumericId(matrix.messages),
 			byName: matrix.byName,
 			signalCount: matrix.signalCount
 		};
@@ -47,7 +50,7 @@ export function parseDbc(file) {
 		const bo = /^BO_\s+(\d+)\s+([A-Za-z0-9_]+)\s*:\s*(\d+)\s+(\S+)/.exec(line);
 		if (bo) {
 			current = {
-				rawId: Number(bo[1]), id: '0x' + Number(bo[1]).toString(16).toUpperCase(),
+				rawId: Number(bo[1]), id: canId(bo[1]),
 				name: bo[2], dlc: Number(bo[3]), transmitter: bo[4], signals: [], line: index + 1
 			};
 			messages.set(current.rawId, current);
@@ -83,7 +86,7 @@ export function parseDbc(file) {
 	}
 	return {
 		file: path.basename(file), sha256: crypto.createHash('sha256').update(buffer).digest('hex'),
-		messages, byName, signalCount: [...messages.values()].reduce((sum, message) => sum + message.signals.length, 0)
+		messages, byId: byNumericId(messages), byName, signalCount: [...messages.values()].reduce((sum, message) => sum + message.signals.length, 0)
 	};
 }
 
@@ -92,8 +95,8 @@ export const parseSignalSource = parseDbc;
 export function findMessage(dbc, token) {
 	const raw = String(token || '').trim();
 	const parsed = /^0x[0-9a-f]+x?$/i.test(raw) ? parseMessageId(raw) : null;
-	if (parsed) return dbc.messages.get(parsed.rawId) || null;
-	if (/^\d+$/.test(raw)) return dbc.messages.get(Number(raw)) || null;
+	const numeric = parsed ? parsed.rawId : (/^\d+$/.test(raw) ? Number(raw) : null);
+	if (numeric !== null) return (dbc.byId?.get(numeric & 0x1FFFFFFF) || dbc.messages.get(numeric)) || null;
 	return dbc.byName.get(raw.toLowerCase()) || null;
 }
 
@@ -186,6 +189,20 @@ export function auditCase(item, dbc, { purpose = '' } = {}) {
 				row.range = `${signal.min}~${signal.max}${signal.unit ? ' ' + signal.unit : ''}`;
 				row.value_table = signal.valueTable ? JSON.stringify(signal.valueTable) : '';
 				row.evidence = `${dbc.file}:${signal.line}`;
+				const escapedSig = String(signal.name || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+				const assignMatch = escapedSig
+					? new RegExp(`\\b${escapedSig}(?:\\s*（[^）]*）|\\s*\\([^)]*\\))?\\s*=\\s*(0x[0-9a-f]+|-?\\d+)`, 'i').exec(place.text)
+					: null;
+				if (assignMatch && Number.isInteger(signal.length) && signal.length > 0 && signal.length <= 53) {
+					const rawToken = assignMatch[1];
+					const val = /^0x/i.test(rawToken) ? BigInt(rawToken) : BigInt(rawToken);
+					const maxRaw = (1n << BigInt(signal.length)) - 1n;
+					if (val < 0n || val > maxRaw) {
+						row.status = 'value_out_of_range';
+						row.detail = `信号 ${signal.name} 位宽 ${signal.length} bit（raw 上限 ${maxRaw}），用例赋值 ${rawToken}（${val}）越界（请检查是否将二进制误写为十六进制）`;
+						return;
+					}
+				}
 				if (!signal.valueTable && /=\s*0x[0-9a-f]+/i.test(place.text)) {
 					row.status = 'value_undefined';
 					row.detail = `DBC 未给出 ${signal.name} 的取值表，写死的值需由 PRD 或产品裁决确认`;
@@ -271,6 +288,45 @@ export function auditCase(item, dbc, { purpose = '' } = {}) {
 
 export function auditCases(cases, dbc, purposes = new Map()) {
 	return cases.flatMap((item) => auditCase(item, dbc, { purpose: purposes.get(item.case_id) || '' }));
+}
+
+/**
+ * 核对用例预期中引号内的界面/弹窗提示语是否在现行 PRD 正文中原样出现（去空白比对，排除目录与修订记录）。
+ * 防止 PDF 表格错位导致的循环旋转字符串、错字或已删除文案流入交付。
+ */
+export function auditQuotes(cases = [], evidenceItems = []) {
+	const flat = (s) => String(s || '').replace(/\s+/g, '');
+	const corpus = evidenceItems
+		.filter((e) => e && e.kind !== 'toc' && !String(e.location || '').includes('修订记录') && !String(e.text || '').startsWith('【修订记录'))
+		.map((e) => flat(e.text))
+		.join('\n');
+	if (!corpus.trim()) return [];
+	const findings = [];
+	const quotePatterns = [/“([^”]{4,80})”/g, /「([^」]{4,80})」/g];
+	for (const item of cases) {
+		const texts = [item.expected || '', ...(item.expected_items || []).map((e) => e.target || '')];
+		const seen = new Set();
+		for (const text of texts) {
+			for (const pat of quotePatterns) {
+				for (const m of String(text).matchAll(pat)) {
+					const rawQuote = m[1].trim();
+					const norm = flat(rawQuote);
+					if (norm.length < 4 || seen.has(norm)) continue;
+					seen.add(norm);
+					if (!corpus.includes(norm)) {
+						findings.push({
+							case_id: item.case_id || '',
+							code: 'QUOTE_NOT_IN_PRD',
+							severity: 'warning',
+							quote: rawQuote,
+							message: `引号文案「${rawQuote}」未在现行 PRD 正文中原样命中，请核对是否错字、错位或来自已删除内容`
+						});
+					}
+				}
+			}
+		}
+	}
+	return findings;
 }
 
 export const DEPENDENCY_COLUMNS = ['case_id', 'field', 'ref_id', 'written', 'message_token', 'signal', 'message_name', 'message_id', 'transmitter', 'direction', 'range', 'value_table', 'purpose', 'status', 'detail', 'available', 'dbc_file', 'dbc_sha256', 'evidence'];

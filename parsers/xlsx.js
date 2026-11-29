@@ -133,6 +133,9 @@ const MATRIX_COLUMNS = {
 
 const DIR_CELL = /^(?:s|r|t|tx|rx|s\/r|r\/s|t\/r|r\/t|tx\/rx|rx\/tx)$/i;
 
+/** DBC/矩阵里的扩展帧 ID 带 0x80000000 标志位；PRD 写的是 29 位编号，比较前必须去掉标志位。 */
+export const canId = (rawId) => '0x' + (Number(rawId) & 0x1FFFFFFF).toString(16).toUpperCase();
+
 /** Parse `0x18F32221x`, `0x2F0`, `18F32221x`, `2F0` into normalized `{ rawId, id }`. */
 export function parseMessageId(raw) {
 	const text = String(raw || '').trim();
@@ -141,7 +144,7 @@ export function parseMessageId(raw) {
 	if (!hex) return null;
 	const rawId = parseInt(hex[1], 16);
 	if (!Number.isFinite(rawId)) return null;
-	return { rawId, id: '0x' + rawId.toString(16).toUpperCase() };
+	return { rawId, id: canId(rawId) };
 }
 
 /** Parse OEM value descriptions (`0x0: Off 0x1: On`, `0=Off; 1=On`) into a map. */

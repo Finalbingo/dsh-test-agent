@@ -38,6 +38,7 @@ import { listEntries, readText } from './parsers/zip.js';
 import { exportDelivery } from './delivery-export.js';
 import { contractBasis, editContract, contractPoints } from './contracts.js';
 import { skill, compose, enterSkillScope, listSkills, updateSkill, skillDigests } from './skills.js';
+import { listDomainSkills, importDomainSkill, rollbackDomainSkill, matchDomainSkills, formatDomainSkillPrompt } from './domain-skills.js';
 import { acquire as acquireLock } from './lock.js';
 import { parseXlsx, extractSignalMatrix } from './parsers/xlsx.js';
 import { parsePdf } from './parsers/pdf.js';
@@ -48,8 +49,10 @@ import { startFlow as startPixsoOAuth, finishFlow as finishPixsoOAuth, loadToken
 import { build as buildEcsm, currentVersion as currentEcsmVersion, versions as ecsmVersions, freeze as freezeEcsm, impact as ecsmImpact, frozenModel, modelIssues } from './ecsm.js';
 import { derive as deriveQuestions, load as loadQuestions, save as saveQuestions, merge as mergeQuestions } from './questions.js';
 import { startRun, recordBatch, finishRun, loadRun, listRuns, pendingPoints } from './case-runs.js';
-import { parseDbc, auditCases, locateSignal, directionOf } from './signal-audit.js';
-import { caseContentDigest as caseDigest, REVIEW_FIELDS, loadReviews, recordReview, recordReviews, approvalGate, markLintPassed, firstReviewStats, PASS, validateReceipts, loadReviewPages, saveReviewPage, reviewConfigKey, classifyApprovalBuckets } from './quality-gate.js';
+import { parseDbc, auditCases, auditQuotes, locateSignal, directionOf } from './signal-audit.js';
+import { auditMutationSensitivity } from './mutation-audit.js';
+import { enqueueJob, listJobs, getJob, pauseJob, resumeJob, steerJob, isJobPauseRequested, getJobSteeringNotes } from './job-runner.js';
+import { caseContentDigest as caseDigest, REVIEW_FIELDS, loadReviews, recordReview, recordReviews, approvalGate, applyReviewExport, firstReviewStats, PASS, validateReceipts, loadReviewPages, saveReviewPage, reviewConfigKey, classifyApprovalBuckets } from './quality-gate.js';
 import { applyAuthority, applyCaseIds, attachReviewCard, buildGaps, buildRestore, normalizeCaseStructure, structureCase, enrichSignals, boundaryTargets, boundaryPrompt, buildCells, matrixPrompt, familyCoverage, digestOf, assignUnassigned, factPrompt, factTask, pointPrompt, casePrompt, caseVariant, parseJson, mergeFacts, mergePoints, checkPointQuality, mergeCases, mergeCasesDetailed, keepPointReviews, lint, isPointCopy, load as loadArtifact, save as saveArtifact, archive as archiveArtifact, exportCases, EXPORT_TEMPLATES, CASE_COLUMN_KEYS, applyPatch, removeItem, markReview, coverage, reviewPrompt, featurePrompt, mergeFeatures, attachFeatures, decorateCases, buildClosedLoopCoveragePlan, closedLoopForBatch, evaluateClosedLoopCoverage, closedLoopSupplementPrompt, buildExhaustiveExpansionHints, resolvePointFeedbackAttribution, enrichPrepareFeedbackReadback } from './artifacts.js';
 
 export const name = 'cts-agent';
@@ -285,6 +288,37 @@ function chunk(list, size) {
 	return out;
 }
 
+/** 通用顺序提交并发池：最多 concurrency 路并发执行 worker，结果按原批次顺序串行提交。 */
+async function runPool(list, concurrency, worker, { shouldStop = () => false, onResult = null } = {}) {
+	const limit = Math.max(1, Math.min(6, Number(concurrency) || 4));
+	const results = new Array(list.length);
+	let next = 0;
+	let nextCommit = 0;
+	let commitChain = Promise.resolve();
+	const flushCommitted = () => {
+		if (!onResult) return;
+		commitChain = commitChain.then(async () => {
+			while (nextCommit < list.length && results[nextCommit] !== undefined) {
+				const idx = nextCommit;
+				nextCommit += 1;
+				await onResult(results[idx], idx);
+			}
+		});
+	};
+	const runners = Array.from({ length: Math.min(limit, list.length) }, async () => {
+		while (!shouldStop()) {
+			const idx = next;
+			if (idx >= list.length) break;
+			next += 1;
+			results[idx] = await worker(list[idx], idx);
+			flushCommitted();
+		}
+	});
+	await Promise.all(runners);
+	await commitChain;
+	return results;
+}
+
 /**
  * One model call whose text is consumed whole (generation, not conversation).
  * JSON extraction does not need deliberation, and thinking eats the token budget
@@ -307,15 +341,8 @@ async function collect(model, prompt, maxTokens = 6000, images = []) {
 		}
 		return text;
 	};
-	try {
-		return await run({ reasoningEffort: 'off' });
-	} catch {
-		try {
-			return await run({ reasoningEffort: 'low' });
-		} catch {
-			return await run({});
-		}
-	}
+	// 全链路永久关闭思考模式：避免思考耗尽 maxTokens 预算导致 JSON 截断。
+	return await run({ reasoningEffort: 'off' });
 }
 
 /**
@@ -1251,7 +1278,13 @@ export function apply(ctx, config) {
 		if (typeof body?.project !== 'string' || body.project === '') return;
 		const info = await findProject(config, body.project);
 		await ensureModuleLayout(body.project, info);
-		return { module: resolveModule(info, body.module), config: info?.quality };
+		const module = resolveModule(info, body.module);
+		// 同一项目可以放多份 PRD/总线：模块级 quality 覆盖项目级，sources 逐键合并。
+		// shortcut: 模块级来源路径不做存在性校验（只有项目级校验），写错文件名表现为该来源没有证据。
+		const base = info?.quality || {};
+		const override = info?.modules?.find((item) => item.id === module)?.quality;
+		if (!override) return { module, config: base };
+		return { module, config: { ...base, ...override, sources: { ...(base.sources || {}), ...(override.sources || {}) } } };
 	};
 
 	const assertWritable = (projectId) => {
@@ -1270,6 +1303,9 @@ export function apply(ctx, config) {
 		return 'reference';
 	};
 	const tagScopeFor = (tagRegistry, sourcePath, moduleId) => {
+		// 模块自有资料目录按路径归属判定，不看标签：本模块目录就是本模块的，别的模块看不见。
+		const owner = sourcePath.match(/^modules\/([^/]+)\/assets\//)?.[1];
+		if (owner) return owner === moduleId ? 'module' : 'other_module';
 		const direct = tagRegistry?.[sourcePath];
 		const tags = Array.isArray(direct?.tags) ? direct.tags : null;
 		if (tags) return tags.includes(moduleId) ? 'module' : tags.includes('') ? 'shared' : 'untagged';
@@ -1324,15 +1360,19 @@ export function apply(ctx, config) {
 		}
 		const rows = [];
 		const selectedPaths = new Set();
+		// 只有一份需求文档时“共享”没有歧义；多份需求文档才要求按模块绑定。
+		const requirementDocs = statsSources.filter((source) => DEFAULT_USAGE(source.path, source.kind) === 'requirement').length;
 		for (const source of statsSources) {
 			const path = source.path;
 			const scopeItem = scopeItems.get(path);
 			const designBinding = designSources.get(path) || null;
 			const tagScope = designBinding ? 'module' : (legacySources ? 'shared' : tagScopeFor(tagRegistry, path, moduleId));
-			const tagged = Boolean(designBinding) || tagScope === 'module' || tagScope === 'shared';
+			const usage = scopeItem?.role || (designBinding ? 'design' : DEFAULT_USAGE(path, source.kind));
+			// 多模块项目里需求类文档默认“共享”，等于每个模块都吞下整本别人的 PRD；必须由本模块资料范围显式绑定。
+			const unboundShared = tagScope === 'shared' && usage === 'requirement' && requirementDocs > 1 && !scopeItems.has(path) && (info.modules?.length || 0) > 1;
+			const tagged = (Boolean(designBinding) || tagScope === 'module' || tagScope === 'shared') && !unboundShared;
 			const scopeAllows = !explicitSelection || scopeItems.has(path);
 			const selected = tagged && scopeAllows;
-			const usage = scopeItem?.role || (designBinding ? 'design' : DEFAULT_USAGE(path, source.kind));
 			const error = source.error || '';
 			const items = Number(source.items || 0);
 			const designVersionChanged = Boolean(designBinding?.version && designBinding.version !== activeDesigns.get(path) &&
@@ -1340,6 +1380,8 @@ export function apply(ctx, config) {
 			const designEvidenceStale = Boolean(designBinding?.version && !designVersionChanged && designBinding.version !== source.design_revision);
 			let exclusion = '';
 			if (error) exclusion = '解析失败：' + error;
+			else if (unboundShared) exclusion = '多模块项目：需求文档需在当前模块的资料范围中显式选择后才参与生成';
+			else if (tagScope === 'other_module') exclusion = '该资料属于其他模块目录，不参与本模块生成';
 			else if (!tagged) exclusion = '未打当前模块或历史共享标签';
 			else if (explicitSelection && !scopeItems.has(path)) exclusion = '显式资料范围未选择';
 			else if (designVersionChanged) exclusion = '当前模块选用的设计稿版本已变化，请核对并重新导入本轮要用的设计稿';
@@ -1510,13 +1552,20 @@ export function apply(ctx, config) {
 				if (pageNames.length) surfaces = [...new Set(['页面', ...pageNames])];
 			} catch { /* Keep default surfaces if design index is not yet compiled. */ }
 		}
+		// 被测节点是方向判定（请求 vs 反馈）的唯一依据，推测值不自动写入配置，只作为待确认项提示。
+		if (dbc && !current.dut_node && !base.dut_node) missing.push({
+			code: 'DUT_NODE_MISSING',
+			message: inferredDut
+				? `未声明被测节点，报文收发方向无法判定；矩阵中最可能的被测方是 ${inferredDut}，请确认后写入 quality.dut_node`
+				: '未声明被测节点（quality.dut_node），报文收发方向只能标为待核',
+			candidates: inferredDut ? [inferredDut] : []
+		});
 		const quality = {
 			...base, ...current,
 			capabilities: [...capabilities],
 			sources: currentSources,
 			surfaces: [...surfaces],
 			...(inferredPrefixes.length ? { signal_prefixes: inferredPrefixes } : {}),
-			...(inferredDut ? { dut_node: inferredDut } : {}),
 			default_surface: current.default_surface && surfaces.includes(current.default_surface)
 				? current.default_surface
 				: (base.default_surface && surfaces.includes(base.default_surface) ? base.default_surface : surfaces[0])
@@ -2065,12 +2114,21 @@ export function apply(ctx, config) {
 		}
 		const stale = [];
 		const unexpanded = [];
+		const decisions = {};
 		cases.items.forEach((item, index) => {
 			const gate = approvalGate(item, { reviews, errors: byIndex.get(index) || [], point: pointById.get(item.point_id), points, cases });
 			if (item.review_status === 'approved' && !gate.ok) stale.push({ case_id: item.case_id, reasons: gate.reasons });
 			if (isPointCopy(item, pointById.get(item.point_id))) unexpanded.push(item.case_id);
+			const rec = reviews.items.find((entry) => entry.case_id === item.case_id && entry.case_digest === gate.case_digest);
+			decisions[item.case_id] = {
+				rejected: Boolean(rec) && !PASS.has(rec.conclusion),
+				conclusion: rec ? rec.conclusion : (item.review_status === 'approved' ? '记录失效' : '待评审'),
+				comment: gate.ok ? (rec?.basis || '') : gate.reasons.join('；'),
+				findings: rec?.findings || [],
+				reviewer: rec?.reviewer || ''
+			};
 		});
-		return { stale, unexpanded, reviewed: reviews.items.length };
+		return { stale, unexpanded, reviewed: reviews.items.length, decisions };
 	};
 
 	const branchOutlineStale = async (projectId, outline) => outline?.source_kind === 'branches' &&
@@ -2350,6 +2408,7 @@ export function apply(ctx, config) {
 					provider: model.provider,
 					model: model.model,
 					maxTokens: 2000,
+					reasoningEffort: 'off',
 					messages
 				})) {
 					if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') {
@@ -2716,21 +2775,10 @@ export function apply(ctx, config) {
 			if (kind === 'facts') {
 				let evidence = await scopedEvidence(projectId);
 				if (!evidence || !Array.isArray(evidence.items) || evidence.items.length === 0) {
-					throw new Error('证据库为空：先在左侧点「构建证据」');
+					throw new Error('本模块可用证据为空：先在左侧点「构建证据」，并在「资料范围」为本模块绑定需求文档（多模块项目不会自动共享别人的 PRD）');
 				}
-				// A module only consumes the slices of the shared PRD that mention it;
-				// if the keywords miss everything, fall back to the whole project.
 				const moduleMeta = (projectInfo.modules || []).find((item) => item.id === currentModule()) || {};
 				const keywords = (moduleMeta.keywords || []).filter((word) => typeof word === 'string' && word.trim() !== '');
-				if (keywords.length > 0 && !(await loadArtifact(root, projectId, 'source-scope')).items.length) {
-					const matched = evidence.items.filter((item) => keywords.some((word) => String(item.text).includes(word) || String(item.location).includes(word)));
-					if (matched.length >= 5) {
-						send('module.filter', { module: moduleMeta.name || '', keywords, before: evidence.items.length, after: matched.length });
-						evidence = { ...evidence, items: matched };
-					} else {
-						send('module.filter', { module: moduleMeta.name || '', keywords, before: evidence.items.length, after: evidence.items.length, fallback: true });
-					}
-				}
 				const nonDesign = evidence.items.filter((item) => item.kind !== 'design');
 				const designItems = evidence.items.filter((item) => item.kind === 'design');
 				if (nonDesign.length > 0 && designItems.length > 1) {
@@ -2764,31 +2812,38 @@ export function apply(ctx, config) {
 				const prdTextForDesign = nonDesign.map((item) => item.text || '').join('\n');
 				const designMeta = { uiIndex: factUiIndex, prdText: prdTextForDesign, aliases: configTerms('aliases') };
 				evidence = semanticEvidenceDocument(evidence, designMeta);
-				// 多份大型信号矩阵切块会淹没需求文档事实抽取：仅将与需求正文存在信号/报文交集的矩阵块送入 facts 批处理，全量信号仍通过 buildSignalIndex 供绑定与查询使用。
+				// 多份大型信号矩阵切块会淹没需求文档事实抽取：相关性只认协议标识符（报文ID、矩阵里的报文名/信号名），
+				// 散文里的英文单词不再算交集；对确实标注了被测方参与关系的矩阵文件，再按参与方收窄。全量信号仍通过 buildSignalIndex 供绑定与查询使用。
 				const signalMatrixItems = evidence.items.filter((item) => /^signals\//i.test(String(item.source || '')));
 				const nonSignalItems = evidence.items.filter((item) => !/^signals\//i.test(String(item.source || '')));
 				if (nonSignalItems.length > 0 && signalMatrixItems.length > 12) {
+					const canId = (value) => '0x' + (parseInt(value.replace(/^0x/i, ''), 16) & 0x1FFFFFFF).toString(16).toUpperCase();
 					const prdCorpus = nonSignalItems.map((item) => `${item.location || ''}\n${item.text || ''}`).join('\n');
-					const prdLow = prdCorpus.toLowerCase();
-					const prdHex = new Set([...prdLow.matchAll(/\b0x[0-9a-f]{3,8}\b/g)].map((m) => m[0]));
-					const prdAscii = new Set([...prdCorpus.matchAll(/\b[A-Za-z][A-Za-z0-9_]{3,40}\b/g)].map((m) => m[0].replace(/[\s_-]/g, '').toLowerCase()));
+					const knownNames = new Set();
+					for (const entry of buildSignalIndex(projectInfo.dir).index.values()) {
+						if (entry.name) knownNames.add(String(entry.name).toLowerCase());
+						if (entry.message) knownNames.add(String(entry.message).toLowerCase());
+					}
+					const prdIds = new Set([...prdCorpus.matchAll(/\b0x[0-9a-f]{3,8}\b/gi)].map((match) => canId(match[0])));
+					const prdIdentifiers = new Set([...prdCorpus.matchAll(/[A-Za-z][A-Za-z0-9_]{2,63}/g)]
+						.map((match) => match[0].toLowerCase()).filter((name) => knownNames.has(name)));
+					const dut = dutNode();
+					const dutPattern = dut ? new RegExp(`\\b${dut.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i') : null;
+					const partyKnownSources = new Set(dutPattern ? signalMatrixItems
+						.filter((item) => dutPattern.test(`${item.location || ''}\n${item.text || ''}`))
+						.map((item) => item.source) : []);
 					const relevantSignals = signalMatrixItems.filter((item) => {
 						const txt = String(item.text || '');
-						const low = txt.toLowerCase();
-						for (const hx of low.matchAll(/\b0x[0-9a-f]{3,8}\b/g)) {
-							if (prdHex.has(hx[0])) return true;
-						}
-						for (const tok of txt.matchAll(/\b[A-Za-z][A-Za-z0-9_]{3,40}\b/g)) {
-							const nk = tok[0].replace(/[\s_-]/g, '').toLowerCase();
-							if (nk.length >= 5 && prdAscii.has(nk)) return true;
-						}
-						return false;
+						if (partyKnownSources.has(item.source) && !dutPattern.test(txt)) return false;
+						if ([...txt.matchAll(/\b0x[0-9a-f]{3,8}\b/gi)].some((match) => prdIds.has(canId(match[0])))) return true;
+						return [...txt.matchAll(/[A-Za-z][A-Za-z0-9_]{2,63}/g)].some((match) => prdIdentifiers.has(match[0].toLowerCase()));
 					});
 					evidence = { ...evidence, items: [...nonSignalItems, ...relevantSignals] };
-					send('signals.filter', { before: signalMatrixItems.length, after: relevantSignals.length });
+					send('signals.filter', { before: signalMatrixItems.length, after: relevantSignals.length, dut: dut || '未声明', party_filtered: partyKnownSources.size });
 				}
 				const ids = new Set(evidence.items.map((item) => item.id));
-				const batches = chunk(evidence.items, FACT_BATCH).slice(0, FACT_MAX_BATCHES);
+				// 目录只是编号索引、不是需求正文：进事实批次会让模型把章节名当成要求。
+				const batches = chunk(evidence.items.filter((item) => item.kind !== 'toc'), FACT_BATCH).slice(0, FACT_MAX_BATCHES);
 				const current = await loadArtifact(root, projectId, 'facts');
 				const replaceFacts = body.replace === true;
 				if (replaceFacts) await archiveArtifact(root, projectId, 'facts');
@@ -2860,14 +2915,15 @@ export function apply(ctx, config) {
 					}
 					return [...picked.values()].slice(0, 4);
 				};
-				for (let index = 0; index < batches.length; index += 1) {
+				const genConcurrency = Math.max(1, Math.min(6, Math.round(Number(body.concurrency) || 4)));
+				await runPool(batches, genConcurrency, async (batch, index) => {
 					send('phase', { step: index + 1, total: batches.length, label: `抽取产品事实 ${index + 1}/${batches.length}` });
-					const history = historyFor(batches[index]);
-					const batchContext = contextForBatch(batches[index]);
+					const history = historyFor(batch);
+					const batchContext = contextForBatch(batch);
 					const rawText = (config?.factsWorker === true || forceWorker) ? await runWorker({
 						model,
 						system: instructions + skill(STAGE_SKILLS.facts),
-						task: factTask(batches[index], projectInfo.name, history, batchContext),
+						task: factTask(batch, projectInfo.name, history, batchContext),
 						tools: ['evidence.search', 'evidence.read', 'signal.lookup', 'design.search', 'design.node', 'history.search'],
 						maxRounds: 3,
 						maxTokens: Number(config?.factsWorkerTokens) || 8000,
@@ -2881,14 +2937,19 @@ export function apply(ctx, config) {
 							if (name === 'signal.lookup' || name.startsWith('design.')) return runTool({ projectId, name, args });
 							throw new Error(`未知工具：${name}`);
 						}
-					}) : await author(model, compose('cts-facts', factTask(batches[index], projectInfo.name, history, batchContext)));
+					}) : await author(model, compose('cts-facts', factTask(batch, projectInfo.name, history, batchContext)));
 					const parsedFacts = parseJson(rawText);
 					if (!parsedFacts) send('debug', { step: index + 1, rawLen: rawText.length, head: rawText.slice(0, 300), tail: rawText.slice(-200) });
-					const added = mergeFacts(items, parsedFacts, ids, { designEvidenceIds: rawDesignEvidenceIds });
-					const base = items.length;
-					items = items.concat(added.map((fact, offset) => ({ ...fact, fact_id: `F-${String(base + offset + 1).padStart(4, '0')}` })));
-					send('artifact.updated', { kind: 'facts', count: items.length });
-				}
+					return parsedFacts;
+				}, {
+					shouldStop: () => aborted,
+					onResult: (parsedFacts) => {
+						const added = mergeFacts(items, parsedFacts, ids, { designEvidenceIds: rawDesignEvidenceIds });
+						const base = items.length;
+						items = items.concat(added.map((fact, offset) => ({ ...fact, fact_id: `F-${String(base + offset + 1).padStart(4, '0')}` })));
+						send('artifact.updated', { kind: 'facts', count: items.length });
+					}
+				});
 				const unlock = await acquireLock(root, moduleLockKey(projectId));
 				let saved;
 				try {
@@ -3113,22 +3174,28 @@ export function apply(ctx, config) {
 						standardSpec: standardSpecText
 					};
 				};
-				if (!fromContracts && !fromBranches) for (let index = 0; index < batches.length; index += 1) {
-					if (aborted) break;
+				const genConcurrency = Math.max(1, Math.min(6, Math.round(Number(body.concurrency) || 4)));
+				if (!fromContracts && !fromBranches) await runPool(batches, genConcurrency, async (rawBatch, index) => {
 					send('phase', { step: index + 1, total: batches.length, label: `设计测试点 ${index + 1}/${batches.length}` });
-					const rawBatch = batches[index];
 					const batchCl = closedLoopForBatch(rawBatch, closedLoopPlan, facts.items);
 					const batch = batchCl.batchFacts;
 					const machines = machinesFor(batch);
-					const rawText = await author(model, pointPrompt(batch, projectInfo.name, machines, pointContextFor(batch, batchCl.cells)), 12000);
-					const added = mergePoints(items, parseJson(rawText), batchCl.allowedFactIds, {
-						requireEvidence: true,
+					const skillPrompt = formatDomainSkillPrompt(matchDomainSkills(root, batch.map((f) => f.statement || '').join('\n')));
+					const rawText = await author(model, [pointPrompt(batch, projectInfo.name, machines, pointContextFor(batch, batchCl.cells)), skillPrompt].filter(Boolean).join('\n\n'), 12000);
+					return {
+						parsed: parseJson(rawText),
+						allowedFactIds: batchCl.allowedFactIds,
 						transitionIds: new Set(machines.flatMap((machine) => machine.transitions.map((transition) => transition.transition_id)))
-					});
-					const base = items.length;
-					items = items.concat(added.map((point, offset) => ({ ...point, point_id: `T-${String(base + offset + 1).padStart(4, '0')}` })));
-					send('artifact.updated', { kind: 'points', count: items.length });
-				}
+					};
+				}, {
+					shouldStop: () => aborted,
+					onResult: ({ parsed, allowedFactIds, transitionIds }) => {
+						const added = mergePoints(items, parsed, allowedFactIds, { requireEvidence: true, transitionIds });
+						const base = items.length;
+						items = items.concat(added.map((point, offset) => ({ ...point, point_id: `T-${String(base + offset + 1).padStart(4, '0')}` })));
+						send('artifact.updated', { kind: 'points', count: items.length });
+					}
+				});
 				let closedLoopCoverage = evaluateClosedLoopCoverage(items, closedLoopPlan);
 				if (!aborted && !fromContracts && !fromBranches && !design && closedLoopCoverage.missing_cells.length > 0) {
 					send('phase', { step: batches.length + 1, total: batches.length + 1, label: `补齐全局闭环规则×入口×分支 (${closedLoopCoverage.missing_cells.length} 项)` });
@@ -3213,9 +3280,13 @@ export function apply(ctx, config) {
 				throw new Error('请按已批准的当前大纲生成并批准测试点');
 			}
 			if (points.items.length === 0) throw new Error('还没有测试点：先生成测试点');
-			const scopedIds = Array.isArray(body.point_ids) && body.point_ids.length ? new Set(body.point_ids) : null;
+			const lastCaseRun = body.only_failed === true ? listRuns(root, projectId).filter((r) => r.kind === 'cases').at(-1) : null;
+			const failedTargetIds = lastCaseRun ? [...new Set([...(lastCaseRun.failed_ids || []), ...(lastCaseRun.pending_ids || [])])] : [];
+			const scopedIds = Array.isArray(body.point_ids) && body.point_ids.length
+				? new Set(body.point_ids)
+				: (body.only_failed === true && failedTargetIds.length ? new Set(failedTargetIds) : null);
 			const inScope = scopedIds ? points.items.filter((point) => scopedIds.has(point.point_id)) : points.items;
-			if (scopedIds && inScope.length !== scopedIds.size) throw new Error('选择的测试点不存在');
+			if (Array.isArray(body.point_ids) && body.point_ids.length && inScope.length !== scopedIds.size) throw new Error('选择的测试点不存在');
 			let variant = null;
 			if (body.case_variant) {
 				const requested = body.case_variant;
@@ -3242,9 +3313,11 @@ export function apply(ctx, config) {
 				!scopedIds || scopedIds.size !== 1 || !scopedIds.has(repair.item.point_id))) {
 				throw new Error('修改范围或基线已变化，请重新预览');
 			}
-			// 重跑默认只补缺口：整轮重生成必须显式要求，否则一次重试会丢掉已完成批次。
-			const replaceCases = body.replace === true;
-			if (frozen && !replaceCases && current.items.length && current.source_points_digest !== digestOf(points.items)) throw new Error('追加用例需要使用同一版测试点');
+			// 重跑默认只补缺口：整轮重生成必须显式要求，only_failed 模式强制不覆盖已完成批次。
+			const replaceCases = body.replace === true && body.only_failed !== true;
+			if (!replaceCases && current.items.length && current.source_points_digest && current.source_points_digest !== digestOf(points.items)) {
+				throw new Error('测试点已更新，追加/补跑用例须基于同一版测试点，请先整轮重新生成用例（replace: true）');
+			}
 			if (replaceCases) await archiveArtifact(root, projectId, 'cases');
 			// 只重做判定不合格的個案：结构闸门拦下的用例回到缺口，合格的原样保留。
 			const retained = replaceCases ? [] : current.items.slice();
@@ -3263,7 +3336,7 @@ export function apply(ctx, config) {
 				const dbcRelative = declaredSource('dbc');
 				if (hasCapability('protocol') && dbcRelative) {
 					const dbc = parseDbc(path.join(root, 'projects', projectId, dbcRelative));
-					const hard = new Set(['unknown_signal', 'unknown_message', 'ambiguous_message']);
+					const hard = new Set(['unknown_signal', 'unknown_message', 'ambiguous_message', 'value_out_of_range']);
 					for (const row of auditCases(retained, dbc)) {
 						if (hard.has(row.status)) defective.add(row.case_id);
 					}
@@ -3320,7 +3393,7 @@ export function apply(ctx, config) {
 			const delayed = outline?.items.length ? new Set((await loadArtifact(root, projectId, 'deferrals')).items
 				.filter((item) => item.outline_digest === outline.digest && item.points_digest === digestOf(points.items)).map((item) => item.point_id)) : new Set();
 			const pending = points.items.filter((point) => !done.has(point.point_id) && !delayed.has(point.point_id)
-				&& (!Array.isArray(body.point_ids) || !body.point_ids.length || body.point_ids.includes(point.point_id)));
+				&& (!scopedIds || scopedIds.has(point.point_id)));
 			// Structured points carry a full assertion checklist; a batch of 8 would
 			// overflow the completion budget and silently truncate the JSON.
 			// Measured on V5: one case renders ~1300 + 400×assertions JSON chars.
@@ -3498,16 +3571,15 @@ export function apply(ctx, config) {
 					await release();
 				}
 			};
-			for (let index = 0; index < batches.length; index += 1) {
-				if (aborted) {
-					stopped = '用户已取消生成';
-					break;
-				}
+			const genConcurrency = Math.max(1, Math.min(6, Math.round(Number(body.concurrency) || 4)));
+			const hardDbcStatuses = new Set(['unknown_message', 'unknown_signal', 'value_out_of_range']);
+			const initialUntouched = items.filter((item) => !redo.has(caseVariant(item)));
+			await runPool(batches, genConcurrency, async (batch, index) => {
 				send('phase', { step: index + 1, total: batches.length, label: `展开用例 ${index + 1}/${batches.length}` });
-				const batchPoints = batches[index].map((point) => point.point_id);
+				const batchPoints = batch.map((point) => point.point_id);
 				const hints = {};
 				const visualsByPoint = {};
-				for (const point of batches[index]) {
+				for (const point of batch) {
 					const automatic = await visualLibrary.forPoint(point).catch((error) => { imageWarning = error.message; return []; });
 					const figures = [...manualFor(point.point_id), ...automatic];
 					visualsByPoint[point.point_id] = figures;
@@ -3519,10 +3591,9 @@ export function apply(ctx, config) {
 						retryRoles: retryVariants.map((item) => item.case_role || 'primary'),
 						retryPaths: retryVariants.filter((item) => item.variant_action).map((item) => ({ case_role: item.case_role, action: item.variant_action })) };
 				}
-				let added = [];
-				let batchDrops = [];
-				try {
-					const writingPoints = batches[index].map((point) => {
+				const runSlice = async (slicePoints, sliceUntouched) => {
+					const sliceIds = slicePoints.map((p) => p.point_id);
+					const writingPoints = slicePoints.map((point) => {
 						if (!hintDbc || !point.expected_items?.length) return point;
 						const confirmed = hints[point.point_id].signals.filter((item) => item.message && item.message_id);
 						const known = new Set(confirmed.map((item) => item.name));
@@ -3539,16 +3610,45 @@ export function apply(ctx, config) {
 					const writingPointMap = new Map(writingPoints.map((point) => [point.point_id, point]));
 					const prompt = casePrompt(writingPoints, projectInfo.name, hints);
 					const environment = outline?.items[0]?.environment;
-					const caseInput = environment ? prompt + '\n本轮环境可观察范围：' + environment + '\n区分可验证项与受限项。' : prompt;
+					const skillPrompt = formatDomainSkillPrompt(matchDomainSkills(root, writingPoints.map((p) => `${p.requirement || ''} ${p.action || ''} ${p.expected || ''}`).join('\n')));
+					const steerNotes = body._job_id ? getJobSteeringNotes(root, projectId, String(body._job_id)) : [];
+					const steerPrompt = steerNotes.length ? '【用户中途纠偏指令（最高优先级）】\n' + steerNotes.map((n) => `- ${n.text}`).join('\n') : '';
+					const caseInput = [
+						prompt,
+						environment ? '本轮环境可观察范围：' + environment + '\n区分可验证项与受限项。' : '',
+						skillPrompt,
+						steerPrompt
+					].filter(Boolean).join('\n\n');
 					const emitImageWarning = (error) => { imageWarning = error.message; };
-					const rawText = await collectCase(model, projectId, instructions + caseInput, visualsByPoint, emitImageWarning);
+					const sliceVisuals = Object.fromEntries(sliceIds.map((id) => [id, visualsByPoint[id]]));
+					const rawText = await collectCase(model, projectId, instructions + caseInput, sliceVisuals, emitImageWarning);
 					const parsed = parseJson(rawText);
 					if (!parsed) send('batch.parse_failed', { batch: index + 1, chars: String(rawText || '').length, tail: String(rawText || '').slice(-200) });
-					const untouched = items.filter((item) => !redo.has(caseVariant(item)));
-					const merged = mergeCasesDetailed(untouched, parsed, new Set(batchPoints), writingPointMap);
+					const merged = mergeCasesDetailed(sliceUntouched, parsed, new Set(sliceIds), writingPointMap);
+					// Step 3: 批内接入 DBC 硬缺陷即时回炉（unknown_message / unknown_signal / value_out_of_range）
+					const dbcRejectsByPoint = new Map();
+					if (hintDbc && merged.added.length > 0) {
+						const tempTagged = merged.added.map((c, idx) => ({ ...c, case_id: c.case_id || `TMP-${idx}` }));
+						const tempToPoint = new Map(tempTagged.map((c) => [c.case_id, c.point_id]));
+						for (const row of auditCases(tempTagged, hintDbc)) {
+							if (!hardDbcStatuses.has(row.status)) continue;
+							const pid = tempToPoint.get(row.case_id);
+							if (!pid) continue;
+							if (!dbcRejectsByPoint.has(pid)) dbcRejectsByPoint.set(pid, []);
+							dbcRejectsByPoint.get(pid).push({
+								message: `${row.status}: ${row.detail}${row.available ? `（合法候选：${row.available.slice(0, 120)}）` : ''}`
+							});
+						}
+						if (dbcRejectsByPoint.size > 0) {
+							merged.added = merged.added.filter((c) => !dbcRejectsByPoint.has(c.point_id));
+							for (const [pid, issues] of dbcRejectsByPoint) {
+								merged.dropped.push({ point_id: pid, reason: 'DBC_HARD_DEFECT', assertion_refs: [], issues });
+							}
+						}
+					}
 					const repairable = new Set(['CAPTURE_NOT_RECORDING', 'TRIGGER_MISSING', 'OBSERVATION_MISSING',
 						'OBSERVATION_OBJECT_MISMATCH', 'OBSERVATION_WRONG_SURFACE', 'EXPECTED_EMPTY',
-						'ASSERTION_COVERAGE_MISSING', 'ASSERTION_FRAME_COUNT_MISMATCH', 'ASSERTION_REF_MISMATCH']);
+						'ASSERTION_COVERAGE_MISSING', 'ASSERTION_FRAME_COUNT_MISMATCH', 'ASSERTION_REF_MISMATCH', 'DBC_HARD_DEFECT']);
 					const returned = merged.dropped.filter((drop) => (repairable.has(drop.reason) || drop.issues?.length)
 						&& !merged.added.some((item) => item.point_id === drop.point_id));
 					if (returned.length) {
@@ -3560,11 +3660,11 @@ export function apply(ctx, config) {
 						try {
 							const retryInput = casePrompt(retryPoints, projectInfo.name, hints)
 								+ '\n只重新提交本次校验未通过的测试点。修正下列问题：\n' + feedback.join('\n')
-								+ '\n修正提示：若为 OBSERVATION_OBJECT_MISMATCH，请将对应 expected_items[].object 名称一字不差写入其锚定的 observe 步骤的【】内（且每个 observe 步骤仅保留一对【】）；若为 STEP_MULTIPLE_OBJECTS，请拆成多个独立 observe 步骤；若为 EXPECTED_EMPTY，请补全非空的 expected_items（含 object/target/kind/observe），若确有阻断缺口则写入 deferred_items 并写明 unresolved。'
+								+ '\n修正提示：若为 OBSERVATION_OBJECT_MISMATCH，请将对应 expected_items[].object 名称一字不差写入其锚定的 observe 步骤的【】内（且每个 observe 步骤仅保留一对【】）；若为 STEP_MULTIPLE_OBJECTS，请拆成多个独立 observe 步骤；若为 EXPECTED_EMPTY，请补全非空的 expected_items（含 object/target/kind/observe），若确有阻断缺口则写入 deferred_items 并写明 unresolved；若为 DBC 硬缺陷（unknown_signal / unknown_message / value_out_of_range），请优先替换为提示中给出的 DBC 合法报文/信号并确保赋值不超位宽；若 DBC 确无对应信号，请勿编造报文名，改为写入 deferred_items 标待确认。'
 								+ (environment ? '\n本轮环境可观察范围：' + environment : '');
 							const retryVisuals = Object.fromEntries([...retryIds].map((id) => [id, visualsByPoint[id]]));
 							const repair = parseJson(await collectCase(model, projectId, instructions + retryInput, retryVisuals, emitImageWarning));
-							const retried = mergeCasesDetailed([...untouched, ...merged.added], repair, retryIds, writingPointMap);
+							const retried = mergeCasesDetailed([...sliceUntouched, ...merged.added], repair, retryIds, writingPointMap);
 							merged.added.push(...retried.added);
 							const recovered = new Set(retried.added.map((item) => item.point_id));
 							merged.dropped = merged.dropped.filter((drop) => !recovered.has(drop.point_id)).concat(retried.dropped);
@@ -3574,9 +3674,51 @@ export function apply(ctx, config) {
 					}
 					merged.added = merged.added.filter((item) => !redoPoints.has(item.point_id) || redo.has(caseVariant(item)));
 					if (variant) merged.added = merged.added.filter((item) => caseVariant(item) === caseVariant(variant));
-					batchDrops = merged.dropped;
+					return { sliceAdded: merged.added, sliceDrops: merged.dropped };
+				};
+				try {
+					let rawAdded = [];
+					let rawDrops = [];
+					let sliceError = null;
+					try {
+						const first = await runSlice(batch, initialUntouched);
+						rawAdded = first.sliceAdded;
+						rawDrops = first.sliceDrops;
+					} catch (err) {
+						sliceError = err;
+					}
+					// 通用批次自愈：若整批无可用产出（解析截断或异常）且测试点数 > 2，自动二分拆半重试一次。
+					if ((sliceError || (rawAdded.length === 0 && rawDrops.length === 0)) && batch.length > 2 && !aborted) {
+						const mid = Math.ceil(batch.length / 2);
+						send('phase', { step: index + 1, total: batches.length, label: `展开用例 ${index + 1}/${batches.length}（拆半重试）` });
+						const left = await runSlice(batch.slice(0, mid), initialUntouched).catch(() => ({ sliceAdded: [], sliceDrops: [] }));
+						const right = await runSlice(batch.slice(mid), [...initialUntouched, ...left.sliceAdded]).catch(() => ({ sliceAdded: [], sliceDrops: [] }));
+						rawAdded = [...left.sliceAdded, ...right.sliceAdded];
+						rawDrops = [...left.sliceDrops, ...right.sliceDrops];
+						if (rawAdded.length || rawDrops.length) sliceError = null;
+					}
+					if (sliceError) throw sliceError;
+					return { batchPoints, rawAdded, rawDrops, hints, visualsByPoint, error: null };
+				} catch (error) {
+					return { batchPoints, rawAdded: [], rawDrops: [], hints, visualsByPoint, error: error instanceof Error ? error.message : String(error) };
+				}
+			}, {
+				shouldStop: () => aborted || Boolean(stopped) || (body._job_id && isJobPauseRequested(String(body._job_id))),
+				onResult: async ({ batchPoints, rawAdded, rawDrops, hints, visualsByPoint, error }, index) => {
+					if (stopped) return;
+					if (body._job_id && isJobPauseRequested(String(body._job_id))) {
+						stopped = '任务已暂停';
+						return;
+					}
+					if (error) {
+						failedPoints.push(...batchPoints.map((point_id) => ({ point_id, batch: index + 1, error })));
+						recordBatch(root, projectId, run, { index: index + 1, point_ids: batchPoints, status: 'failed', case_ids: [], error });
+						send('batch.failed', { batch: index + 1, point_ids: batchPoints, error });
+						return;
+					}
+					const batchDrops = rawDrops;
 					if (batchDrops.length) send('batch.candidate_rejected', { batch: index + 1, candidates: batchDrops });
-					for (const drop of merged.dropped) {
+					for (const drop of batchDrops) {
 						droppedTotal += 1;
 						droppedReasons[drop.reason] = (droppedReasons[drop.reason] || 0) + 1;
 						if (drop.point_id) {
@@ -3588,8 +3730,8 @@ export function apply(ctx, config) {
 							});
 						}
 					}
-					added = decorateCases(
-						merged.added
+					let added = decorateCases(
+						rawAdded
 							.map(normalizeCaseStructure)
 							.map((c) => enrichPrepareFeedbackReadback(c, pointMap.get(c.point_id), hints[c.point_id]?.feedbackAttribution, defaultSurface(), bindingDoc)),
 						bindingDoc
@@ -3605,7 +3747,7 @@ export function apply(ctx, config) {
 							if (!item.restore_steps.length && point.recovery) item.restore_steps = [point.recovery];
 						}
 						const figures = await visualLibrary.forPoint(point, item.steps, item.expected, item.precondition, reusableFigures)
-							.catch((error) => { imageWarning = error.message; return visualsByPoint[item.point_id].filter((figure) => !figure.manual); });
+							.catch((err) => { imageWarning = err.message; return visualsByPoint[item.point_id].filter((figure) => !figure.manual); });
 						const previous = previousByVariant.get(caseVariant(item));
 						const manual = manualFor(item.point_id, item.case_role).filter((figure) => {
 							const basis = figureBasis(previous, figure.role, figure.step);
@@ -3613,56 +3755,47 @@ export function apply(ctx, config) {
 						});
 						item.image_refs = [...new Map([...figures, ...manual].map((f) => [JSON.stringify([f.role, f.step, f.file]), f])).values()];
 					}
-					// 撤下不合格用例后数组长度会小于最大编号，按长度分配会撞号。
 					let lastCaseNumber = items.reduce((max, item) => Math.max(max, Number(String(item.case_id || '').replace(/^C-/, '')) || 0), 0);
 					added = added.map((item) => ({ ...item, case_id: redo.get(caseVariant(item))?.case_id
 						|| `C-${String(++lastCaseNumber).padStart(4, '0')}` }));
-				} catch (error) {
-					const message = error instanceof Error ? error.message : String(error);
-					failedPoints.push(...batchPoints.map((point_id) => ({ point_id, batch: index + 1, error: message })));
-					recordBatch(root, projectId, run, { index: index + 1, point_ids: batchPoints, status: 'failed', case_ids: [], error: message });
-					send('batch.failed', { batch: index + 1, point_ids: batchPoints, error: message });
-					continue;
-				}
-				// Accounting is per point, not per batch: a batch can succeed for two
-				// points and still leave the third one honestly pending.
-				const produced = new Set(added.map((item) => item.point_id));
-				const completedVariants = new Set(added.map(caseVariant));
-				const missingInBatch = batchPoints.filter((point_id) => !produced.has(point_id)
-					|| [...redo].some(([key, item]) => item.point_id === point_id && !completedVariants.has(key))).map((point_id) => ({
-					point_id, batch: index + 1,
-					error: batchDrops.filter((drop) => drop.point_id === point_id).map((drop) => drop.reason).join('、') || '模型未返回该测试点的可用用例'
-				}));
-				failedPoints.push(...missingInBatch);
-				if (!added.length) {
-					recordBatch(root, projectId, run, { index: index + 1, point_ids: [], status: 'failed', case_ids: [], failed_points: missingInBatch, error: '模型没有返回可用用例' });
-					send('batch.failed', { batch: index + 1, point_ids: batchPoints, error: '模型没有返回可用用例' });
-					continue;
-				}
-				const byVariant = new Map(items.map((item) => [caseVariant(item), item]));
-				for (const item of added) byVariant.set(caseVariant(item), item);
-				items = [...byVariant.values()];
-				try {
-					await persist(items);
-				} catch (error) {
-					stopped = error instanceof Error ? error.message : String(error);
-					items = tracked.items.slice();
-					recordBatch(root, projectId, run, { index: index + 1, point_ids: [], status: 'aborted', case_ids: [], failed_points: batchPoints.map((point_id) => ({ point_id, error: stopped })), error: stopped });
-					send('batch.aborted', { batch: index + 1, point_ids: batchPoints, error: stopped });
-					break;
-				}
-				recordBatch(root, projectId, run, { index: index + 1, point_ids: [...produced], status: 'ok', case_ids: added.map((item) => item.case_id), failed_points: missingInBatch });
-				if (repair) {
-					const revised = added.find((item) => caseVariant(item) === caseVariant(repair.item));
-					if (revised) {
-						const fields = ['title', 'precondition', 'prepare_detail', 'steps', 'expected', 'deferred_items', 'restore_steps', 'failure_policy'];
-						send('repair.diff', { before_id: repair.item.case_id, after_id: revised.case_id,
-							changes: fields.filter((field) => digestOf(repair.item[field] ?? null) !== digestOf(revised[field] ?? null))
-								.map((field) => ({ field, before: repair.item[field], after: revised[field] })) });
+					const produced = new Set(added.map((item) => item.point_id));
+					const completedVariants = new Set(added.map(caseVariant));
+					const missingInBatch = batchPoints.filter((point_id) => !produced.has(point_id)
+						|| [...redo].some(([key, item]) => item.point_id === point_id && !completedVariants.has(key))).map((point_id) => ({
+						point_id, batch: index + 1,
+						error: batchDrops.filter((drop) => drop.point_id === point_id).map((drop) => drop.reason).join('、') || '模型未返回该测试点的可用用例'
+					}));
+					failedPoints.push(...missingInBatch);
+					if (!added.length) {
+						recordBatch(root, projectId, run, { index: index + 1, point_ids: [], status: 'failed', case_ids: [], failed_points: missingInBatch, error: '模型没有返回可用用例' });
+						send('batch.failed', { batch: index + 1, point_ids: batchPoints, error: '模型没有返回可用用例' });
+						return;
 					}
+					const byVariant = new Map(items.map((item) => [caseVariant(item), item]));
+					for (const item of added) byVariant.set(caseVariant(item), item);
+					items = [...byVariant.values()];
+					try {
+						await persist(items);
+					} catch (err) {
+						stopped = err instanceof Error ? err.message : String(err);
+						items = tracked.items.slice();
+						recordBatch(root, projectId, run, { index: index + 1, point_ids: [], status: 'aborted', case_ids: [], failed_points: batchPoints.map((point_id) => ({ point_id, error: stopped })), error: stopped });
+						send('batch.aborted', { batch: index + 1, point_ids: batchPoints, error: stopped });
+						return;
+					}
+					recordBatch(root, projectId, run, { index: index + 1, point_ids: [...produced], status: 'ok', case_ids: added.map((item) => item.case_id), failed_points: missingInBatch });
+					if (repair) {
+						const revised = added.find((item) => caseVariant(item) === caseVariant(repair.item));
+						if (revised) {
+							const fields = ['title', 'precondition', 'prepare_detail', 'steps', 'expected', 'deferred_items', 'restore_steps', 'failure_policy'];
+							send('repair.diff', { before_id: repair.item.case_id, after_id: revised.case_id,
+								changes: fields.filter((field) => digestOf(repair.item[field] ?? null) !== digestOf(revised[field] ?? null))
+									.map((field) => ({ field, before: repair.item[field], after: revised[field] })) });
+						}
+					}
+					send('artifact.updated', { kind: 'cases', count: items.length });
 				}
-				send('artifact.updated', { kind: 'cases', count: items.length });
-			}
+			});
 			// Feature ids and design-node annotations are cheap and idempotent, but only
 			// the new rows are touched: a retry must not rewrite an accepted case.
 			const caseFeatures = frozen?.inputs.features || await loadArtifact(root, projectId, 'features');
@@ -5194,8 +5327,15 @@ export function apply(ctx, config) {
 					const reviewIssues = (review.items || []).map((finding) => ({
 						source: 'review', severity: 'warning', code: finding.code || 'REVIEW', message: `${finding.case_id || ''} ${finding.message || ''}`.trim(), ref: finding.case_id || ''
 					}));
-					const familyIssues = familyCoverage(points.items)
-						.filter((family) => !family.ok)
+					// 界面类判据没有设计稿依据时，文案是模型推测的：按模块报一次，别按用例刷屏。
+					const boundControls = bindings.items.some((item) => item.kind === 'control' && item.status === 'bound');
+					const uiCases = cases.items.filter((item) => !boundControls
+						&& (item.expected_items || []).some((entry) => /^ui/i.test(String(entry.kind || ''))));
+					const granularityIssues = uiCases.length ? [{
+						source: 'coverage', severity: 'warning', code: 'UI_WITHOUT_DESIGN',
+						message: `${uiCases.length} 条用例含界面类判据，但本模块没有已绑定的设计稿控件，界面文案未经核对`, ref: ''
+					}] : [];
+					const familyIssues = familyCoverage(points.items)						.filter((family) => !family.ok)
 						.map((family) => ({
 							source: 'coverage',
 							severity: 'warning',
@@ -5206,7 +5346,7 @@ export function apply(ctx, config) {
 					// Collapse repeated warnings (one per case) into one entry with a count, otherwise
 					// a handful of unbound controls bury everything else.
 					const collapsed = new Map();
-					for (const issue of [...lintIssues, ...stateIssues, ...bindingIssues, ...reviewIssues, ...familyIssues]) {
+					for (const issue of [...lintIssues, ...stateIssues, ...bindingIssues, ...reviewIssues, ...granularityIssues, ...familyIssues]) {
 						const key = `${issue.source}|${issue.code}|${issue.message}`;
 						const existing = collapsed.get(key);
 						if (existing) {
@@ -7252,7 +7392,9 @@ export function apply(ctx, config) {
 						template: body.export_template || currentConfig().export_template || 'standard',
 						columns: Array.isArray(body.export_columns) && body.export_columns.length ? body.export_columns : currentConfig().export_columns
 					};
-					const file = await exportCases(root, body.project, snapshot.cases.items, snapshot.moduleName, `${snapshot.moduleName}-${currentModule()}-${packageId}`, snapshot.imagesDir, snapshot.cases.version, undefined, snapshot.accounting, expOpts);
+					// 冻结包已过交付门（全量裁决通过），这里只回填结论、不改快照行集。
+					const caseRows = applyReviewExport(snapshot.cases.items, snapshot.approvals?.decisions || {}, true).items;
+					const file = await exportCases(root, body.project, caseRows, snapshot.moduleName, `${snapshot.moduleName}-${currentModule()}-${packageId}`, snapshot.imagesDir, snapshot.cases.version, undefined, snapshot.accounting, expOpts);
 					const bundle = body.bundle ? await exportDelivery(root, body.project, snapshot, file) : null;
 					const download_url = exportDownloadUrl(bundle?.xlsx || file);
 					const downloads = bundle ? [
@@ -7261,7 +7403,7 @@ export function apply(ctx, config) {
 						{ key: 'md', label: 'Markdown', name: path.basename(bundle.md), url: exportDownloadUrl(bundle.md) },
 						{ key: 'json', label: '结构化 JSON', name: path.basename(bundle.json), url: exportDownloadUrl(bundle.json) }
 					].filter((d) => d.url) : [{ key: 'xlsx', label: 'Excel 用例', name: path.basename(file), url: download_url }].filter((d) => d.url);
-					sendJson(res, 200, { ok: true, state: { file, count: snapshot.cases.items.length, ...(bundle || {}), download_url, downloads } });
+					sendJson(res, 200, { ok: true, state: { file, count: caseRows.length, ...(bundle || {}), download_url, downloads } });
 					return;
 				}
 				case 'package.fork': {
@@ -8262,9 +8404,10 @@ export function apply(ctx, config) {
 					const info = await findProject(config, body.project);
 					const moduleName = info?.modules?.[0]?.name || '';
 					// Last chance to fill 功能点ID: resolve through points when the case lacks it.
-					const [pointsDoc, featuresDoc] = await Promise.all([
+					const [pointsDoc, featuresDoc, factsDoc] = await Promise.all([
 						loadArtifact(root, body.project, 'points'),
-						loadArtifact(root, body.project, 'features')
+						loadArtifact(root, body.project, 'features'),
+						loadArtifact(root, body.project, 'facts')
 					]);
 					const factFeature = new Map();
 					for (const feature of featuresDoc.items) for (const ref of feature.fact_refs || []) factFeature.set(ref, feature.feature_id);
@@ -8280,9 +8423,35 @@ export function apply(ctx, config) {
 						template: body.export_template || currentConfig().export_template || 'standard',
 						columns: Array.isArray(body.export_columns) && body.export_columns.length ? body.export_columns : currentConfig().export_columns
 					};
-					const file = await exportCases(root, body.project, cases.items, moduleLabel || moduleName, `${moduleLabel}-${currentModule()}-draft`, '', cases.version, cases.digest, [], expOpts);
+					const factIds = new Set(factsDoc.items.map((item) => item.fact_id));
+					const pointIds = new Set(pointsDoc.items.map((point) => point.point_id));
+					const lintIssues = lint(cases.items, pointIds, factIds, pointMap);
+					const lintHardIds = new Set(lintIssues.filter((e) => e.severity === 'error').map((e) => e.case_id));
+					let quoteWarnCount = 0;
+					let dbcErrCount = 0;
+					const evScoped = await scopedEvidence(body.project).catch(() => null);
+					if (evScoped?.items?.length) quoteWarnCount = auditQuotes(cases.items, evScoped.items).length;
+					const dbcRel = declaredSource('dbc');
+					if (hasCapability('protocol') && dbcRel) {
+						const dbcFile = path.join(root, 'projects', body.project, dbcRel);
+						if (fsSync.existsSync(dbcFile)) {
+							const dbcRows = auditCases(cases.items, parseDbc(dbcFile));
+							const hardDbc = new Set(['unknown_signal', 'unknown_message', 'ambiguous_message', 'value_out_of_range']);
+							dbcErrCount = dbcRows.filter((r) => hardDbc.has(r.status)).length;
+						}
+					}
+					const mutSummary = auditMutationSensitivity(cases.items).summary;
+					const { items: exportable, excluded } = applyReviewExport(cases.items, approvalAudit(body.project, { points: pointsDoc, cases }, factIds).decisions, Boolean(body.include_all));
+					const filtered = body.strict_gate === true ? exportable.filter((item) => !lintHardIds.has(item.case_id)) : exportable;
+					const file = await exportCases(root, body.project, filtered, moduleLabel || moduleName, `${moduleLabel}-${currentModule()}-draft`, '', cases.version, cases.digest, [], expOpts);
 					const download_url = exportDownloadUrl(file);
-					sendJson(res, 200, { ok: true, state: { file, download_url, name: path.basename(file), count: cases.items.length, stale, warning: stale ? '用例基于旧版测试点，建议重跑用例后再导出' : null } });
+					const selfCheckNotes = [
+						lintHardIds.size ? `结构硬错 ${lintHardIds.size} 条` : null,
+						dbcErrCount ? `DBC 硬缺陷 ${dbcErrCount} 项` : null,
+						quoteWarnCount ? `引号原文待核 ${quoteWarnCount} 条` : null,
+						mutSummary.weak_cases ? `变异敏感度偏弱 ${mutSummary.weak_cases} 条（平均杀伤率 ${mutSummary.avg_kill_rate}）` : null
+					].filter(Boolean);
+					sendJson(res, 200, { ok: true, state: { file, download_url, name: path.basename(file), count: filtered.length, stale, excluded, self_check: { lint_hard: lintHardIds.size, dbc_errors: dbcErrCount, quote_warnings: quoteWarnCount, mutation: mutSummary }, warning: [stale ? '用例基于旧版测试点，建议重跑用例后再导出' : null, excluded ? `已拦截 ${excluded} 条评审未通过的用例，请先在评审台处理` : null, selfCheckNotes.length ? `导出自检：${selfCheckNotes.join('，')}` : null].filter(Boolean).join('；') || null } });
 					return;
 				}
 				case 'artifacts.exportBundle': {
@@ -8297,16 +8466,18 @@ export function apply(ctx, config) {
 					for (const item of doc.items) structureCase(item);
 					const model = frozenModel(root, body.project);
 					const accounting = outline.items[0] ? outlineCoverage({ ...outline.items[0], digest: outline.digest }, points, doc, deferrals.items) : [];
+					const approvals = approvalAudit(body.project, { points, cases: doc });
 					const expOpts = {
 						template: body.export_template || currentConfig().export_template || 'standard',
 						columns: Array.isArray(body.export_columns) && body.export_columns.length ? body.export_columns : currentConfig().export_columns
 					};
-					const file = await exportCases(root, body.project, doc.items, moduleLabel, `${moduleLabel}-${currentModule()}-${body.label || 'draft'}`, '', doc.version, doc.digest, [], expOpts);
+					// 候选包用于驱动评审，行集不裁；只把真实结论/发现写回，导出的文件必须看得见未通过项。
+					const file = await exportCases(root, body.project, applyReviewExport(doc.items, approvals.decisions, true).items, moduleLabel, `${moduleLabel}-${currentModule()}-${body.label || 'draft'}`, '', doc.version, doc.digest, [], expOpts);
 					const snapshot = {
 						project: body.project, module: currentModule(), moduleName: moduleLabel,
 						cases: doc, points, review, outline: outline.items[0] || null, accounting,
 						run: listRuns(root, body.project).at(-1) || null,
-						approvals: approvalAudit(body.project, { points, cases: doc }),
+						approvals,
 						ecsm: model ? { version: model.version, digest: model.digest } : null,
 						status: 'candidate', bench_verified: false, design_evidence_applicable: designEvidenceApplicable(),
 						imagesDir: path.join(info.dir, 'design', 'case-images')
@@ -8344,6 +8515,64 @@ export function apply(ctx, config) {
 				case 'evidence.read': {
 					const item = await readEvidence(config, body.project, root, String(body.id || ''), { offset: body.offset, limit: body.limit });
 					sendJson(res, 200, { ok: true, state: item });
+					return;
+				}
+				case 'domainSkills.list': {
+					sendJson(res, 200, { ok: true, state: { skills: listDomainSkills(root) } });
+					return;
+				}
+				case 'domainSkills.import': {
+					let dbc = null;
+					if (typeof body.project === 'string' && body.project) {
+						const info = await findProject(config, body.project);
+						const dbcRel = info?.quality?.sources?.dbc || declaredSource('dbc');
+						if (dbcRel) {
+							const dbcFile = path.join(root, 'projects', body.project, dbcRel);
+							if (fsSync.existsSync(dbcFile)) dbc = parseDbc(dbcFile);
+						}
+					}
+					const result = importDomainSkill(root, body.skill, { dbc });
+					sendJson(res, 200, { ok: true, state: result });
+					return;
+				}
+				case 'domainSkills.rollback': {
+					const restored = rollbackDomainSkill(root, body.id);
+					sendJson(res, 200, { ok: true, state: { skill: restored } });
+					return;
+				}
+				case 'jobs.enqueue': {
+					const job = enqueueJob(root, body.project, { module: currentModule(), kind: body.kind || 'cases', params: body.params || {} }, async (currentJob, ctrl) => {
+						const payload = { project: body.project, module: currentModule(), kind: currentJob.kind, draft: body.draft ?? false, replace: body.replace ?? false, _job_id: currentJob.job_id, ...(currentJob.params || {}) };
+						const events = await callInternalStream(runGenerate, payload, { ...req.headers }, (ev, d) => {
+							if (ev === 'phase' && d?.label) ctrl.updateProgress(d.label);
+						});
+						return events.findLast((e) => e.event === 'run.end')?.data || null;
+					});
+					sendJson(res, 200, { ok: true, state: { job } });
+					return;
+				}
+				case 'jobs.status': {
+					const job = body.job_id ? getJob(root, body.project, String(body.job_id)) : null;
+					sendJson(res, 200, { ok: true, state: { job, jobs: listJobs(root, body.project) } });
+					return;
+				}
+				case 'jobs.pause': {
+					sendJson(res, 200, { ok: true, state: { job: pauseJob(root, body.project, String(body.job_id || '')) } });
+					return;
+				}
+				case 'jobs.steer': {
+					sendJson(res, 200, { ok: true, state: { job: steerJob(root, body.project, String(body.job_id || ''), body.note) } });
+					return;
+				}
+				case 'jobs.resume': {
+					const job = resumeJob(root, body.project, String(body.job_id || ''), async (currentJob, ctrl) => {
+						const payload = { project: body.project, module: currentJob.module_id, kind: currentJob.kind, draft: false, replace: false, only_failed: true, _job_id: currentJob.job_id, ...(currentJob.params || {}) };
+						const events = await callInternalStream(runGenerate, payload, { ...req.headers }, (ev, d) => {
+							if (ev === 'phase' && d?.label) ctrl.updateProgress(d.label);
+						});
+						return events.findLast((e) => e.event === 'run.end')?.data || null;
+					});
+					sendJson(res, 200, { ok: true, state: { job } });
 					return;
 				}
 				default:

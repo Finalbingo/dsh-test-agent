@@ -72,7 +72,10 @@ try {
 	const byPathA1 = new Map(resolveA1.rows.map((row) => [row.path, row]));
 	const shared = [...byPathA1.values()].find((row) => row.path.includes('shared'));
 	assert.ok(shared, '共享文件应出现在 A1');
-	assert.ok(byPathA1.get('prd/legacy.md')?.selected, '历史共享文件应可见并标明来源');
+	// 多模块项目里历史共享不再等于自动使用：文件仍在资料页可见，但要说明为何不参与生成。
+	assert.ok(byPathA1.get('prd/legacy.md'), '历史共享文件仍应出现在资料页');
+	assert.equal(byPathA1.get('prd/legacy.md').selected, false, '未绑定的共享需求文档不得自动参与生成');
+	assert.match(byPathA1.get('prd/legacy.md').exclusion, /资料范围/, '必须说明需要绑定资料范围');
 	assert.ok(resolveA1.rows.some((row) => row.path === 'prd/broken.pdf' && /解析失败/.test(row.exclusion || '')));
 	const a2rows = (await api('sources.resolve', { project: projectA.id, module: a2 })).rows;
 	assert.ok(!a2rows.some((row) => row.path.includes('A1.md') && row.used), 'A2 不应使用 A1 唯一资料');

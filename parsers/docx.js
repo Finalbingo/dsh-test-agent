@@ -14,15 +14,37 @@ function unescapeXml(value) {
 }
 
 function textOf(fragment) {
-	const pieces = [];
-	const regex = /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab\s*\/>|<w:br\s*\/>/g;
-	let match;
-	while ((match = regex.exec(fragment)) !== null) {
-		if (match[0] === '<w:tab/>' || match[0] === '<w:tab />') pieces.push('\t');
-		else if (match[0].startsWith('<w:br')) pieces.push('\n');
-		else pieces.push(unescapeXml(match[1]));
+	// 过滤 Word 修订删除块 (<w:del>) 与开启状态的删除线 (<w:strike>/<w:dstrike>)，防止废弃文本污染需求。
+	const cleaned = String(fragment || '').replace(/<w:del\b[^>]*>[\s\S]*?<\/w:del>/g, '');
+	const extractRuns = (xml) => {
+		const pieces = [];
+		const regex = /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab\s*\/>|<w:br\s*\/>/g;
+		let match;
+		while ((match = regex.exec(xml)) !== null) {
+			if (match[0] === '<w:tab/>' || match[0] === '<w:tab />') pieces.push('\t');
+			else if (match[0].startsWith('<w:br')) pieces.push('\n');
+			else pieces.push(unescapeXml(match[1]));
+		}
+		return pieces.join('');
+	};
+	const isStruck = (rPr) => {
+		if (!rPr) return false;
+		const m = /<w:(?:d?strike)\b([^>]*)\/?>/.exec(rPr);
+		if (!m) return false;
+		const val = /w:val="([^"]+)"/.exec(m[1])?.[1];
+		return val === undefined || !/^(?:0|false|off)$/i.test(val);
+	};
+	if (!/<w:r\b/.test(cleaned)) return extractRuns(cleaned).replace(/[ \t]+\n/g, '\n').trim();
+	const out = [];
+	let cursor = 0;
+	for (const runMatch of cleaned.matchAll(/<w:r\b[^>]*>([\s\S]*?)<\/w:r>/g)) {
+		if (runMatch.index > cursor) out.push(extractRuns(cleaned.slice(cursor, runMatch.index)));
+		cursor = runMatch.index + runMatch[0].length;
+		const rPr = /<w:rPr\b[^>]*>([\s\S]*?)<\/w:rPr>/.exec(runMatch[1])?.[1] || '';
+		if (!isStruck(rPr)) out.push(extractRuns(runMatch[1]));
 	}
-	return pieces.join('').replace(/[ \t]+\n/g, '\n').trim();
+	if (cursor < cleaned.length) out.push(extractRuns(cleaned.slice(cursor)));
+	return out.join('').replace(/[ \t]+\n/g, '\n').trim();
 }
 
 /** styleId → { name, outlineLevel }, read from word/styles.xml. */
@@ -58,12 +80,29 @@ function headingLevel(paragraphXml, styles) {
 
 function tableBlocks(tableXml) {
 	const rows = [];
+	let prevRow = [];
 	for (const rowMatch of tableXml.matchAll(/<w:tr\b[^>]*>([\s\S]*?)<\/w:tr>/g)) {
 		const cells = [];
+		let colIdx = 0;
 		for (const cellMatch of rowMatch[1].matchAll(/<w:tc\b[^>]*>([\s\S]*?)<\/w:tc>/g)) {
-			cells.push(textOf(cellMatch[1]).replace(/\n/g, ' '));
+			const cellXml = cellMatch[1];
+			const tcPr = /<w:tcPr\b[^>]*>([\s\S]*?)<\/w:tcPr>/.exec(cellXml)?.[1] || '';
+			const span = Math.max(1, Number(/<w:gridSpan\s+w:val="(\d+)"/.exec(tcPr)?.[1] || 1));
+			const vMergeMatch = /<w:vMerge\b([^>]*)\/?>/.exec(tcPr);
+			const vMergeVal = vMergeMatch ? (/w:val="([^"]+)"/.exec(vMergeMatch[1])?.[1] || 'continue') : '';
+			let txt = textOf(cellXml).replace(/\n/g, ' ');
+			if (vMergeMatch && vMergeVal !== 'restart' && txt === '' && prevRow[colIdx]) {
+				txt = prevRow[colIdx];
+			}
+			for (let s = 0; s < span; s += 1) {
+				cells.push(s === 0 ? txt : '');
+				colIdx += 1;
+			}
 		}
-		if (cells.some((cell) => cell !== '')) rows.push(cells);
+		if (cells.some((cell) => cell !== '')) {
+			rows.push(cells);
+			prevRow = cells;
+		}
 	}
 	return rows;
 }
@@ -79,6 +118,7 @@ export function parseDocx(buffer) {
 	const styles = styleMap(buffer, entries);
 	const blocks = [];
 	const stack = [];
+	const tocEntries = []; // 目录段落的「编号 + 标题」是文档自报的章节索引，单独成块带出
 	// Split around tables so paragraphs inside cells are not read twice.
 	const segments = body.split(/<w:tbl\b[^>]*>/);
 	const leading = segments.shift() ?? '';
@@ -88,7 +128,11 @@ export function parseDocx(buffer) {
 			const text = textOf(paragraphXml);
 			if (text === '') continue;
 			const level = headingLevel(paragraphXml, styles);
-			if (level < 0) continue;
+			if (level < 0) {
+				const entry = /^(\d+(?:\.\d+){0,5})[、.\s]+(\S.*?)\s*$/.exec(text.replace(/[.·…	]+\d+\s*$/, '').trim());
+				if (entry) tocEntries.push(`${entry[1]} ${entry[2]}`);
+				continue;
+			}
 			if (level > 0) {
 				stack.length = Math.max(0, level - 1);
 				stack[level - 1] = text;
@@ -108,6 +152,9 @@ export function parseDocx(buffer) {
 		const rows = tableBlocks(segment.slice(0, end));
 		if (rows.length > 0) blocks.push({ kind: 'table', rows, location: stack.filter(Boolean).join(' / ') });
 		flushParagraphs(segment.slice(end + '</w:tbl>'.length));
+	}
+	if (tocEntries.length >= 3) {
+		blocks.push({ kind: 'toc', text: [...new Set(tocEntries)].join('\n'), location: '章节目录' });
 	}
 	return blocks;
 }

@@ -715,7 +715,7 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 		}
 
 		const EXPORT_TEMPLATE_OPTIONS = [
-			['standard', '标准完整模板（21 列）'],
+			['standard', '标准完整模板（全字段）'],
 			['zentao', '禅道导入模板'],
 			['jira', 'Jira / TestRail 精简模板'],
 			['custom', '自定义列映射']
@@ -3683,7 +3683,11 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 			const [exportTemplate, setExportTemplate] = React.useState(projectQuality?.export_template || 'standard');
 			const [customColsText, setCustomColsText] = React.useState(() => formatCustomExportColumns(projectQuality?.export_columns || [
 				{ key: 'case_id', label: '用例编号' },
-				{ key: 'module', label: '模块' },
+				{ key: 'module', label: '二级模块' },
+				{ key: 'prd_l3', label: '三级模块' },
+				{ key: 'prd_l4', label: '四级模块' },
+				{ key: 'prd_l5', label: '五级模块' },
+				{ key: 'prd_clause', label: 'PRD条款号' },
 				{ key: 'title', label: '用例标题' },
 				{ key: 'priority', label: '优先级' },
 				{ key: 'precondition', label: '前置条件' },

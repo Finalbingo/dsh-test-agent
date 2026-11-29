@@ -63,6 +63,10 @@ async function walk(dir, base, out) {
 	}
 }
 
+/** 片段与修订区进入证据时必须自带身份说明，否则模型会把表格碎片读成行为条款。 */
+const TABLE_FRAGMENT_NOTE = '【表格片段：以下取自文档表格单元格，列间行序可能不等于阅读顺序；文案原文需核对后才能写进预期，否则标待确认】';
+const REVISION_NOTE = '【修订记录：版本变更声明（含新增/修改/删除），不是当前需求正文；与正文同主题冲突时标待确认，已删除项只验不再出现】';
+
 function blocksToText(blocks) {
 	const lines = [];
 	for (const block of blocks) {
@@ -70,7 +74,10 @@ function blocksToText(blocks) {
 			lines.push('', `${'#'.repeat(Math.min(6, block.level || 1))} ${block.text}`);
 		} else if (block.kind === 'table' || block.kind === 'table-row') {
 			const rows = block.rows || [];
+			if (!rows.length && block.text) lines.push(TABLE_FRAGMENT_NOTE, block.text);
 			for (const row of rows) lines.push(`| ${row.join(' | ')} |`);
+		} else if (block.kind === 'revision') {
+			lines.push(REVISION_NOTE, block.text);
 		} else {
 			lines.push(block.text);
 		}
@@ -78,14 +85,104 @@ function blocksToText(blocks) {
 	return lines.join('\n');
 }
 
-/** Blocks → chunked items, preserving a heading prefix so a chunk stands alone. */
-function toItems(blocks, source, headingSplit = false) {
+const REVISION_DELETED = /删除|取消|划掉|去掉|移除|\bdelete\b|\bremove\b/i;
+// 只认「删除类动词 + 对象名」：新增/修改的对象写法太自由，全文比对误报远多于命中，不做机械判定。
+const REVISION_REMOVED_OBJECT = /(?:删除|取消|划掉|去掉|移除|delete|remove)\s*[“"'「『]?\s*([^\s，,。；;：:、“”"'）)]{2,24})/gi;
+// 表格式修订记录常把对象写在动词前面（「××开关删除」），正向动词取不到对象。
+const REVISION_REMOVED_SUBJECT = /([^\s，,。；;：:、“”"'（）()0-9][^\s，,。；;：:、“”"'）)]{1,23})(?:删除|取消|划掉|去掉|移除)/g;
+const DATE_TOKEN = /\d{4}[-./]\d{1,2}[-./]\d{1,2}/g;
+const VERSION_TOKEN = /V\d+(?:\.\d+)*/gi;
+const DATED = /\d{4}[-./]\d{1,2}[-./]\d{1,2}/;
+const VERSIONED = /V\d+(?:\.\d+)*/i;
+
+/** 修订记录里能机械化定位的只有「点名章节」三种写法：编号+章节词、行首编号、括号里的编号。 */
+function sectionRefs(row) {
+	const body = row.replace(DATE_TOKEN, ' ').replace(VERSION_TOKEN, ' ');
+	const out = new Set();
+	for (const match of body.matchAll(/(?:第\s*)?(\d+(?:\.\d+){1,4})\s*(?:章|节)/g)) out.add(match[1]);
+	for (const match of body.matchAll(/[（(]\s*(\d+(?:\.\d+){1,4})\s*[)）]/g)) out.add(match[1]);
+	const leading = /^\s*(\d+(?:\.\d+){1,4})(?![.\d])/.exec(body);
+	if (leading) out.add(leading[1]);
+	return [...out];
+}
+
+/**
+ * 修订记录 vs 正文：记录说删了、正文却还找得到＝资料自相矛盾；记录点名的章节正文没有＝正文没同步。
+ * 两类都只能标待确认，不能自行裁决哪一侧为准。
+ * @returns {{rows:string[], conflicts:Array<{type:string, section:string, target:string, where:string, row:string}>}}
+ */
+export function revisionAudit(blocks) {
+	const list = blocks || [];
+	const headings = [];
+	for (const block of list) {
+		if (block.kind !== 'heading') continue;
+		const numbered = /^\s*(\d+(?:\.\d+){0,4})/.exec(block.text);
+		if (numbered) headings.push({ section: numbered[1], text: block.text.trim(), where: block.location || '' });
+	}
+	const rows = [];
+	for (const block of list) {
+		if (block.kind !== 'revision') continue;
+		for (const line of String(block.text || '').split('\n').slice(1)) {
+			const row = line.trim();
+			if (row === '') continue;
+			if (DATED.test(row) || VERSIONED.test(row)) rows.push(row);
+			else if (rows.length) rows[rows.length - 1] += ' ' + row; // 单元格折行属于上一条
+		}
+	}
+	// 正文（含表格片段）是「删除是否真的落地」的查找域；按块留位置，命中要能指回原文章节。
+	const bodyBlocks = list.filter((block) => block.kind !== 'revision' && block.kind !== 'heading' && block.text);
+	const phrases = bodyBlocks.map((block) => ({ where: block.location || '', norm: DESIGN_NORM(block.text) }));
+	const conflicts = [];
+	for (const row of rows) {
+		const refs = sectionRefs(row);
+		for (const section of refs) {
+			const at = row.indexOf(section);
+			// 一条记录里可能同时写删除和新增：动词只看章节号所在的那一小句，不看整条记录
+			const clause = at < 0 ? row : (row.slice(0, at).split(/[\s，,。；;、]+/).pop() || '') + row.slice(at).split(/[\s，,。；;、]+/)[0];
+			const deleted = REVISION_DELETED.test(clause);
+			const hit = headings.find((entry) => entry.section === section
+				|| entry.section.startsWith(section + '.') || section.startsWith(entry.section + '.'));
+			if (deleted && hit) conflicts.push({ type: 'deleted_but_present', section, target: hit.text, where: hit.where, row });
+			else if (!deleted && !hit) conflicts.push({ type: 'section_absent', section, target: '', where: '', row });
+		}
+		for (const [pattern, strip] of [[REVISION_REMOVED_OBJECT, null], [REVISION_REMOVED_SUBJECT, /(?:删除|取消|划掉|去掉|移除)$/]]) {
+			for (const match of row.matchAll(pattern)) {
+				const raw = (strip ? match[1].replace(strip, '') : match[1]).replace(/^[\s.、,，:：;；·]+/, '');
+				const phrase = DESIGN_NORM(raw);
+				if (phrase.length < 4) continue;
+				const hit = phrases.find((entry) => entry.norm.includes(phrase));
+				if (!hit) continue;
+				conflicts.push({ type: 'deleted_but_present', section: refs[0] || '', target: raw, where: hit.where, row });
+			}
+		}
+	}
+	const seen = new Set();
+	return { rows, conflicts: conflicts.filter((item) => !seen.has(item.type + item.section + item.target) && seen.add(item.type + item.section + item.target)) };
+}
+
+const CONFLICT_LABEL = {
+	deleted_but_present: '修订记录声明删除，正文仍找得到该内容',
+	section_absent: '修订记录点名该章节，正文缺该编号'
+};
+
+export function revisionAuditText(conflicts) {
+	if (!conflicts.length) return '';
+	const shown = conflicts.slice(0, 40);
+	// shortcut: 每条资料只带前 40 项冲突进证据，全量计数在 stats.revision_conflicts，需要逐条裁决时再导出明细。
+	return [
+		'【修订记录对照】下列条目把文档修订记录与正文机械对照后判定为资料自相矛盾：正文未按修订记录同步，或声明删除的内容仍留在正文。相关需求一律标待确认；声明删除的只验「不再出现」，不得当作当前需求写预期。',
+		...shown.map((item) => `- ${item.section || '（无章节号）'} · ${CONFLICT_LABEL[item.type] || item.type}｜正文位置「${item.where || '（无）'}」·「${item.target || ''}」｜记录「${item.row.slice(0, 90)}」`)
+	].join('\n');
+}
+
+/** Blocks → chunked items, preserving a heading prefix so a chunk stands alone. */function toItems(blocks, source, headingSplit = false) {
 	const items = [];
 	let buffer = [];
 	let size = 0;
 	let sectionLocation = '';
 	let chunkLocation = '';
 	let index = 0;
+	let chunkPage = 0;
 
 	const flush = () => {
 		if (buffer.length === 0) return;
@@ -98,21 +195,35 @@ function toItems(blocks, source, headingSplit = false) {
 			source,
 			// 引用要能定位到块开始的位置；此前取的是块尾最后一个标题，长文引用会指错章节。
 			location: chunkLocation || source,
+			...(chunkPage > 0 ? { page: chunkPage } : {}),
 			part: index,
 			kind: 'text',
 			chars: text.length,
 			sha256: sha256(text),
 			text
 		});
+		chunkPage = 0;
 	};
 
 	for (const block of blocks) {
+		const standalone = String(block.text || '').trim();
+		if (block.kind === 'toc' && standalone !== '') {
+			// 目录是编号→章节名的对照表，自成一块，不能被切进正文引用里。
+			flush();
+			index += 1;
+			items.push({ source, location: block.location || '章节目录', part: index, kind: 'toc',
+				chars: standalone.length, sha256: sha256(standalone), text: standalone });
+			continue;
+		}
 		const piece = blocksToText([block]);
 		if (piece.trim() === '') continue;
 		if (block.location) sectionLocation = block.location;
 		const headingBoundary = headingSplit && block.kind === 'heading' && buffer.length > 0;
 		if (headingBoundary || (size + piece.length > CHUNK_CHARS && buffer.length > 0)) flush();
-		if (buffer.length === 0) chunkLocation = sectionLocation || source;
+		if (buffer.length === 0) {
+			chunkLocation = sectionLocation || source;
+			chunkPage = block.page || 0;
+		}
 		buffer.push(piece);
 		size += piece.length;
 	}
@@ -152,8 +263,19 @@ export async function build(config, project, dataRoot, { designSource = '' } = {
 			continue;
 		}
 		const fileItems = toItems(blocks, file.relative, chunkByHeading);
+		const audit = revisionAudit(blocks);
+		const auditText = revisionAuditText(audit.conflicts);
+		if (auditText) fileItems.push({
+			source: file.relative,
+			location: '修订记录对照',
+			part: fileItems.length + 1,
+			kind: 'text',
+			chars: auditText.length,
+			sha256: sha256(auditText),
+			text: auditText
+		});
 		items.push(...fileItems);
-		sources.push({ path: file.relative, kind: file.extension, items: fileItems.length, bytes: file.bytes });
+		sources.push({ path: file.relative, kind: file.extension, items: fileItems.length, bytes: file.bytes, revision_rows: audit.rows.length, revision_conflicts: audit.conflicts.length });
 	}
 
 	// Design pages and boards are evidence too: they give the agent something to
@@ -243,6 +365,7 @@ export async function build(config, project, dataRoot, { designSource = '' } = {
 			items: withIds.length,
 			chars: withIds.reduce((sum, item) => sum + item.chars, 0),
 			chunking: refreshDesignOnly ? previousChunking : chunkByHeading ? 'heading' : 'size',
+			revision_conflicts: sources.reduce((sum, source) => sum + (source.revision_conflicts || 0), 0),
 			sources
 		},
 		items: withIds
@@ -314,6 +437,15 @@ async function readAll(config, projectId, dataRoot) {
 
 export async function loadAll(config, projectId, dataRoot) {
 	return activeEvidence(await readAll(config, projectId, dataRoot), dataRoot, projectId);
+}
+
+/** 只要 location（章节栈）时用这个：导出分类不关心设计稿剔除，缺文件返回空表。 */
+export async function evidenceItems(projectId, dataRoot) {
+	try {
+		return (await readAll(null, projectId, dataRoot)).items || [];
+	} catch {
+		return [];
+	}
 }
 
 /** CJK needs n-gram matching; latin words need word boundaries. */

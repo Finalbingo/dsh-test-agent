@@ -198,6 +198,25 @@ export function markLintPassed(item, errors) {
 }
 
 /**
+ * 导出放行：已裁决但未通过的行不得进入交付；未评审的行照常带出并标注“待评审”，
+ * 这样早期草稿仍可导出，接收方也看得见真实结论。
+ * @param {object[]} items 用例行（就地标注，调用方传入的应是内存副本）
+ * @param {object} decisions case_id → {rejected, conclusion, comment, findings, reviewer}
+ * @param {boolean} includeAll 显式全量导出
+ */
+export function applyReviewExport(items, decisions, includeAll = false) {
+	const rows = items.filter((item) => includeAll || !decisions[item.case_id]?.rejected);
+	for (const item of rows) {
+		const decision = decisions[item.case_id] || { conclusion: '待评审', comment: '', findings: [], reviewer: '' };
+		item.review_conclusion = decision.conclusion;
+		item.review_comment = decision.comment;
+		item.review_findings = decision.findings?.length ? JSON.stringify(decision.findings) : '';
+		item.reviewer = decision.reviewer || '';
+	}
+	return { items: rows, excluded: items.length - rows.length };
+}
+
+/**
  * 确定性三色异常分流引擎（Review-by-Exception，零大模型开销）：
  * - approved：已正式批准
  * - red：红灯阻断（缺必填/结构错误/AI审查打回/非必测分支），禁止批量放行
@@ -306,6 +325,24 @@ export function classifyApprovalBuckets(kind, items = [], context = {}) {
 		? context.pointById
 		: new Map((context.points || []).map((p) => [p.point_id, p]));
 	const lintErrorsByCase = context.lintErrorsByCase instanceof Map ? context.lintErrorsByCase : new Map();
+	const dbcErrorsByCase = context.dbcErrorsByCase instanceof Map ? context.dbcErrorsByCase : new Map();
+	const quoteWarningsByCase = context.quoteWarningsByCase instanceof Map ? context.quoteWarningsByCase : new Map();
+	const mutationWarningsByCase = context.mutationWarningsByCase instanceof Map ? context.mutationWarningsByCase : new Map();
+	// 判据集合与信号完全相同的用例＝重复劳动；步骤可能仍有差异，所以只提示合并、不自动删。
+	const flatText = (value) => String(value ?? '').replace(/[\s，,。；;：:、()（）【】[\]"'“”‘’_\-/]+/g, '').toLowerCase();
+	const assertionKey = (item) => {
+		const checks = (item.expected_items || []).length
+			? (item.expected_items || []).map((entry) => `${flatText(entry.object)}${flatText(entry.target)}`).sort().join('|')
+			: flatText(item.expected);
+		if (checks === '') return '';
+		const sigs = (item.signals || []).map((entry) => flatText(entry?.name || entry?.target || entry)).sort().join(',');
+		return `${checks}#${sigs}`;
+	};
+	const dupCount = new Map();
+	for (const item of items) {
+		const key = assertionKey(item);
+		if (key !== '') dupCount.set(key, (dupCount.get(key) || 0) + 1);
+	}
 
 	for (const item of items) {
 		const id = item.case_id;
@@ -325,8 +362,10 @@ export function classifyApprovalBuckets(kind, items = [], context = {}) {
 
 		const redReasons = [];
 		const lintErrs = lintErrorsByCase.get(id) || [];
+		const dbcErrs = dbcErrorsByCase.get(id) || [];
 		if (lintErrs.length) redReasons.push(`结构校验未通过（${lintErrs[0].code || 'LINT'}）`);
 		else if (!(item.steps?.length) || !(item.expected_items?.length)) redReasons.push('缺少执行步骤或预期结果');
+		if (dbcErrs.length) redReasons.push(`通信校验未通过（${dbcErrs[0].status || 'DBC'}）`);
 		const pt = pointById.get(item.point_id);
 		if (!pt) redReasons.push('来源测试点缺失');
 		else if (pt.review_status !== 'approved') redReasons.push('来源测试点尚未批准');
@@ -347,6 +386,10 @@ export function classifyApprovalBuckets(kind, items = [], context = {}) {
 		if (isP0) yellowReasons.push('★ P0 核心主流程/高危项');
 		const joined = `${item.title || ''} ${item.expected || ''}`;
 		if (TBD_RE.test(joined)) yellowReasons.push('含待确认/TBD条款');
+		const twins = (dupCount.get(assertionKey(item)) || 1) - 1;
+		if (twins > 0) yellowReasons.push(`另有 ${twins} 条用例判据与信号完全相同（疑重复，合并或写出差异）`);
+		if ((quoteWarningsByCase.get(id) || []).length) yellowReasons.push('引号文案未在现行 PRD 原样命中，请人工核对');
+		if ((mutationWarningsByCase.get(id) || []).length) yellowReasons.push('变异验证提示预期可能过软，建议复核');
 
 		if (yellowReasons.length) {
 			byId[id] = { bucket: 'yellow', reasons: yellowReasons, p0: isP0, modelPassed };

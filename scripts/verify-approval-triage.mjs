@@ -61,7 +61,7 @@ const makeValidCase = (id, overrides = {}) => ({
 	],
 	expected: '1. 【功能开关】切换为开启状态',
 	expected_items: [
-		{ key: 'e1', assertion_ref: '', trigger: 's1', observe: 's2', object: '功能开关', target: '切换为开启状态', kind: 'ui_immediate', evidence_ref: 'F-0001', frames: 0, since: '', delay_s: 0, unresolved: '' }
+		{ key: 'e1', assertion_ref: '', trigger: 's1', observe: 's2', object: `功能开关${id}`, target: '切换为开启状态', kind: 'ui_immediate', evidence_ref: 'F-0001', frames: 0, since: '', delay_s: 0, unresolved: '' }
 	],
 	restore_steps: ['1. 在主控页面单击【功能开关】恢复关闭'],
 	restore_items: [{ key: 'r1', text: '在主控页面单击【功能开关】恢复关闭', baseline: 'p1', read_back: '在主控页面观察【功能开关】为关闭', on_failure: '停止' }],
@@ -97,6 +97,20 @@ assert.equal(csRes.byId['C-P0'].modelPassed, true);
 assert.equal(csRes.byId['C-DEF'].bucket, 'yellow', '含 deferred_items 的用例应为黄灯');
 assert.equal(csRes.byId['C-RED'].bucket, 'red', '门禁校验失败的用例应为红灯');
 assert.equal(csRes.byId['C-UNREV'].bucket, 'yellow', '尚未独立审查的用例应为黄灯');
+
+// 判据与信号完全相同的两条用例：结构上都能通过，但属于重复劳动，必须进黄灯人工合并。
+const twinAssertion = [{ key: 'e1', assertion_ref: '', trigger: 's1', observe: 's2', object: '同一个对象', target: '同一目标值', kind: 'ui_immediate', evidence_ref: 'F-0001', frames: 0, since: '', delay_s: 0, unresolved: '' }];
+const cTwinA = makeValidCase('C-TWIN-A', { expected_items: twinAssertion, signals: [{ name: 'Sig_A' }] });
+const cTwinB = makeValidCase('C-TWIN-B', { expected_items: twinAssertion, signals: [{ name: 'Sig_A' }] });
+const cTwinC = makeValidCase('C-TWIN-C', { expected_items: twinAssertion, signals: [{ name: 'Sig_OTHER' }] });
+const twinRes = classifyApprovalBuckets('cases', [cTwinA, cTwinB, cTwinC], {
+	points: unitPoints,
+	reviews: { items: [] },
+	quality: {}
+});
+assert.ok((twinRes.byId['C-TWIN-A'].reasons || []).some((text) => text.includes('疑重复')), '判据+信号相同的用例要提示重复');
+assert.equal(twinRes.byId['C-TWIN-A'].bucket, 'yellow');
+assert.ok(!(twinRes.byId['C-TWIN-C'].reasons || []).some((text) => text.includes('疑重复')), '信号集合不同就不算重复');
 
 // ---------------------------------------------------------------------------
 // 2. 端到端 HTTP 路由仿真验证：review.humanSignoff / artifact.approve / artifacts.load

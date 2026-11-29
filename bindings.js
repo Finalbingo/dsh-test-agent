@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import { currentModule, surfaces, configTerms, termsPattern } from './scope.js';
 import path from 'node:path';
 import { search as designSearch, state as designState, node as designNode, pages as designPages } from './design.js';
-import { extractSignalMatrix } from './parsers/xlsx.js';
+import { extractSignalMatrix, canId } from './parsers/xlsx.js';
 
 const norm = (value) => String(value || '').replace(/[\s_\-·、，,。.:：;；()（）【】\[\]"'“”]/g, '').toLowerCase();
 
@@ -66,7 +66,7 @@ export function buildSignalIndex(projectDir) {
 					name: sg[1],
 					message: message.name,
 					rawId: message.rawId,
-					message_id: `0x${message.rawId.toString(16).toUpperCase()}`,
+					message_id: canId(message.rawId),
 					transmitter: message.transmitter || '',
 					receivers: sg[11].split(',').map((v) => v.trim()).filter(Boolean),
 					min: sg[8],

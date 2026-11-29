@@ -204,7 +204,7 @@ const START_CAPTURE = /(?:启动|开启|开始).{0,12}(?:采集|录制|记录)|�
 const STOP_CAPTURE = /(?:停止|关闭|结束).{0,10}(?:采集|录制)/;
 const readsCapture = (value) => /(?:原始采集记录|实时采集|实时报文列表).{0,14}(?:读取|读回|复核|确认)/.test(value)
 	&& !/无法读回|不执行/.test(value);
-const GENERIC_PLACE = ['页面', '界面', '面板', '屏幕', '栏', '弹窗', '弹层', '桌面', '文档', '表格', '原文', 'PRD', '设计稿', '配图', '采集', '工具', '设备', '台架', '整车'];
+const GENERIC_PLACE = ['页面', '界面', '面板', '屏幕', '屏', '栏', '弹窗', '弹层', '桌面', '文档', '表格', '原文', 'PRD', '设计稿', '配图', '采集', '工具', '设备', '台架', '整车', 'Tab', '页签', '标签页', '选项', '卡片', '抽屉', '列表', '菜单'];
 const PROTOCOL_PLACE = ['CAN', 'CANoe', 'DBC', '诊断'];
 const stepPlace = () => termsPattern([...GENERIC_PLACE, ...surfaces(), ...(hasCapability('protocol') ? PROTOCOL_PLACE : []), ...(hasCapability('bench') ? ['台架'] : [])]);
 
@@ -265,6 +265,32 @@ export function validateAnchors(item) {
 		// 已登记帧数缺口，正文就不能再写一个具体帧数当门限。
 		if (!entry.frames && /帧/.test(entry.unresolved || '') && /连续\s*\d+\s*帧/.test(entry.target || '')) {
 			errors.push({ at, code: 'NUMBER_INVENTED_IN_GAP', message: `已登记帧数缺口却仍写死帧数：${entry.target}`, severity: 'error' });
+		}
+		// 软预期禁止：空泛“按修改后定义/按规范显示”无法客观判错。
+		if (/按修改后定义|^(?:按规范显示|按定义显示|符合规范要求|符合要求|正常显示)$/.test(String(entry.target || '').trim())) {
+			errors.push({ at, code: 'SOFT_EXPECTATION', message: `判据预期过于模糊，缺少可观测目标：${entry.target}`, severity: 'error' });
+		}
+		// 禁止发送控制请求类反例必须点名具体报文或信号。
+		if (/不发送控制请求|不发送报文/.test(entry.target || '') && !/0x[0-9A-Fa-f]{3,}|[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+/.test(`${entry.object || ''} ${entry.target || ''}`)) {
+			errors.push({ at, code: 'UNSPECIFIED_NO_TX', message: `「不发送控制请求」类判据未点名具体信号或报文：${entry.target}`, severity: 'warning' });
+		}
+	}
+	// 防自注入伪闭环：步骤里注入了总线信号，而全部判据只读回该被注入信号本身（无任何界面或对端输出断言）。
+	const injectedSignals = new Set();
+	for (const step of steps) {
+		if (step.role !== 'action') continue;
+		for (const m of String(step.text || '').matchAll(/注入[^。；\n]{0,40}?([A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+)/g)) {
+			injectedSignals.add(m[1]);
+		}
+	}
+	if (injectedSignals.size > 0 && (item.expected_items || []).length > 0) {
+		const allSelfInjected = (item.expected_items || []).every((entry) => {
+			if (!/^can_/.test(entry.kind || '')) return false;
+			const sig = /([A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+)/.exec(entry.object || '')?.[1];
+			return Boolean(sig && injectedSignals.has(sig));
+		});
+		if (allSelfInjected) {
+			errors.push({ at: 'expected_items', code: 'SELF_INJECT_ONLY', message: `仅断言了本例自行注入的信号（${[...injectedSignals].join('、')}），缺少对被测方真实输出或界面变化的验证`, severity: 'error' });
 		}
 	}
 	for (const step of steps) {
