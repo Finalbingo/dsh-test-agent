@@ -1,0 +1,7 @@
+{
+  "name": "CTS 工作台桥接",
+  "id": "cts-agent-jsdesign-bridge",
+  "api": "1.0.0",
+  "main": "code.js",
+  "ui": "ui.html"
+}

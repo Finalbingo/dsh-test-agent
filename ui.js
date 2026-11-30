@@ -46,7 +46,8 @@ const CONTROL_HINT = /(按钮|按键|开关|图标|滑块|滑条|输入|弹窗|�
 const NUMBERED_ITEM = /(?:^|[\s\n])\d+[.、](?!\d)/g;
 const isAnnotation = (object) => object.t === 'TEXT' &&
 	(String(object.name || '') + '\n' + (object.texts || []).join('\n')).match(NUMBERED_ITEM)?.length >= 2;
-const AUX_PAGE_RE = /(?:cover|封面|更新日志|修改日志|更新记录|颜色规范|color|tbd|历史版本|废弃)/i;
+const AUX_PAGE_RE = /(?:cover|封面|更新日志|修改日志|更新记录|修改记录|变更记录|修订记录|changelog|颜色规范|color|tbd|历史版本|废弃)/i;
+const UI_ROLE_SUFFIX_RE = /(?:指示灯|报警灯|提示灯|图标|按钮|按键|开关|页面|界面|弹窗|弹框|提示框|输入框|滑块|滑条|页签|列表项|卡片)$/;
 const DIRTY_NODE_NAME = /^(?:Frame|Group|Rectangle|Vector|Ellipse|Boolean|spl\d+|编组|组合|容器|矩形|矢量|图片)|备份\s*\d*$/i;
 const cleanDesignName = (value) => String(value || '')
 	.replace(/^[A-Za-z][-－—_]/, '')
@@ -364,9 +365,11 @@ export function buildIndex(projectDir, projectId, dataRoot, options = {}) {
 			const basis = basisOf(box) || (shotOf(board.id) ? { file: shotOf(board.id), node: board.id, scope: null, visibility: 'unknown' } : null);
 			const geo = boxOf(box);
 			const auxBoard = AUX_PAGE_RE.test(page?.name || '') || AUX_PAGE_RE.test(board.name || '');
+			const boardNodeType = rowById.get(board.id)?.type || '';
 			boards.push({
 				id: board.id, source: source.id, page: board.page,
 				page_name: page?.name || '', name: board.name || '', kind: kindOf(board.kind),
+				node_type: boardNodeType,
 				aux: auxBoard,
 				theme: themeOf(board.name),
 				// 画板名里的状态词就是该画板代表的状态；不写它，状态图检索永远找不到画板级状态。
@@ -448,6 +451,7 @@ export function buildIndex(projectDir, projectId, dataRoot, options = {}) {
 				board: row.board || '',
 				board_name: board?.name || '',
 				board_kind: kindOf(board?.kind),
+				board_node_type: rowById.get(row.board || '')?.type || '',
 				aux: auxNode,
 				full_path: pathFor(row),
 				nearby_text: nearby,
@@ -823,7 +827,10 @@ export function match(index, subject = {}, options = {}) {
 	// 信号/报文名（IVI_FrDefButton、IVI_AC _Button 等）里的 Button/Switch 不是控件名，先剔除再提词；
 	// 必须含下划线才算信号名，不吞普通英文短语。
 	const cleanText = String(text).replace(/[A-Za-z][A-Za-z0-9]*(?:[ _][A-Za-z0-9]+)*_[A-Za-z0-9_ ]*[A-Za-z0-9]/g, ' ');
-	if (name) tokens.add(norm(name));
+	if (name) {
+		const n = norm(name);
+		if (n.length >= 2) { tokens.add(n); bracketTokens.add(n); }
+	}
 	for (const hit of cleanText.matchAll(/[【\[]([^】\]]{2,20})[】\]]/g)) { tokens.add(norm(hit[1])); bracketTokens.add(norm(hit[1])); }
 	for (const hit of cleanText.matchAll(/(?:点击|单击|按下|长按|轻触|滑动|拖动|选择|进入)\s*[【\[]?([\u4e00-\u9fffA-Za-z0-9]{2,12})/g)) tokens.add(norm(hit[1]));
 	for (const hit of cleanText.matchAll(/([\u4e00-\u9fff]{2,10})(?:按钮|按键|开关|图标|滑条|滑块|弹窗|列表|页签)/g)) tokens.add(norm(hit[1] + (hit[0].endsWith('按钮') ? '按钮' : hit[0].endsWith('按键') ? '按键' : hit[0].endsWith('开关') ? '开关' : hit[0].endsWith('图标') ? '图标' : '')));
@@ -837,7 +844,13 @@ export function match(index, subject = {}, options = {}) {
 	}
 	// 项目别名：需求写「快速除雾」、设计稿叫「前除雾/除霜」。只对显式命名展开变体，
 	// 简化名只用于找候选，完全一致的原名仍然得分最高。
+	const roleNames = new Set(ROLES.map(norm));
 	for (const token of [...bracketTokens]) {
+		const core = norm(token.replace(UI_ROLE_SUFFIX_RE, ''));
+		if (core.length >= 2 && core !== token && !roleNames.has(core)) {
+			tokens.add(core);
+			bracketTokens.add(core);
+		}
 		for (const variant of queryVariants(token)) {
 			const value = norm(variant);
 			if (value.length >= 2) { tokens.add(value); bracketTokens.add(value); }
@@ -904,6 +917,7 @@ export function match(index, subject = {}, options = {}) {
 		// 【】内是需求显式命名的对象，比区域/泛名更可信。
 		if ([...bracketTokens].some((token) => token.length >= 2 && (objectName === token || objectName.includes(token)))) { score += 0.15; reasons.push('显式命名一致'); }
 		if (/(栏|区域)$/.test(object.name)) { score -= 0.1; reasons.push('区域非控件'); }
+		if (object.board_node_type === 'SECTION') { score -= 0.12; reasons.push('分区汇总容器降权'); }
 		if (roleHint && object.role === roleHint) { score += 0.06; reasons.push('控件角色一致'); }
 		if (modifierSuffix(object.name, tokens)) { score += 0.08; reasons.push('名称尾部一致'); }
 		if (/^模式[=＝]/.test(object.name)) score -= 0.08;
@@ -962,8 +976,8 @@ export function match(index, subject = {}, options = {}) {
 		// 组件库描述（「车辆设置组件库中存在…」）里的页面名只是出处，不约束组件所在页。
 		const libraryFact = /组件库|组件中存在/.test(text);
 		const noPageProof = !boardAnswer && !libraryFact && shortGeneric && context.pages.length > 0 && !context.pages.includes(best.object.page_name);
-		// 泛名控件连页面语境都没有（如 Dock栏【开关】）：同名对象遍布多页，不自动定案。
-		const noPageContext = !boardAnswer && !libraryFact && shortGeneric && context.pages.length === 0;
+		// 泛名控件连页面语境都没有（如多页原型里的 Dock栏【开关】）：同名对象遍布多页，不自动定案；单页原型不存在跨页歧义。
+		const noPageContext = !boardAnswer && !libraryFact && shortGeneric && context.pages.length === 0 && (index.pages || []).length > 1;
 		// 具体控件也一样：原文说「空调界面提供温度调节条」，不能拿桌面上的同名组件定案。
 		const crossPage = !boardAnswer && !libraryFact && !shortGeneric && context.pages.length > 0 &&
 			!context.pages.includes(best.object.page_name) && best.nameHits.length > 0;
@@ -1513,7 +1527,7 @@ export function derive(dataRoot, projectId, documents, options = {}) {
 			if (uiApplicability(entry.text, `${item.title || ''} ${stepText}`).level !== 'required') continue;
 			const subject = { kind: 'case_expected', id: item.case_id, expected_id: entry.id, name: (entry.text || '').slice(0, 40) };
 			const outcome = match(index, {
-				text: entry.text, name: '', roleHint: roleHintFor(entry.text),
+				text: entry.text, name: entry.object || '', roleHint: roleHintFor(entry.text),
 				pageHints: pageHintsIn(index, [item.title, item.precondition, stepText, pctx.text]),
 				contextText, useContextTokens: false
 			}, { ...matchOptionsFor(subject, 'expected'), purpose: 'expected' });

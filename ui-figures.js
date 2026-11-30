@@ -156,6 +156,10 @@ export async function attachCaseFigures({ projectDir, index, links, caseItem, pr
 		(!figure.revision || !link.target?.revision || figure.revision === link.target.revision);
 	const results = [];
 	const produced = [];
+	const expectedCoveredSteps = new Set(related
+		.filter((link) => link.subject.kind === 'case_expected' && (link.status === 'auto' || link.status === 'confirmed'))
+		.map((link) => expects.get(link.subject.expected_id)?.step_id || '')
+		.filter(Boolean));
 	for (const link of related) {
 		const subject = link.subject.kind === 'case_step' ? steps.get(link.subject.step_id) : expects.get(link.subject.expected_id);
 		const text = subject?.text || '';
@@ -168,8 +172,8 @@ export async function attachCaseFigures({ projectDir, index, links, caseItem, pr
 			results.push({ ...base, status: 'skipped', reason: '关联的设计稿版本不在本轮模块范围内' });
 			continue;
 		}
-		if (link.subject.kind === 'case_step' && subject?.role === 'observe' && link.purpose === 'control') {
-			results.push({ ...base, status: 'skipped', reason: '观察步骤应使用对应判据的状态图' });
+		if (link.subject.kind === 'case_step' && subject?.role === 'observe' && link.purpose === 'control' && expectedCoveredSteps.has(link.subject.step_id)) {
+			results.push({ ...base, status: 'skipped', reason: '观察步骤已有对应判据的状态图' });
 			continue;
 		}
 		const validity = linkValidity(link, { index, projectDir, text, states: stateTokens(text) });

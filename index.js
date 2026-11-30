@@ -9,12 +9,125 @@
 import crypto from 'node:crypto';
 import fsSync from 'node:fs';
 import http from 'node:http';
+import zlib from 'node:zlib';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
 import fs from 'node:fs/promises';
 import path from 'node:path';
+
+const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const CRC_TABLE = (() => {
+	const t = new Uint32Array(256);
+	for (let n = 0; n < 256; n += 1) {
+		let c = n;
+		for (let k = 0; k < 8; k += 1) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+		t[n] = c >>> 0;
+	}
+	return t;
+})();
+const pngChunk = (type, data) => {
+	const len = Buffer.alloc(4);
+	len.writeUInt32BE(data.length, 0);
+	const tag = Buffer.from(type, 'ascii');
+	let c = 0xffffffff;
+	for (const b of tag) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+	for (const b of data) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+	const crc = Buffer.alloc(4);
+	crc.writeUInt32BE((c ^ 0xffffffff) >>> 0, 0);
+	return Buffer.concat([len, tag, data, crc]);
+};
+/** 校验即时设计 PNG 并在存在对称纯色留白（如 1024x400 内嵌 768x288）时安全裁剪对齐画板比例。 */
+export function normalizeJsDesignPng(buf, expectedWidth = 0, expectedHeight = 0) {
+	if (!Buffer.isBuffer(buf) || buf.length < 24 || !buf.subarray(0, 8).equals(PNG_SIG)) {
+		throw new Error('即时设计返回的不是有效 PNG 图片');
+	}
+	const w = buf.readUInt32BE(16);
+	const h = buf.readUInt32BE(20);
+	const bitDepth = buf[24];
+	const colorType = buf[25];
+	const interlace = buf[28];
+	if (!w || !h || bitDepth !== 8 || interlace !== 0 || (colorType !== 6 && colorType !== 2)) return buf;
+	const targetRatio = expectedWidth > 0 && expectedHeight > 0 ? expectedWidth / expectedHeight : 0;
+	const origErr = targetRatio ? Math.abs((w / h) - targetRatio) / targetRatio : 0;
+	if (targetRatio && origErr <= 0.012) return buf;
+	const idatParts = [];
+	let pos = 8;
+	while (pos + 12 <= buf.length) {
+		const len = buf.readUInt32BE(pos);
+		const type = buf.subarray(pos + 4, pos + 8).toString('ascii');
+		if (pos + 12 + len > buf.length) break;
+		if (type === 'IDAT') idatParts.push(buf.subarray(pos + 8, pos + 8 + len));
+		pos += 12 + len;
+	}
+	if (!idatParts.length) return buf;
+	const raw = zlib.inflateSync(Buffer.concat(idatParts));
+	const bpp = colorType === 6 ? 4 : 3;
+	const stride = w * bpp;
+	if (raw.length < h * (stride + 1)) return buf;
+	const rows = new Array(h);
+	let prev = Buffer.alloc(stride);
+	let idx = 0;
+	for (let y = 0; y < h; y += 1) {
+		const ft = raw[idx++];
+		const row = Buffer.from(raw.subarray(idx, idx + stride));
+		idx += stride;
+		for (let i = 0; i < stride; i += 1) {
+			const a = i >= bpp ? row[i - bpp] : 0;
+			const b = prev[i];
+			const c = i >= bpp ? prev[i - bpp] : 0;
+			if (ft === 1) row[i] = (row[i] + a) & 0xff;
+			else if (ft === 2) row[i] = (row[i] + b) & 0xff;
+			else if (ft === 3) row[i] = (row[i] + ((a + b) >> 1)) & 0xff;
+			else if (ft === 4) {
+				const p = a + b - c;
+				const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+				row[i] = (row[i] + (pa <= pb && pa <= pc ? a : pb <= pc ? b : c)) & 0xff;
+			}
+		}
+		rows[y] = row;
+		prev = row;
+	}
+	const eqPx = (row, x, bg) => {
+		const o = x * bpp;
+		return row[o] === bg[0] && row[o + 1] === bg[1] && row[o + 2] === bg[2] && (bpp === 3 || row[o + 3] === bg[3]);
+	};
+	const bg = [rows[0][0], rows[0][1], rows[0][2], bpp === 4 ? rows[0][3] : 255];
+	if (!eqPx(rows[0], w - 1, bg) || !eqPx(rows[h - 1], 0, bg) || !eqPx(rows[h - 1], w - 1, bg)) return buf;
+	let minx = w, miny = h, maxx = -1, maxy = -1;
+	for (let y = 0; y < h; y += 1) {
+		const r = rows[y];
+		for (let x = 0; x < w; x += 1) {
+			if (!eqPx(r, x, bg)) {
+				if (x < minx) minx = x;
+				if (x > maxx) maxx = x;
+				if (y < miny) miny = y;
+				if (y > maxy) maxy = y;
+			}
+		}
+	}
+	if (maxx < minx || minx < 4 || miny < 4 || (w - 1 - maxx) < 4 || (h - 1 - maxy) < 4) return buf;
+	const cw = maxx - minx + 1;
+	const ch = maxy - miny + 1;
+	if (targetRatio) {
+		const cropErr = Math.abs((cw / ch) - targetRatio) / targetRatio;
+		if (cropErr > 0.02 || cropErr >= origErr * 0.5) return buf;
+	}
+	const outStride = cw * bpp;
+	const outRaw = Buffer.alloc(ch * (outStride + 1));
+	for (let y = 0; y < ch; y += 1) {
+		const dst = y * (outStride + 1);
+		outRaw[dst] = 0;
+		rows[miny + y].copy(outRaw, dst + 1, minx * bpp, (maxx + 1) * bpp);
+	}
+	const ihdr = Buffer.alloc(13);
+	ihdr.writeUInt32BE(cw, 0);
+	ihdr.writeUInt32BE(ch, 4);
+	ihdr[8] = 8;
+	ihdr[9] = colorType;
+	return Buffer.concat([PNG_SIG, pngChunk('IHDR', ihdr), pngChunk('IDAT', zlib.deflateSync(outRaw)), pngChunk('IEND', Buffer.alloc(0))]);
+}
 import { ensureDataDir, listProjects, summary, project as findProject, appendEvent, readEvents, latestRun, dataDir, sourceRoots } from './store.js';
 import { build as buildEvidence, load as loadEvidence, loadAll as loadEvidenceAll, search as searchEvidence, read as readEvidence, loadDesignEvidence, formatSemanticDesignEvidence, semanticEvidenceDocument, buildDesignPageSemanticSummaries, stripDesignComponentPrefix } from './evidence.js';
 import { state as designState, compile as designCompile, compileAsync, pages as designPages, search as designSearch, node as designNode, layerPages, layerChildren, layerSources, layerPagesOfFile, layerDetailLocal, layerNodeInfo, previewFile, previewNode, saveMcpDesign, copyMcpDesign, removedDesigns, setDesignRemoved, deletePreviewCache, queryLayers } from './design.js';
@@ -70,6 +183,7 @@ const OAUTH_CALLBACK = '/cts/api/oauth/callback';
 const OAUTH_PORT = 38123;
 const FILE = '/cts/file';
 const DOWNLOAD = '/cts/api/download';
+const JSDESIGN_BRIDGE = '/cts/api/jsdesign/bridge';
 const FACT_BATCH = 8;
 const FACT_MAX_BATCHES = 90;
 const POINT_BATCH = 20;
@@ -404,6 +518,9 @@ export function apply(ctx, config) {
 	const previewJobs = new Map();
 	const POOL_DESIGN_KEY = '__pool__';
 	const poolDesignDir = () => path.join(root, 'design', POOL_DESIGN_KEY);
+	const resolveDesignTarget = async (project) => (!project || project === POOL_DESIGN_KEY)
+		? { isPool: true, targetKey: POOL_DESIGN_KEY, info: { id: POOL_DESIGN_KEY, dir: poolDesignDir(), readonly: false } }
+		: { isPool: false, targetKey: project, info: await findProject(config, project) };
 	const localPixso = () => new PixsoMcp(isRemote(config?.pixsoMcpUrl) ? DEFAULT_URL : config?.pixsoMcpUrl || DEFAULT_URL, 45000);
 	const pixName = (name) => String(name || '').normalize('NFC').trim().replace(/\.pix$/i, '').toLowerCase();
 	const activeDocument = async (client) => {
@@ -550,6 +667,7 @@ export function apply(ctx, config) {
 		const designDoc = await withModule(moduleId, () => loadArtifact(root, projectId, 'design-sources'));
 		const items = [...(designDoc.items || [])];
 		const entry = { source_id: source.id, version: source.revision || '', name: source.name || '', kind: 'pixso-mcp',
+			provider: source.provider || (String(source.fileKey || '').startsWith('jsd:') ? 'jsdesign' : 'pixso'),
 			imported_at: new Date().toISOString() };
 		const index = items.findIndex((item) => item.source_id === source.id);
 		if (index >= 0) items[index] = entry; else items.push(entry);
@@ -1335,8 +1453,11 @@ export function apply(ctx, config) {
 		const selectionPaths = new Set((selectionDoc.items || []).map((item) => item.path));
 		const designDoc = await withModule(moduleId, () => loadArtifact(root, projectId, 'design-sources'));
 		const designSources = new Map((designDoc.items || []).map((item) => [`design/${item.source_id}`, item]));
-		const activeDesigns = new Map(layerSources(root, projectId).filter((source) => source.store)
+		const allLayerSources = layerSources(root, projectId);
+		const activeDesigns = new Map(allLayerSources.filter((source) => source.store)
 			.map((source) => [`design/${source.id}`, source.revision]));
+		const activeDesignProviders = new Map(allLayerSources
+			.map((source) => [`design/${source.id}`, source.provider || (String(source.fileKey || '').startsWith('jsd:') ? 'jsdesign' : 'pixso')]));
 		let statsSources = evidence?.stats?.sources || [];
 		let evidenceItems = evidence.items;
 		const pinned = new Map(designDoc.items.map((source) => [source.source_id, source.version]));
@@ -1394,9 +1515,11 @@ export function apply(ctx, config) {
 				const first = (evidence.items || []).find((item) => item.source === path);
 				version = first?.source_version || '';
 			}
+			const designProvider = designBinding?.provider || activeDesignProviders.get(path) || (source.kind === 'pixso-mcp' ? 'pixso' : '');
 			rows.push({
 				id: source.source_id || path, source_id: source.source_id || path, path,
 				name: path.split('/').pop() || path, kind: source.kind || '', items, bytes: source.bytes || 0,
+				...(designProvider ? { provider: designProvider } : {}),
 				content_version: version, version, usage, role: usage, tag_scope: tagScope,
 				selected, used: selected && usage !== 'reference' && !error && !designVersionChanged && !designEvidenceStale,
 				...(designVersionChanged ? { design_issue: 'DESIGN_REVISION_CHANGED' } : designEvidenceStale ? { design_issue: 'DESIGN_EVIDENCE_STALE' } : {}),
@@ -1433,9 +1556,10 @@ export function apply(ctx, config) {
 		return caseVisuals(root, projectId, info.dir, bindings, allowed);
 	};
 	const moduleLayerSources = async ({ project, module }) => {
-		if (!module) return layerSources(root, project);
-		const { items } = await loadArtifact(root, project, 'design-sources');
-		return layerSources(root, project, false, new Map(items.map((entry) => [entry.source_id, entry.version])));
+		const targetKey = !project || project === POOL_DESIGN_KEY ? POOL_DESIGN_KEY : project;
+		if (!module || targetKey === POOL_DESIGN_KEY) return layerSources(root, targetKey);
+		const { items } = await loadArtifact(root, targetKey, 'design-sources');
+		return layerSources(root, targetKey, false, new Map(items.map((entry) => [entry.source_id, entry.version])));
 	};
 	const sourceKindRole = (row) => {
 		if (row.path.startsWith('prd/')) return 'prd';
@@ -1701,6 +1825,7 @@ export function apply(ctx, config) {
 				name: source.name || source.id,
 				path: `design/${source.id}`,
 				kind: 'UI 设计',
+				provider: source.provider || 'pixso',
 				dir: 'design',
 				bytes: 0,
 				modified: null,
@@ -1743,6 +1868,7 @@ export function apply(ctx, config) {
 						name: source.name || source.id,
 						path: `design/${source.id}`,
 						kind: 'UI 设计',
+						provider: source.provider || 'pixso',
 						dir: 'design',
 						bytes: 0,
 						modified: null,
@@ -1767,10 +1893,12 @@ export function apply(ctx, config) {
 			let group = groups.get(key);
 			if (!group) {
 				group = { id: `asset-${hash.slice(0, 18)}`, hash, name: item.name, kind: item.kind, bytes: item.bytes,
+					...(item.provider ? { provider: item.provider } : {}),
 					modified: item.modified, scope: 'project', mcp: Boolean(item.mcp), copies: [], tags: [], projects: [] };
 				groups.set(key, group);
 			}
 			if (item.mcp) group.mcp = true;
+			if (item.provider && !group.provider) group.provider = item.provider;
 			group.copies.push({ storage: item.storage, project_id: item.project_id || '', project_name: item.project_name || '',
 				path: item.path, tags: item.tags || [], bytes: item.bytes, kind: item.kind, modified: item.modified, mcp: Boolean(item.mcp) });
 			if (item.project_id && !group.projects.some((project) => project.id === item.project_id)) {
@@ -7800,6 +7928,93 @@ export function apply(ctx, config) {
 					sendJson(res, 200, { ok: true, state: { manifest, matches } });
 					return;
 				}
+				case 'design.jsdesign.status': {
+					const targetKey = body.scope === 'pool' ? POOL_DESIGN_KEY : String(body.project || '');
+					const connected = Boolean(jsDesignBridge.lastSeen && Date.now() - jsDesignBridge.lastSeen < 10000);
+					const importedSources = targetKey ? layerSources(root, targetKey).map((source) => ({
+						id: source.id, name: source.name, revision: source.revision || '', fileKey: source.fileKey || '', kind: source.kind || '', provider: source.provider || 'pixso'
+					})) : [];
+					sendJson(res, 200, {
+						ok: true,
+						state: {
+							connected,
+							status: connected ? (jsDesignBridge.document ? 'ready' : 'no_document') : 'disconnected',
+							url: oauthListening() ? `http://127.0.0.1:${OAUTH_PORT}` : '',
+							fixedPort: OAUTH_PORT,
+							lastSeen: jsDesignBridge.lastSeen || 0,
+							sessionId: jsDesignBridge.sessionId || '',
+							document: connected ? jsDesignBridge.document : null,
+							importedSources,
+							...(!connected ? { hint: '请在即时设计中通过开发者模式加载 cts-agent/jsdesign-plugin，填入本工作台地址并点「连接」。' } : {})
+						}
+					});
+					return;
+				}
+				case 'design.jsdesign.import': {
+					const isPool = body.scope === 'pool';
+					const targetKey = isPool ? POOL_DESIGN_KEY : String(body.project || '');
+					let info = null;
+					if (!isPool) {
+						assertWritable(body.project);
+						info = await findProject(config, body.project);
+						if (!info || info.readonly) throw new Error('请选择可编辑的项目');
+					}
+					if (!jsDesignBridge.lastSeen || Date.now() - jsDesignBridge.lastSeen >= 10000) {
+						throw new Error('即时设计桥接插件未连接，请先在即时设计中运行 cts-agent/jsdesign-plugin');
+					}
+					const cmdId = `jsd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+					const data = await new Promise((resolve, reject) => {
+						const timer = setTimeout(() => {
+							jsDesignBridge.waiters.delete(cmdId);
+							reject(new Error('等待即时设计插件回传超时（120s），请确认插件窗口保持打开'));
+						}, 120000);
+						jsDesignBridge.waiters.set(cmdId, {
+							resolve: (val) => { clearTimeout(timer); resolve(val); },
+							reject: (err) => { clearTimeout(timer); reject(err); }
+						});
+						jsDesignBridge.pendingCmds.push({ cmd_id: cmdId, op: 'dump_all', includeShots: body.includeShots === true });
+					});
+					const rawDoc = data?.document || jsDesignBridge.document || { name: '即时设计原型', fileKey: `jsd:${Date.now()}`, pages: [] };
+					const selectedSet = Array.isArray(body.pages) && body.pages.length ? new Set(body.pages.map(String)) : null;
+					const rawTrees = Array.isArray(data?.pageTrees) ? data.pageTrees : [];
+					const pageTrees = selectedSet ? rawTrees.filter((p) => selectedSet.has(String(p.id))) : rawTrees;
+					if (!pageTrees.length) throw new Error('即时设计未返回任何页面节点');
+					const doc = { ...(selectedSet ? { ...rawDoc, pages: (rawDoc.pages || []).filter((p) => selectedSet.has(String(p.id))) } : rawDoc), provider: 'jsdesign' };
+					const sourceId = saveMcpDesign(root, targetKey, doc, pageTrees, null);
+					let shotsSaved = 0;
+					const shotDir = info ? info.dir : poolDesignDir();
+					const srcObj = layerSources(root, targetKey).find((s) => s.id === sourceId) || { id: sourceId, name: doc.name, fileKey: doc.fileKey || '', provider: 'jsdesign', revision: '' };
+					const screenshots = data?.screenshots && typeof data.screenshots === 'object' ? data.screenshots : {};
+					for (const [nodeId, b64] of Object.entries(screenshots)) {
+						if (!b64) continue;
+						try {
+							const boxNode = previewNode(srcObj, nodeId)?.node;
+							const cleanPng = normalizeJsDesignPng(Buffer.from(String(b64), 'base64'), boxNode?.width, boxNode?.height);
+							const outFile = previewFile(shotDir, srcObj, nodeId).file;
+							await fs.mkdir(path.dirname(outFile), { recursive: true });
+							await fs.writeFile(outFile, cleanPng);
+							shotsSaved += 1;
+						} catch {}
+					}
+					if (info) {
+						await rememberDesignSource(info, body.project, body.module ? resolveModule(info, body.module) : currentModule(), srcObj);
+					}
+					const uiIdx = info ? buildUiIndex(info.dir, body.project, root) : null;
+					const totalNodes = pageTrees.reduce((sum, p) => sum + (p.nodes?.length || 0), 0);
+					sendJson(res, 200, {
+						ok: true,
+						state: {
+							sourceId,
+							source: doc.name,
+							document: doc,
+							pages: pageTrees.length,
+							nodes: totalNodes,
+							shots: shotsSaved,
+							objects: uiIdx?.objects?.length || 0
+						}
+					});
+					return;
+				}
 				case 'design.mcp': {
 					const resolved = await pixsoToken(config);
 					const wantLocal = body.mode === 'local';
@@ -7811,7 +8026,7 @@ export function apply(ctx, config) {
 					const token = wantLocal ? '' : resolved.token;
 					const client = new PixsoMcp(url, 10000, token);
 					const importedSources = layerSources(root, body.project ? String(body.project) : POOL_DESIGN_KEY).map((source) => ({
-						id: source.id, name: source.name, revision: source.revision || '', fileKey: source.fileKey || '', kind: source.kind || ''
+						id: source.id, name: source.name, revision: source.revision || '', fileKey: source.fileKey || '', kind: source.kind || '', provider: source.provider || 'pixso'
 					}));
 					try {
 						await client.connect();
@@ -7908,42 +8123,48 @@ export function apply(ctx, config) {
 					return;
 				}
 				case 'design.layerPages': {
+					const targetKey = !body.project || body.project === POOL_DESIGN_KEY ? POOL_DESIGN_KEY : body.project;
 					const sources = await moduleLayerSources(body);
 					const grouped = sources.map((source) => ({
 						id: source.id,
 						name: source.name,
 						file: source.file,
+						provider: source.provider || 'pixso',
 						revision: source.revision,
 						pages: layerPagesOfFile(source.db, source.id)
 					}));
 					const flat = grouped.flatMap((group) => group.pages);
-					const removed = [...removedDesigns(root, body.project)].map(([id, name]) => ({ id, name }));
+					const removed = [...removedDesigns(root, targetKey)].map(([id, name]) => ({ id, name }));
 					sendJson(res, 200, { ok: true, state: { sources: grouped, pages: flat, removed } });
 					return;
 				}
 				case 'design.sourceVisibility': {
-					const info = await findProject(config, body.project);
+					const isPool = body.project === POOL_DESIGN_KEY;
+					const targetKey = isPool ? POOL_DESIGN_KEY : body.project;
+					const info = isPool ? { id: POOL_DESIGN_KEY, dir: poolDesignDir(), readonly: false } : await findProject(config, body.project);
 					if (!info || info.readonly) throw new Error('请选择可编辑的项目');
-					assertWritable(body.project);
-					if (previewJobs.get(body.project)?.running) throw new Error('请等待设计稿导入或截图缓存完成');
-					const source = layerSources(root, body.project, true).find((entry) => entry.id === body.source);
+					if (!isPool) assertWritable(body.project);
+					if (previewJobs.get(targetKey)?.running) throw new Error('请等待设计稿导入或截图缓存完成');
+					const source = layerSources(root, targetKey, true).find((entry) => entry.id === body.source);
 					if (!source) throw new Error('设计稿不存在');
-					if (body.restore !== true) deletePreviewCache(root, body.project, info.dir, source);
-					setDesignRemoved(root, body.project, source, body.restore !== true);
-					previewJobs.delete(body.project);
-					sendJson(res, 200, { ok: true, state: designState(info.dir, body.project, root) });
+					if (body.restore !== true) deletePreviewCache(root, targetKey, info.dir, source);
+					setDesignRemoved(root, targetKey, source, body.restore !== true);
+					previewJobs.delete(targetKey);
+					sendJson(res, 200, { ok: true, state: designState(info.dir, targetKey, root) });
 					return;
 				}
 				case 'design.nodeInfo': {
-					const info = layerNodeInfo(root, body.project, String(body.id || ''), String(body.source || ''), await moduleLayerSources(body));
+					const targetKey = !body.project || body.project === POOL_DESIGN_KEY ? POOL_DESIGN_KEY : body.project;
+					const info = layerNodeInfo(root, targetKey, String(body.id || ''), String(body.source || ''), await moduleLayerSources(body));
 					if (!info) throw new Error('节点不存在');
 					sendJson(res, 200, { ok: true, state: info });
 					return;
 				}
 				case 'design.layerChildren': {
+					const targetKey = !body.project || body.project === POOL_DESIGN_KEY ? POOL_DESIGN_KEY : body.project;
 					const parent = String(body.parent || '');
 					if (parent === '') throw new Error('需要 parent');
-					sendJson(res, 200, { ok: true, state: { children: layerChildren(root, body.project, parent, String(body.source || ''), await moduleLayerSources(body)) } });
+					sendJson(res, 200, { ok: true, state: { children: layerChildren(root, targetKey, parent, String(body.source || ''), await moduleLayerSources(body)) } });
 					return;
 				}
 				case 'design.importLibrary': {
@@ -8166,7 +8387,9 @@ export function apply(ctx, config) {
 				}
 				case 'design.renderNodes': {
 					// Render a set of node ids and hand back their PNG paths.
-					const info = await findProject(config, body.project);
+					const isPool = !body.project || body.project === POOL_DESIGN_KEY;
+					const targetKey = isPool ? POOL_DESIGN_KEY : body.project;
+					const info = isPool ? { id: POOL_DESIGN_KEY, dir: poolDesignDir() } : await findProject(config, body.project);
 					if (!info) throw new Error(`项目不存在：${body.project}`);
 					const ids = Array.isArray(body.nodes) ? body.nodes.map(String).filter(Boolean).slice(0, 40) : [];
 					if (ids.length === 0) throw new Error('需要 nodes 列表');
@@ -8187,7 +8410,37 @@ export function apply(ctx, config) {
 								failed[id] = '旧版设计稿缺少该节点截图，请补回旧版缓存或确认采用新版';
 								continue;
 							}
-							if (body.cacheOnly || previewJobs.get(body.project)?.running) continue;
+							if (body.cacheOnly || previewJobs.get(targetKey)?.running) continue;
+							if (source.provider === 'jsdesign') {
+								if (!jsDesignBridge.lastSeen || Date.now() - jsDesignBridge.lastSeen >= 10000) {
+									failed[id] = '即时设计桥接插件未连接（最近 10 秒无心跳），请确认已在即时设计打开桥接插件并连上工作台';
+									continue;
+								}
+								try {
+									const cmdId = `jsd-shot-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+									const result = await new Promise((resolve, reject) => {
+										const timer = setTimeout(() => {
+											jsDesignBridge.waiters.delete(cmdId);
+											const docHint = jsDesignBridge.document?.name ? `（当前连接原型：${jsDesignBridge.document.name}）` : '';
+											reject(new Error(`等待即时设计导出节点截图超时（15s）${docHint}，请关闭并重开一次即时设计桥接插件`));
+										}, 15000);
+										jsDesignBridge.waiters.set(cmdId, {
+											resolve: (val) => { clearTimeout(timer); resolve(val); },
+											reject: (err) => { clearTimeout(timer); reject(err); }
+										});
+										jsDesignBridge.pendingCmds.push({ cmd_id: cmdId, op: 'export_node', node_id: id });
+									});
+									if (!result?.png) throw new Error('即时设计未返回节点截图数据');
+									const targetNode = previewNode(source, id)?.node;
+									const cleanPng = normalizeJsDesignPng(Buffer.from(String(result.png), 'base64'), targetNode?.width, targetNode?.height);
+									await fs.mkdir(path.dirname(cached.file), { recursive: true });
+									await fs.writeFile(cached.file, cleanPng);
+									rendered[id] = path.relative(info.dir, cached.file);
+								} catch (error) {
+									failed[id] = error.message;
+								}
+								continue;
+							}
 							try {
 								const client = await (connection ||= localPixso().connect());
 								const pages = layerPagesOfFile(source.db, source.id);
@@ -8286,7 +8539,7 @@ export function apply(ctx, config) {
 					return;
 				}
 				case 'design.images': {
-					const info = await findProject(config, body.project);
+					const { info } = await resolveDesignTarget(body.project);
 					if (!info) throw new Error(`项目不存在：${body.project}`);
 					const dir = path.join(info.dir, 'design', 'images');
 					const files = await fs.readdir(dir).catch(() => []);
@@ -8298,14 +8551,16 @@ export function apply(ctx, config) {
 					return;
 				}
 				case 'design.state': {
-					const info = await findProject(config, body.project);
-					sendJson(res, 200, { ok: true, state: designState(info.dir, body.project, root) });
+					const { targetKey, info } = await resolveDesignTarget(body.project);
+					if (!info) throw new Error(`项目不存在：${body.project}`);
+					sendJson(res, 200, { ok: true, state: designState(info.dir, targetKey, root) });
 					return;
 				}
 				case 'design.compile': {
-					const info = await findProject(config, body.project);
-					if (previewJobs.get(body.project)?.running) throw new Error('设计稿正在解析或缓存截图');
-					const result = designCompile(info.dir, body.project, root, { force: body.force === true });
+					const { targetKey, info } = await resolveDesignTarget(body.project);
+					if (!info) throw new Error(`项目不存在：${body.project}`);
+					if (previewJobs.get(targetKey)?.running) throw new Error('设计稿正在解析或缓存截图');
+					const result = designCompile(info.dir, targetKey, root, { force: body.force === true });
 					sendJson(res, 200, { ok: true, state: { ...result, files: result.sources.length } });
 					return;
 				}
@@ -8316,11 +8571,11 @@ export function apply(ctx, config) {
 					return;
 				}
 				case 'design.cachePreviews': {
-					const info = await findProject(config, body.project);
+					const { targetKey, info } = await resolveDesignTarget(body.project);
 					if (!info || info.readonly) throw new Error('请选择可编辑的项目');
-					const running = previewJobs.get(body.project);
+					const running = previewJobs.get(targetKey);
 					if (running?.running && running.module !== currentModule()) throw new Error('另一模块正在缓存截图，请等待任务完成');
-					sendJson(res, 200, { ok: true, state: startPreviews(info, body.project) });
+					sendJson(res, 200, { ok: true, state: startPreviews(info, targetKey) });
 					return;
 				}
 				case 'design.importCurrent': {
@@ -8343,8 +8598,9 @@ export function apply(ctx, config) {
 					return;
 				}
 				case 'design.pages': {
-					const info = await findProject(config, body.project);
-					const current = designState(info.dir, body.project, root);
+					const { targetKey, info } = await resolveDesignTarget(body.project);
+					if (!info) throw new Error(`项目不存在：${body.project}`);
+					const current = designState(info.dir, targetKey, root);
 					if (!current.available) throw new Error('设计稿还没解析');
 					sendJson(res, 200, { ok: true, state: designPages(current.store, body.source || current.sources[0].logical_file_id) });
 					return;
@@ -8825,7 +9081,9 @@ export function apply(ctx, config) {
 				res.end('bad path');
 				return;
 			}
-			let rootDir = fileScope === 'pool' ? path.join(root, 'assets', 'inbox') : path.join(root, 'projects');
+			let rootDir = fileScope === 'pool'
+				? path.join(root, 'assets', 'inbox')
+				: (!projectParam && relative.startsWith(POOL_DESIGN_KEY + '/') ? path.join(root, 'design') : path.join(root, 'projects'));
 			if (projectParam) {
 				const info = await findProject(config, projectParam);
 				if (!info) {
@@ -8910,6 +9168,10 @@ export function apply(ctx, config) {
 		try {
 			oauthServer = http.createServer(async (req, res) => {
 				const url = new URL(req.url || '/', `http://127.0.0.1:${OAUTH_PORT}`);
+				if (url.pathname === JSDESIGN_BRIDGE) {
+					await runJsDesignBridge(req, res);
+					return;
+				}
 				if (!url.pathname.startsWith('/callback')) {
 					res.writeHead(404).end('not found');
 					return;
@@ -8941,6 +9203,49 @@ export function apply(ctx, config) {
 		}
 		ctx.effect(() => () => oauthServer?.close(), 'cts-agent: oauth callback server');
 
+		const jsDesignBridge = { sessionId: '', lastSeen: 0, document: null, pendingCmds: [], waiters: new Map() };
+		const runJsDesignBridge = async (req, res) => {
+			res.setHeader('access-control-allow-origin', '*');
+			res.setHeader('access-control-allow-methods', 'POST, OPTIONS');
+			res.setHeader('access-control-allow-headers', 'content-type');
+			res.setHeader('access-control-allow-private-network', 'true');
+			if (req.method === 'OPTIONS') {
+				res.statusCode = 204;
+				res.end();
+				return;
+			}
+			const chunks = [];
+			let total = 0;
+			const limit = 32 * 1024 * 1024;
+			for await (const chunk of req) {
+				total += chunk.length;
+				if (total > limit) { sendJson(res, 413, { ok: false, error: '请求体过大' }); return; }
+				chunks.push(chunk);
+			}
+			let payload = {};
+			try { payload = JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}'); }
+			catch { sendJson(res, 400, { ok: false, error: 'JSON 无效' }); return; }
+			if (payload.op === 'poll') {
+				jsDesignBridge.lastSeen = Date.now();
+				if (payload.session_id) jsDesignBridge.sessionId = String(payload.session_id);
+				if (payload.document) jsDesignBridge.document = payload.document;
+				const cmd = jsDesignBridge.pendingCmds.shift() || null;
+				sendJson(res, 200, { ok: true, cmd });
+				return;
+			}
+			if (payload.op === 'result' && payload.cmd_id) {
+				const waiter = jsDesignBridge.waiters.get(String(payload.cmd_id));
+				if (waiter) {
+					jsDesignBridge.waiters.delete(String(payload.cmd_id));
+					if (payload.ok) waiter.resolve(payload.data);
+					else waiter.reject(new Error(String(payload.error || '即时设计插件导出失败')));
+				}
+				sendJson(res, 200, { ok: true });
+				return;
+			}
+			sendJson(res, 400, { ok: false, error: '未知桥接操作' });
+		};
+		ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: JSDESIGN_BRIDGE, handler: runJsDesignBridge }), `cts-agent: POST ${JSDESIGN_BRIDGE}`);
 		ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: FILE, handler: runFile }), `cts-agent: GET ${FILE}`);
 		ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: OAUTH_START, handler: runOAuthStart }), `cts-agent: GET ${OAUTH_START}`);
 		ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: OAUTH_CALLBACK, handler: runOAuthCallback }), `cts-agent: GET ${OAUTH_CALLBACK}`);

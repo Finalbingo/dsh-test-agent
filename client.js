@@ -1468,7 +1468,15 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 							h('pre', { className: 'cts-evidence-text' }, item.content))))));
 		}
 
-		function AssetsView({ projectId, modules, moduleId, onProbeMcp, onRenderAll, onImportLibrary, onRenderNode, onAuthorizePixso, onCopyAuthorizeUrl, authorizeUrl, authorizeNote, mcpNote, onDesignState, designBusy, onOpenCenter, designActivity }) {
+		const designProviderLabel = (item) => {
+			if (!item) return 'Pixso';
+			const p = typeof item === 'string' ? item : item.provider;
+			if (p === 'jsdesign') return '即时设计';
+			if (typeof item === 'object' && String(item.fileKey || '').startsWith('jsd:')) return '即时设计';
+			return 'Pixso';
+		};
+
+		function AssetsView({ projectId, modules, moduleId, onProbeMcp, onRenderAll, onImportLibrary, onRenderNode, onAuthorizePixso, onCopyAuthorizeUrl, authorizeUrl, authorizeNote, mcpNote, onDesignState, designBusy, onOpenCenter, onOpenBoards, designActivity }) {
 			const [page, setPage] = React.useState('');
 			const [query, setQuery] = React.useState('');
 			const [expanded, setExpanded] = React.useState({ design: true, lib: true });
@@ -1487,6 +1495,7 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 			const [previewJob, setPreviewJob] = React.useState(null);
 			const [previewError, setPreviewError] = React.useState('');
 			const [previewRefresh, setPreviewRefresh] = React.useState(0);
+			const [renderRetry, setRenderRetry] = React.useState(0);
 			const compiledJob = previewJob?.indexChanged ? previewJob.id : '';
 			const previewId = sel?.layer?.id || sel?.id;
 			const selectedSource = sources.find((source) => source.id === sel?.source);
@@ -1599,10 +1608,10 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 						if (file) setImages((prev) => ({ ...prev, [previewKey]: file }));
 						else setPreviewError(state.failed?.[previewId] || '');
 					})
-					.catch(() => {})
+					.catch((err) => { if (active) setPreviewError(err?.message || '请求节点截图失败'); })
 					.finally(() => { if (active) setBusy(false); });
 				return () => { active = false; };
-			}, [projectId, previewKey, imagePath, previewJob?.running, previewJob?.running ? previewJob.done : 0]);
+			}, [projectId, previewKey, imagePath, previewJob?.running, previewJob?.running ? previewJob.done : 0, renderRetry]);
 
 			const toggleNode = (source, child) => {
 				const key = source + '::' + child.id;
@@ -1655,6 +1664,7 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 						h('span', { className: 'pk-caret' }, open ? '▾' : '▸'),
 						h('span', { className: 'pk-ico' }, '🎨'),
 						h('span', { className: 'pk-label', title: group.file }, group.name),
+						h('span', { className: 'cts-badge', style: { marginLeft: 4, flexShrink: 0 } }, designProviderLabel(group)),
 						h('span', { className: 'pk-count' }, (group.pages || []).length),
 						h('button', {
 							className: 'cts-btn', title: `删除 ${group.name}`, disabled: sourceBusy || previewJob?.running,
@@ -1663,37 +1673,43 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 					open ? h('div', { className: 'pk-children' }, ...pageNodes) : null);
 			});
 
-			const fileList = fileAssets.map((item) => h('div', { className: 'pk-leaf', key: item.path, title: item.path },
-				h('span', { className: 'pk-caret' }, ' '), h('span', { className: 'pk-ico' }, '📄'),
-				h('span', { className: 'pk-label' }, item.name), h('span', { className: 'pk-size' }, `${Math.round(item.bytes / 1024)} KB`)));
-
 			const left = h('div', { className: 'pk-side' },
 				h('div', { className: 'pk-search' }, h('input', { className: 'cts-input cts-input-sm', value: query, placeholder: '搜索', onChange: (event) => setQuery(event.target.value) })),
-				tab === 'design'
-					? h('div', null,
-						h('div', { className: 'pk-node', onClick: () => setExpanded((prev) => ({ ...prev, design: !prev.design })) },
-							h('span', { className: 'pk-caret' }, expanded.design ? '▾' : '▸'), h('span', { className: 'pk-ico' }, '🎨'),
-							h('span', { className: 'pk-label' }, '设计稿'), h('span', { className: 'pk-count' }, sources.length)),
-						expanded.design ? h('div', { className: 'pk-children' }, designTree) : null,
-						removedSources.length ? h('details', null,
-							h('summary', { className: 'pk-leaf' }, `已删除设计稿（${removedSources.length}）`),
-							removedSources.map((source) => h('div', { className: 'pk-leaf', key: source.id },
-								h('span', { className: 'pk-label' }, source.name),
-								h('button', { className: 'cts-btn', disabled: sourceBusy || previewJob?.running, onClick: () => changeDesignVisibility(source, true) }, '恢复')))) : null)
-					: h('div', { className: 'pk-children' }, fileList),
-				tab === 'design' ? h('div', { className: 'pk-tools' },
-					h('button', { className: 'cts-btn', onClick: onProbeMcp }, '检测 MCP'),
-					h('button', { className: 'cts-btn', disabled: uploading || previewJob?.running || designBusy, onClick: async () => {
+				h('div', null,
+					h('div', { className: 'pk-node', onClick: () => setExpanded((prev) => ({ ...prev, design: !prev.design })) },
+						h('span', { className: 'pk-caret' }, expanded.design ? '▾' : '▸'), h('span', { className: 'pk-ico' }, '🎨'),
+						h('span', { className: 'pk-label' }, '设计稿'), h('span', { className: 'pk-count' }, sources.length)),
+					expanded.design ? h('div', { className: 'pk-children' }, designTree) : null,
+					removedSources.length ? h('details', null,
+						h('summary', { className: 'pk-leaf' }, `已删除设计稿（${removedSources.length}）`),
+						removedSources.map((source) => h('div', { className: 'pk-leaf', key: source.id },
+							h('span', { className: 'pk-label' }, source.name),
+							h('span', { className: 'cts-badge', style: { marginLeft: 4, flexShrink: 0 } }, designProviderLabel(source)),
+							h('button', { className: 'cts-btn', disabled: sourceBusy || previewJob?.running, onClick: () => changeDesignVisibility(source, true) }, '恢复')))) : null),
+				h('div', { className: 'pk-tools' },
+					projectId !== '__pool__' ? h('button', { className: 'cts-btn', onClick: onProbeMcp }, '检测 Pixso MCP') : null,
+					h('button', { className: 'cts-btn', disabled: previewJob?.running || designBusy, onClick: async () => {
 						setNotice('');
-						try { setPreviewJob(await request('design.importCurrent', { project: projectId, module: moduleId })); }
+						try { setPreviewJob(await request('design.importCurrent', projectId === '__pool__' ? { scope: 'pool' } : { project: projectId, module: moduleId })); }
 						catch (error) { setNotice(error.message); }
 					} }, '导入 Pixso 当前设计稿'),
-					h('button', { className: 'cts-btn', onClick: onImportLibrary }, '导入组件库'),
+					h('button', { className: 'cts-btn', disabled: previewJob?.running || designBusy || sourceBusy, onClick: async () => {
+						setNotice('');
+						setSourceBusy(true);
+						try {
+							const res = await request('design.jsdesign.import', projectId === '__pool__' ? { scope: 'pool' } : { project: projectId, module: moduleId });
+							setSourceChange((v) => v + 1);
+							setNotice(`已导入即时设计「${res?.document?.name || ''}」（${res?.pages || 0} 页 · ${res?.nodes || 0} 节点）`);
+						} catch (error) { setNotice(error.message); }
+						finally { setSourceBusy(false); }
+					} }, '导入即时设计当前原型'),
+					onOpenBoards && projectId !== '__pool__' ? h('button', { className: 'cts-btn', onClick: onOpenBoards }, '管理画板范围 / 视觉对位') : null,
+					projectId !== '__pool__' ? h('button', { className: 'cts-btn', onClick: onImportLibrary }, '导入组件库') : null,
 					h('button', { className: 'cts-btn', disabled: previewJob?.running || designBusy, onClick: async () => {
-						try { setPreviewJob(await request('design.cachePreviews', { project: projectId, module: moduleId })); }
+						try { setPreviewJob(await request('design.cachePreviews', projectId === '__pool__' ? { scope: 'pool' } : { project: projectId, module: moduleId })); }
 						catch (error) { setNotice(error.message); }
-					} }, '缓存或补齐截图'),
-					mcpNote ? h('div', { className: 'pk-note' }, mcpNote) : null) : null);
+					} }, '缓存或补齐截图（Pixso）'),
+					mcpNote ? h('div', { className: 'pk-note' }, mcpNote) : null));
 
 			const showSelection = hasLayerBounds && unit.id !== layer.id &&
 				[unit.x, unit.y, layer.x, layer.y].every(Number.isFinite);
@@ -1746,6 +1762,7 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 			const fields = info ? [
 				['名称', info.name || '(未命名)'],
 				['设计稿', selectedSource?.name || ''],
+				['来源', selectedSource ? designProviderLabel(selectedSource) : ''],
 				['类型', info.type || info.kind],
 				['路径', info.path || ''],
 				['位置', info.x !== undefined ? `${Math.round(info.x)}, ${Math.round(info.y)}` : ''],
@@ -1762,6 +1779,7 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 					h('span', { className: 'pk-stat' }, sel ? (sel.name || sel.id) : '请在左侧选择画板或图层'),
 					notice ? h('span', { className: 'pk-notice' }, notice) : null,
 					h('div', { className: 'pk-actions' },
+						onOpenBoards ? h('button', { className: 'cts-btn', onClick: onOpenBoards }, '画板范围 / 视觉对位') : null,
 						onOpenCenter ? h('button', { className: 'cts-btn', onClick: onOpenCenter }, '← 返回资产中心') : null)),
 				previewJob ? h('div', { className: 'cts-pkg', role: 'status' },
 					previewJob.running
@@ -1773,7 +1791,9 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 				info || sel
 					? h('div', { className: 'pk-inspector' },
 						h('div', { className: 'pk-preview' },
-							preview || h('div', { className: 'cts-hint' }, previewJob?.running ? '该图层的截图正在准备…' : busy ? '加载中…' : previewError || '没有截图，请在 Pixso 打开对应设计稿后补图')),
+							preview || h('div', { className: 'cts-hint', style: { display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8 } },
+								h('span', null, previewJob?.running ? '该图层的截图正在准备…' : busy ? '加载中…' : previewError || (selectedSource?.provider === 'jsdesign' ? '没有截图，请在即时设计打开对应原型并连接桥接插件后重新选中图层补图' : '没有截图，请在 Pixso 打开对应设计稿后补图')),
+								!busy && !previewJob?.running ? h('button', { type: 'button', className: 'cts-btn', onClick: () => setRenderRetry((v) => v + 1) }, '重新补图') : null)),
 						h('div', { className: 'pk-props' },
 							h('div', { className: 'pk-sec' }, '属性'),
 							h('div', { className: 'pk-attrs' }, fields.map(([label, value]) => h('div', { className: 'pk-attr', key: label },
@@ -2523,7 +2543,7 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 				signals.length ? h('section', { className: 'cts-step-evidence' }, h('strong', null, '信号参考（DBC）'), signals.map((figure) => renderFigure(figure))) : null,
 				h('h3', null, '添加界面图'),
 				h('div', { className: 'cts-filter' },
-					h('input', { className: 'cts-input', value: query, ref: picker, 'aria-label': '设计控件名称', placeholder: '搜索已导入的 Pixso 控件', onChange: (event) => setQuery(event.target.value), onKeyDown: (event) => { if (event.key === 'Enter' && query.trim() && !searching) search(); } }),
+					h('input', { className: 'cts-input', value: query, ref: picker, 'aria-label': '设计控件名称', placeholder: '搜索已导入的设计稿控件', onChange: (event) => setQuery(event.target.value), onKeyDown: (event) => { if (event.key === 'Enter' && query.trim() && !searching) search(); } }),
 					h('button', { className: 'cts-btn', disabled: searching || !query.trim(), onClick: search }, searching ? '搜索中…' : '搜索控件'),
 					h('button', { className: 'cts-btn', disabled: busy, onClick: () => onImages(item.case_id, {}) }, '按绑定补图')),
 				notice ? h('p', { role: 'status' }, notice) : null,
@@ -4033,7 +4053,8 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 						h('p', { className: 'cts-hint', style: { marginTop: 10 } }, dataDir ? `数据目录：${dataDir}` : ''))));
 		}
 
-		function DesignMcpPanel({ projectId, moduleId, moduleContext = false, onImported, onError }) {
+		function DesignMcpPanel({ projectId, moduleId, moduleContext = false, onImported, onOpenBoards, onError }) {
+			const [provider, setProvider] = React.useState('pixso');
 			const [mcp, setMcp] = React.useState(null);
 			const [probing, setProbing] = React.useState(false);
 			const [selectedPages, setSelectedPages] = React.useState([]);
@@ -4047,7 +4068,8 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 				setProbing(true);
 				setPanelMsg('');
 				try {
-					const state = await request('design.mcp', isModuleTarget
+					const action = provider === 'jsdesign' ? 'design.jsdesign.status' : 'design.mcp';
+					const state = await request(action, isModuleTarget
 						? { project: projectId, module: moduleId, mode: 'local' }
 						: { scope: 'pool', mode: 'local' });
 					setMcp(state);
@@ -4062,17 +4084,18 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 				} finally {
 					setProbing(false);
 				}
-			}, [isModuleTarget, projectId, moduleId]);
+			}, [provider, isModuleTarget, projectId, moduleId]);
 
 			React.useEffect(() => { probe(); }, [probe]);
 
 			const doc = mcp?.document || null;
 			const docPages = doc?.pages || [];
 			const statusKey = mcp?.status || (mcp?.connected ? (doc ? 'ready' : 'no_document') : 'disconnected');
-			const statusLabel = !mcp ? '正在检测本地 MCP…'
-				: statusKey === 'ready' ? `MCP 已连接 · 检测到「${doc.name}」`
-				: statusKey === 'no_document' ? 'MCP 已连接 · 请在 Pixso 打开设计稿'
-				: 'MCP 未连接';
+			const providerLabel = provider === 'jsdesign' ? '即时设计' : 'Pixso';
+			const statusLabel = !mcp ? `正在检测 ${providerLabel} 连接…`
+				: statusKey === 'ready' ? `${providerLabel} 已连接 · 检测到「${doc.name}」`
+				: statusKey === 'no_document' ? `${providerLabel} 已连接 · 请打开设计稿`
+				: `${providerLabel} 未连接`;
 
 			const togglePage = (id) => {
 				setSelectedPages((prev) => prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]);
@@ -4084,6 +4107,13 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 				setPanelMsg('');
 				try {
 					const targetPayload = isModuleTarget ? { project: projectId, module: moduleId } : { scope: 'pool' };
+					if (provider === 'jsdesign') {
+						const res = await request('design.jsdesign.import', { ...targetPayload, pages: selectedPages });
+						setPanelMsg(`导入${isModuleTarget ? '当前模块' : '资产池'}完成：${res?.source || doc?.name || ''}（${res?.pages || selectedPages.length} 页 · ${res?.nodes || 0} 节点）`);
+						await probe();
+						await onImported?.(res);
+						return;
+					}
 					let current = await request('design.importCurrent', {
 						...targetPayload,
 						pages: selectedPages
@@ -4107,15 +4137,43 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 			};
 
 			const importedList = mcp?.importedSources || [];
+			const fixedBridgeUrl = mcp?.url || 'http://127.0.0.1:38123';
+			const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
+			const copyBridgeUrl = async (val) => {
+				try {
+					if (navigator.clipboard?.writeText) {
+						await navigator.clipboard.writeText(val);
+						setPanelMsg(`已复制工作台地址：${val}`);
+					} else {
+						setPanelMsg(`请手动复制：${val}`);
+					}
+				} catch {
+					setPanelMsg(`请手动复制：${val}`);
+				}
+			};
 
 			return h('div', { className: 'cts-mcp-box' },
 				h('div', { className: 'cts-mcp-head' },
+					h('div', { className: 'cts-modes', style: { marginRight: 8 } },
+						h('button', { type: 'button', className: `cts-mode${provider === 'pixso' ? ' on' : ''}`, disabled: importing, onClick: () => setProvider('pixso') }, 'Pixso MCP'),
+						h('button', { type: 'button', className: `cts-mode${provider === 'jsdesign' ? ' on' : ''}`, disabled: importing, onClick: () => setProvider('jsdesign') }, '即时设计')),
 					h('span', { className: `cts-mcp-dot ${mcp ? statusKey : ''}` }),
 					h('span', { className: 'cts-mcp-status' }, statusLabel),
 					mcp?.url ? h('span', { className: 'cts-mcp-url' }, mcp.url) : null,
-					h('button', { className: 'cts-btn', style: { marginLeft: 'auto' }, disabled: probing || importing, onClick: probe }, probing ? '检测中…' : '刷新 MCP')),
+					h('button', { className: 'cts-btn', style: { marginLeft: 'auto' }, disabled: probing || importing, onClick: probe }, probing ? '检测中…' : '刷新连接')),
+				provider === 'jsdesign'
+					? h('div', { className: 'cts-row', style: { gap: 6, flexWrap: 'wrap', alignItems: 'center', fontSize: 12, padding: '6px 8px', borderRadius: 6, background: 'var(--dsw-alias-bg-surface-secondary, rgba(0,0,0,0.03))' } },
+						h('span', { className: 'cts-hint' }, '插件连接地址：'),
+						h('code', null, fixedBridgeUrl),
+						h('span', { className: 'cts-badge ok' }, '固定端口（重启不变）'),
+						h('button', { type: 'button', className: 'cts-btn', style: { padding: '2px 8px', fontSize: 11 }, onClick: () => copyBridgeUrl(fixedBridgeUrl) }, '复制'),
+						currentOrigin && currentOrigin !== fixedBridgeUrl ? h(React.Fragment, null,
+							h('span', { className: 'cts-hint', style: { marginLeft: 4 } }, '当前 DSH 端口：'),
+							h('code', null, currentOrigin),
+							h('button', { type: 'button', className: 'cts-btn', style: { padding: '2px 8px', fontSize: 11 }, onClick: () => copyBridgeUrl(currentOrigin) }, '复制')) : null)
+					: null,
 				statusKey !== 'ready' && mcp
-					? h('div', { className: 'cts-hint' }, mcp.hint || mcp.error || '请确认 Pixso 桌面端已打开并开启 Local MCP（默认 3667 端口）。')
+					? h('div', { className: 'cts-hint' }, mcp.hint || mcp.error || (provider === 'jsdesign' ? '请在即时设计导入 cts-agent/jsdesign-plugin 并连接到本工作台。' : '请确认 Pixso 桌面端已打开并开启 Local MCP（默认 3667 端口）。'))
 					: null,
 				!isModuleTarget && statusKey === 'ready'
 					? h('div', { className: 'cts-hint' }, '导入后进入全局资产池（未绑定项目），之后可在任意项目或模块入口中分配使用。')
@@ -4152,16 +4210,20 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 								type: 'button',
 								disabled: importing || !selectedPages.length,
 								onClick: startImport
-							}, importing ? '正在通过 MCP 导入…' : (isModuleTarget ? `从 MCP 导入所选原型到当前模块（${selectedPages.length}/${docPages.length} 页）` : `从 MCP 导入所选原型到资产池（${selectedPages.length}/${docPages.length} 页）`))))
-					: null,
+							}, importing ? `正在从${providerLabel}导入…` : (isModuleTarget ? `从${providerLabel}导入所选原型到当前模块（${selectedPages.length}/${docPages.length} 页）` : `从${providerLabel}导入所选原型到资产池（${selectedPages.length}/${docPages.length} 页）`)),
+							onOpenBoards && projectId ? h('button', { type: 'button', className: 'cts-btn', onClick: onOpenBoards }, '管理画板范围 / 视觉对位') : null))
+					: (onOpenBoards && projectId ? h('div', { className: 'cts-filter' },
+						h('button', { type: 'button', className: 'cts-btn', onClick: onOpenBoards }, '管理画板范围 / 视觉对位')) : null),
 				job?.running
 					? h('div', { className: 'cts-mcp-progress' },
-						job.phase === 'connect' ? '正在连接 Pixso 设计稿…'
+						job.phase === 'connect' ? `正在连接 ${providerLabel} 设计稿…`
 						: job.phase === 'import' ? `正在读取「${job.source}」· 页面 ${job.pagesDone || 0}/${job.pagesTotal || 0}`
 						: `正在缓存画板截图 ${job.done || 0}/${job.total || 0}（失败 ${job.failed || 0}）${job.layer ? ' · ' + job.layer : ''}`)
 					: null,
 				panelMsg ? h('div', { className: 'cts-hint' }, panelMsg) : null,
-				importedList.length ? h('div', { className: 'cts-hint' }, `${isModuleTarget ? '当前项目已导入' : '资产池已导入'}：${importedList.map((s) => s.name).join('、')}`) : null);
+				importedList.length ? h('div', { className: 'cts-hint', style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' } },
+					h('span', null, `${isModuleTarget ? '当前项目已导入' : '资产池已导入'}：`),
+					importedList.map((s) => h('span', { key: s.id, className: 'cts-badge' }, `[${designProviderLabel(s)}] ${s.name}`))) : null);
 		}
 
 		function AssetPreviewView({ kind, assets, initialAsset, projectId, moduleId, onBack }) {
@@ -4345,8 +4407,9 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 					renderContent()));
 		}
 
-		function AssetCenter({ projects, initialProjectId, initialModuleId, initialScope = 'pool', moduleContext = false, onOpenProject, onBackToModule, onProjectChange, onOpenTools, onOpenSettings, onAssetsChanged }) {
+		function AssetCenter({ projects, initialProjectId, initialModuleId, initialScope = 'pool', moduleContext = false, onOpenProject, onBackToModule, onProjectChange, onOpenTools, onOpenBoards, onOpenSettings, onAssetsChanged }) {
 			const [scope, setScope] = React.useState(initialScope === 'trash' ? 'trash' : 'pool');
+			const [poolDesignOpen, setPoolDesignOpen] = React.useState(false);
 			const [projectId, setProjectId] = React.useState(initialProjectId || '');
 			const [filterProjectId, setFilterProjectId] = React.useState('');
 			const [moduleId, setModuleId] = React.useState(initialModuleId || '');
@@ -4574,7 +4637,7 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 			const openDesignAsset = (asset) => {
 				const target = resolveDesignTarget(asset);
 				if (!target) {
-					setFeedback('该设计稿尚未分配到任何项目，请先进入某个模块导入后再查看画板与图层。', 'info');
+					setPoolDesignOpen(true);
 					return;
 				}
 				onProjectChange?.(target.projectId, target.moduleId);
@@ -4621,6 +4684,7 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 								: h('div', { className: 'ac-name-title' }, asset.name),
 							h('div', { className: 'ac-name-sub' },
 								h('span', null, asset.kind || '资产'),
+								isDesignAsset(asset) && asset.mcp ? h('span', { className: 'cts-badge' }, designProviderLabel(asset)) : null,
 								size(asset.bytes) ? h('span', null, size(asset.bytes)) : null,
 								stamp(asset.modified) ? h('span', null, stamp(asset.modified)) : null)))),
 					h('td', null, renderOwnership(asset)),
@@ -4636,7 +4700,8 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 					h('div', { className: 'asset-card-head' },
 						h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
 							h('span', { className: 'ac-type-icon', 'data-kind': icon.tone }, icon.code),
-							h('span', { className: 'asset-type' }, asset.kind || '资产')),
+							h('span', { className: 'asset-type' }, asset.kind || '资产'),
+							isDesignAsset(asset) && asset.mcp ? h('span', { className: 'cts-badge' }, designProviderLabel(asset)) : null),
 						h('span', { className: `asset-badge ${isInbox ? 'warn' : isGlobal ? 'readonly' : 'project'}` },
 							isInbox ? '未分配' : isGlobal ? '全局' : (moduleContext && tagged(asset) ? '本模块已用' : '已绑定'))),
 					canPreviewAsset(asset)
@@ -4667,6 +4732,21 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 					projectId,
 					moduleId,
 					onBack: () => setPreviewState(null)
+				});
+			}
+
+			if (poolDesignOpen) {
+				return h(AssetsView, {
+					projectId: '__pool__',
+					modules: [],
+					moduleId: '',
+					onProbeMcp: () => {},
+					onRenderAll: () => {},
+					onImportLibrary: () => {},
+					onRenderNode: () => {},
+					onDesignState: () => {},
+					designBusy: false,
+					onOpenCenter: () => setPoolDesignOpen(false)
 				});
 			}
 
@@ -4734,6 +4814,7 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 						projectId,
 						moduleId,
 						moduleContext,
+						onOpenBoards,
 						onImported: async () => {
 							await load();
 							await onAssetsChanged?.();
@@ -4854,7 +4935,7 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 					!frozen ? h('button', { className: 'cts-btn', onClick: onAssets }, '查看项目资产') : null));
 		}
 
-		function ModuleAssets({ project, module, moduleId, assets, pool, materials, busy, onUpload, onTag, onImport, onBatch, onAdopt, onFastTrack, onNext, onOpenCenter, onOpenDesignTools, onRefreshAssets, evidenceBuiltAt, onOpenFact, onError }) {
+		function ModuleAssets({ project, module, moduleId, assets, pool, materials, busy, onUpload, onTag, onImport, onBatch, onAdopt, onFastTrack, onNext, onOpenCenter, onOpenDesignTools, onOpenBoards, onRefreshAssets, evidenceBuiltAt, onOpenFact, onError }) {
 			const [bucket, setBucket] = React.useState('prd');
 			const [uploading, setUploading] = React.useState(false);
 			const [previewState, setPreviewState] = React.useState(null);
@@ -4984,9 +5065,13 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 					}),
 					mcpDesigns.map((row) => h('div', { className: 'cts-item', key: row.path, style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 } },
 						h('div', null,
-							h('div', { className: 'cts-item-t' }, row.name || row.path),
-							h('div', { className: 'cts-item-m' }, `UI 设计（Pixso MCP）· 版本 ${String(row.content_version || '').slice(0, 12)} · ${row.used ? '本轮生效' : row.exclusion || '已绑定'}`)),
-						onOpenDesignTools ? h('button', { type: 'button', className: 'cts-btn', onClick: onOpenDesignTools }, '查看画板') : null))),
+							h('div', { className: 'cts-item-t', style: { display: 'flex', alignItems: 'center', gap: 6 } },
+								h('span', null, row.name || row.path),
+								h('span', { className: 'cts-badge' }, designProviderLabel(row))),
+							h('div', { className: 'cts-item-m' }, `UI 设计（${designProviderLabel(row)}）· 版本 ${String(row.content_version || '').slice(0, 12)} · ${row.used ? '本轮生效' : row.exclusion || '已绑定'}`)),
+						h('div', { className: 'cts-row', style: { gap: 6 } },
+							onOpenBoards ? h('button', { type: 'button', className: 'cts-btn', onClick: onOpenBoards }, '画板范围 / 对位') : null,
+							onOpenDesignTools ? h('button', { type: 'button', className: 'cts-btn', onClick: onOpenDesignTools }, '查看画板') : null)))),
 				h('details', { className: 'cts-model-tools', style: { marginTop: 10 } },
 					h('summary', null, '模块资料用途角色配置（指定产品规则 / 接口定义 / 界面设计 / 历史参考）'),
 					h(SourceScope, { projectId, moduleId, onSaved: onRefreshAssets || (() => {}), refresh: evidenceBuiltAt, onFact: onOpenFact || (() => {}) })))
@@ -5006,8 +5091,8 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 						h('span', { className: 'cts-hint' }, `本模块已绑定 ${taggedCount} 份资产`))),
 				h('div', { className: 'cts-option-grid' },
 					h('section', { className: 'cts-option-card' },
-						h('h3', null, '上传新资产 / 从 MCP 导入设计稿'),
-						h('p', null, '上传后自动进入项目资产池并打上本模块标签；选择「设计稿目录」可直接查看本地 Pixso MCP 状态并选择原型页面导入。'),
+						h('h3', null, '上传新资产 / 导入设计稿（Pixso / 即时设计）'),
+						h('p', null, '上传后自动进入项目资产池并打上本模块标签；选择「设计稿目录」可直接查看本地 Pixso MCP 或即时设计连接状态并选择原型页面导入。'),
 						h('div', { className: 'cts-filter' },
 							h('select', { className: 'cts-select', value: bucket, onChange: (event) => setBucket(event.target.value) },
 								[['prd', 'PRD 目录'], ['signals', '信号目录'], ['design', '设计稿目录'], ['other', '其他资料目录']].map(([key, label]) => h('option', { key, value: key }, label))),
@@ -5017,6 +5102,7 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 							projectId,
 							moduleId,
 							moduleContext: true,
+							onOpenBoards,
 							onImported: onRefreshAssets,
 							onError
 						}) : null)),
@@ -5109,6 +5195,7 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 			const [somManifest, setSomManifest] = React.useState(null);
 			const [ambiguousLinks, setAmbiguousLinks] = React.useState([]);
 			const [boardsBusy, setBoardsBusy] = React.useState(false);
+			const [jsdState, setJsdState] = React.useState(null);
 			const newProjectDialog = React.useRef(null);
 			const settingsDialog = React.useRef(null);
 			const centerDialog = React.useRef(null);
@@ -5217,13 +5304,34 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 				if (!projectId) return;
 				setBoardsBusy(true);
 				try {
-					const [bRes, lRes] = await Promise.all([
+					const [bRes, lRes, jRes] = await Promise.all([
 						post('ui.boards', { project: projectId }),
-						post('ui.links', { project: projectId }).catch(() => ({ items: [] }))
+						post('ui.links', { project: projectId }).catch(() => ({ items: [] })),
+						post('design.jsdesign.status', { project: projectId }).catch(() => null)
 					]);
 					setBoardsList(bRes.boards || []);
 					setSelectedBoards(bRes.selected || []);
 					setAmbiguousLinks((lRes.items || []).filter((it) => it.status === 'ambiguous').slice(0, 15));
+					if (jRes) setJsdState(jRes);
+				} catch (err) { notify(err.message, 'error'); }
+				finally { setBoardsBusy(false); }
+			};
+			const probeJsDesign = async () => {
+				setBoardsBusy(true);
+				try {
+					const jRes = await post('design.jsdesign.status', { project: projectId });
+					setJsdState(jRes);
+					notify(jRes.connected ? `已连接即时设计：${jRes.document?.name || '原型'}` : '未检测到即时设计插件，请在即时设计导入 cts-agent/jsdesign-plugin', jRes.connected ? 'success' : 'warning');
+				} catch (err) { notify(err.message, 'error'); }
+				finally { setBoardsBusy(false); }
+			};
+			const importJsDesign = async () => {
+				setBoardsBusy(true);
+				try {
+					const res = await post('design.jsdesign.import', { project: projectId });
+					await refreshDesignBoards();
+					await refreshAll();
+					notify(`即时设计导入完成：${res.pages} 页 · ${res.nodes} 节点 · ${res.shots} 张画板图`, 'success');
 				} catch (err) { notify(err.message, 'error'); }
 				finally { setBoardsBusy(false); }
 			};
@@ -6672,7 +6780,6 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 					h('button', { className: 'cts-btn', onClick: openCenter }, '设置'),
 					h('button', { className: 'cts-btn', onClick: () => { setSkillsOpen(true); refreshDomainSkills(); } }, '技能包'),
 					projectId ? h('button', { className: 'cts-btn', onClick: () => { setJobsOpen(true); refreshJobs(); } }, '后台任务') : null,
-					projectId ? h('button', { className: 'cts-btn', onClick: () => { setBoardsOpen(true); refreshDesignBoards(); } }, '设计画板') : null,
 					h('div', { className: 'cts-modes' },
 						h('button', { className: `cts-mode${view === 'home' ? ' on' : ''}`, onClick: () => openView('home') }, '工作台'),
 						h('button', { className: `cts-mode${view === 'center' ? ' on' : ''}`, onClick: () => { setAssetEntry({ project: '', module: '', scope: projects.length ? 'project' : 'global' }); openView('center'); } }, '资产中心')),
@@ -6764,7 +6871,7 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 				boardsOpen ? h('dialog', { ref: boardsDialog, className: 'cts-modal', onClose: () => setBoardsOpen(false), style: { width: 'min(720px, 95vw)' } },
 					h('div', { className: 'cts-modal-wrap' },
 						h('div', { className: 'cts-modal-head' },
-							h('div', null, h('h3', null, 'Pixso 设计画板范围与视觉对位'), h('p', { className: 'cts-modal-sub' }, '勾选当前模块所属画板（自动屏蔽更新日志/规范页），支持标号预览与候选一键传播')),
+							h('div', null, h('h3', null, '设计画板范围与视觉对位（Pixso / 即时设计）'), h('p', { className: 'cts-modal-sub' }, '勾选当前模块所属画板（自动屏蔽更新日志/规范页），支持标号预览与候选一键传播')),
 							h('button', { type: 'button', className: 'cts-modal-x', 'aria-label': '关闭', onClick: () => setBoardsOpen(false) }, '×')),
 						h('div', { className: 'cts-modal-body' },
 							h('div', { className: 'cts-row', style: { gap: 8, marginBottom: 8, flexWrap: 'wrap' } },
@@ -6947,7 +7054,7 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 										h('div', { className: 'cts-kv-val' }, centerStatus.model || '跟随 DSH 默认'),
 										h('span', { className: 'cts-kv-desc' }, `提供方：${centerStatus.provider || 'DSH 全局配置'}（密钥由宿主统一管理）`)),
 									h('div', { className: 'cts-kv-card' },
-										h('span', { className: 'cts-kv-label' }, 'Pixso 设计稿连接'),
+										h('span', { className: 'cts-kv-label' }, '设计稿连接（Pixso / 即时设计）'),
 										h('div', { className: 'cts-kv-val', style: { fontSize: 12 } }, centerStatus.pixso?.mcpUrl || '未配置 MCP 地址'),
 										h('span', { className: 'cts-kv-desc' }, `令牌：${centerStatus.pixso?.hasToken ? '已配置' : '未配置'} · OAuth：${centerStatus.pixso?.oauthStored ? '已授权' : '未授权'}`))),
 								h('div', { className: 'cts-kv-card' },
@@ -7066,6 +7173,7 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 					onBackToModule: () => enterModule(moduleId),
 					onProjectChange: (id, module) => { setProjectId(id); setModuleId(module || ''); },
 					onOpenTools: () => openView('assets'),
+					onOpenBoards: projectId ? () => { setBoardsOpen(true); refreshDesignBoards(); } : null,
 					onOpenSettings: () => openSettings('project'),
 					onAssetsChanged: async () => { await loadAssets(); const state = await post('assets.tags.view', { project: projectId, module: moduleId || undefined }).catch(() => null); if (state) setTaggedAssets(state.assets || []); const pool = await post('assets.pool.list').catch(() => null); if (pool) setPoolAssets(pool.assets || []); }
 				}) : view === 'project' ? h(ProjectHome, {
@@ -7091,6 +7199,7 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 					onFastTrack: () => { openView('design'); setTab('points'); },
 					onNext: () => openView('ecsm'),
 					onOpenDesignTools: () => openView('assets'),
+					onOpenBoards: () => { setBoardsOpen(true); refreshDesignBoards(); },
 					evidenceBuiltAt: evidence?.builtAt,
 					onOpenFact: (id) => { openView('ecsm'); setTab('facts'); setSelected({ kind: 'facts', id }); },
 					onOpenCenter: () => { setAssetEntry({ project: projectId, module: moduleId, scope: 'module' }); openView('center'); },
@@ -7125,6 +7234,7 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 					authorizeNote,
 					mcpNote,
 					onRenderNode: renderNode,
+					onOpenBoards: () => { setBoardsOpen(true); refreshDesignBoards(); },
 					moduleEvidence, onPreviewEvidence: loadModuleEvidence,
 					onOpenCenter: () => { setAssetEntry({ project: projectId, module: moduleId, scope: 'module' }); openView('center'); }
 				}) : h(React.Fragment, null,

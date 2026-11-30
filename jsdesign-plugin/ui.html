@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 12px; font-size: 12px; color: #1f2328; }
+  .row { display: flex; gap: 6px; align-items: center; margin-bottom: 8px; }
+  input[type="text"], input:not([type]) { flex: 1; padding: 5px 8px; border: 1px solid #d0d7de; border-radius: 6px; font-size: 12px; }
+  button { padding: 5px 10px; border: 1px solid #d0d7de; border-radius: 6px; background: #f6f8fa; cursor: pointer; font-size: 12px; }
+  button.primary { background: #0f766e; color: #fff; border-color: #0f766e; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #9ca3af; display: inline-block; }
+  .dot.ok { background: #16a34a; }
+  .dot.err { background: #dc2626; }
+  .box { padding: 8px; border-radius: 6px; background: #f6f8fa; border: 1px solid #e5e7eb; line-height: 1.5; word-break: break-all; }
+</style>
+</head>
+<body>
+  <div class="row">
+    <span id="dot" class="dot"></span>
+    <strong id="statusText">等待连接 CTS 工作台…</strong>
+  </div>
+  <div class="row">
+    <input id="urlInput" placeholder="http://127.0.0.1:38123" />
+    <button id="saveBtn" class="primary" type="button">连接</button>
+  </div>
+  <div class="row" style="margin-bottom:6px;">
+    <label style="display:flex;align-items:center;gap:5px;color:#57606a;cursor:pointer;">
+      <input id="shotsChk" type="checkbox" />
+      <span>顺带导前 5 张画板缩略图（较慢，默认只传节点树）</span>
+    </label>
+  </div>
+  <div class="box">
+    <div>当前原型：<strong id="docName">-</strong></div>
+    <div>页面数：<span id="pageCount">0</span></div>
+    <div id="msg" style="color:#57606a;margin-top:4px;">保持本窗口开启，在工作台点击「一键导入即时设计原型」即可。</div>
+  </div>
+<script>
+  var key = 'cts_jsdesign_bridge_url';
+  var urlInput = document.getElementById('urlInput');
+  var shotsChk = document.getElementById('shotsChk');
+  var dot = document.getElementById('dot');
+  var statusText = document.getElementById('statusText');
+  var docName = document.getElementById('docName');
+  var pageCount = document.getElementById('pageCount');
+  var msgEl = document.getElementById('msg');
+
+  function safeGet(k) { try { return localStorage.getItem(k); } catch (e) { return ''; } }
+  function safeSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+
+  var savedUrl = safeGet(key);
+  var baseUrl = (!savedUrl || savedUrl === 'http://127.0.0.1:18789') ? 'http://127.0.0.1:38123' : savedUrl;
+  urlInput.value = baseUrl;
+  var currentDoc = null;
+  var dumping = false;
+  var sessionId = 'jsd-' + Math.random().toString(36).slice(2, 10);
+
+  document.getElementById('saveBtn').onclick = function () {
+    baseUrl = (urlInput.value || '').trim().replace(/\/+$/, '') || 'http://127.0.0.1:38123';
+    safeSet(key, baseUrl);
+    statusText.textContent = '正在连接 ' + baseUrl + ' …';
+    msgEl.textContent = '正在请求 ' + baseUrl + '/cts/api/jsdesign/bridge';
+    pollOnce();
+  };
+
+  window.onmessage = async function (event) {
+    var m = event.data && event.data.pluginMessage;
+    if (!m) return;
+    if (m.type === 'doc' && m.document) {
+      currentDoc = m.document;
+      docName.textContent = currentDoc.name || '-';
+      pageCount.textContent = String((currentDoc.pages || []).length);
+    } else if (m.type === 'dump_result') {
+      try {
+        var totalNodes = 0;
+        var pages = (m.data && m.data.pageTrees) || [];
+        for (var i = 0; i < pages.length; i += 1) totalNodes += (pages[i].nodes || []).length;
+        var bodyStr = JSON.stringify({ op: 'result', cmd_id: m.cmd_id, ok: m.ok, data: m.data, error: m.error });
+        var kb = Math.round(bodyStr.length / 1024);
+        msgEl.textContent = m.ok ? ('已提取 ' + pages.length + ' 页 / ' + totalNodes + ' 节点（' + kb + ' KB），正在回传…') : ('导出失败：' + m.error);
+        var r = await fetch(baseUrl + '/cts/api/jsdesign/bridge', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: bodyStr
+        });
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        msgEl.textContent = m.ok ? ('已同步 ' + pages.length + ' 页 / ' + totalNodes + ' 节点到 CTS 工作台！') : ('回传失败：' + m.error);
+      } catch (e) {
+        msgEl.textContent = '回传工作台失败：' + (e && e.message ? e.message : e);
+      } finally {
+        dumping = false;
+      }
+    } else if (m.type === 'export_node_result') {
+      try {
+        var r2 = await fetch(baseUrl + '/cts/api/jsdesign/bridge', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ op: 'result', cmd_id: m.cmd_id, ok: m.ok, data: m.data, error: m.error })
+        });
+        if (!r2.ok) throw new Error('HTTP ' + r2.status);
+        if (m.ok) msgEl.textContent = '已按需补回画板截图到工作台。';
+      } catch (e) {
+        msgEl.textContent = '截图回传失败：' + (e && e.message ? e.message : e);
+      } finally {
+        dumping = false;
+      }
+    }
+  };
+
+  async function pollOnce() {
+    if (dumping) return;
+    try {
+      parent.postMessage({ pluginMessage: { type: 'inspect' } }, '*');
+      var resp = await fetch(baseUrl + '/cts/api/jsdesign/bridge', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ op: 'poll', session_id: sessionId, document: currentDoc })
+      });
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      var data = await resp.json();
+      dot.className = 'dot ok';
+      statusText.textContent = '已连接 CTS 工作台';
+      if (data.cmd && data.cmd.op === 'dump_all') {
+        dumping = true;
+        msgEl.textContent = '正在扫描画板与节点树，请稍候…';
+        parent.postMessage({ pluginMessage: { type: 'dump_all', cmd_id: data.cmd.cmd_id, includeShots: shotsChk.checked } }, '*');
+      } else if (data.cmd && data.cmd.op === 'export_node') {
+        dumping = true;
+        msgEl.textContent = '正在按需导出节点截图…';
+        parent.postMessage({ pluginMessage: { type: 'export_node', cmd_id: data.cmd.cmd_id, node_id: data.cmd.node_id } }, '*');
+      } else {
+        msgEl.textContent = '连接正常（' + baseUrl + '），可回工作台点「一键导入即时设计原型」。';
+      }
+    } catch (e) {
+      dot.className = 'dot err';
+      statusText.textContent = '未连接到工作台';
+      msgEl.textContent = '连接失败（' + baseUrl + '）：' + (e && e.message ? e.message : e);
+    }
+  }
+  setInterval(pollOnce, 1500);
+  pollOnce();
+</script>
+</body>
+</html>

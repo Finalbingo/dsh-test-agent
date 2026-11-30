@@ -394,14 +394,20 @@ function pixLayerSources(dataRoot, projectId) {
 				file,
 				revision: revisions.get(source.logical_file_id) || '',
 				path: path.join(workspace, source.path),
+				provider: 'pixso',
 				db
 			});
 		}
 	} catch {
 		const fallback = indexFile(dataRoot, projectId);
-		if (fallback) out.push({ id: 'default', name: '设计稿', file: '', db: fallback });
+		if (fallback) out.push({ id: 'default', name: '设计稿', file: '', provider: 'pixso', db: fallback });
 	}
 	return out;
+}
+
+function inferProvider(meta) {
+	if (meta?.provider) return meta.provider;
+	return String(meta?.fileKey || '').startsWith('jsd:') ? 'jsdesign' : 'pixso';
 }
 
 function mcpSources(dataRoot, projectId) {
@@ -412,6 +418,7 @@ function mcpSources(dataRoot, projectId) {
 		try {
 			const meta = JSON.parse(fs.readFileSync(path.join(bundle, 'source.json'), 'utf8'));
 			return [{ ...meta, id: entry.logical_file_id, revision: entry.source_sha256, store,
+				provider: inferProvider(meta),
 				file: meta.name, db: path.join(bundle, 'index', 'compiled_ui.sqlite') }];
 		} catch {
 			return [];
@@ -499,7 +506,7 @@ export function layerSources(dataRoot, projectId, includeRemoved = false, pinned
 		const db = path.join(bundle, 'index', 'compiled_ui.sqlite');
 		try {
 			const meta = JSON.parse(fs.readFileSync(path.join(bundle, 'source.json'), 'utf8'));
-			return fs.existsSync(db) ? [{ ...meta, id: source.id, revision, store: source.store, file: meta.name, db, historical: true }] : [];
+			return fs.existsSync(db) ? [{ ...meta, id: source.id, revision, store: source.store, provider: inferProvider(meta), file: meta.name, db, historical: true }] : [];
 		} catch {
 			return [];
 		}
@@ -554,7 +561,7 @@ export function saveMcpDesign(dataRoot, projectId, document, pageTrees, matching
 	}
 	try {
 		sqlite.buildIndex(path.join(bundle, 'index', 'compiled_ui.sqlite'), { records }, { source: 'pixso-mcp' });
-		const meta = { name: document.name, fileKey: document.fileKey || '', identity, replacesRevision: matchingUpload?.revision || existing?.replacesRevision || '' };
+		const meta = { name: document.name, fileKey: document.fileKey || '', provider: inferProvider(document), identity, replacesRevision: matchingUpload?.revision || existing?.replacesRevision || '' };
 		fs.writeFileSync(path.join(bundle, 'source.json'), JSON.stringify(meta));
 		fs.writeFileSync(path.join(bundle, 'READY'), '');
 		registryApi.updateRegistry(store, { sources: [{ logical_file_id: id, source_sha256: revision, bundle_path: bundle }] });
