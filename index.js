@@ -18,7 +18,7 @@ import path from 'node:path';
 import { ensureDataDir, listProjects, summary, project as findProject, appendEvent, readEvents, latestRun, dataDir, sourceRoots } from './store.js';
 import { build as buildEvidence, load as loadEvidence, loadAll as loadEvidenceAll, search as searchEvidence, read as readEvidence, loadDesignEvidence, formatSemanticDesignEvidence, semanticEvidenceDocument, buildDesignPageSemanticSummaries, stripDesignComponentPrefix } from './evidence.js';
 import { state as designState, compile as designCompile, compileAsync, pages as designPages, search as designSearch, node as designNode, layerPages, layerChildren, layerSources, layerPagesOfFile, layerDetailLocal, layerNodeInfo, previewFile, previewNode, saveMcpDesign, copyMcpDesign, removedDesigns, setDesignRemoved, deletePreviewCache, queryLayers } from './design.js';
-import { buildIndex as buildUiIndex, state as uiState, loadIndex as loadUiIndex, query as queryUi, match as matchUi, derive as deriveUi, loadLinks as loadUiLinks, saveLinks as saveUiLinks, recordDecision as recordUiDecision, propagate as propagateUi, coverage as uiCoverage, variants as uiVariants, validateDecision as validateUiDecision } from './ui.js';
+import { buildIndex as buildUiIndex, state as uiState, loadIndex as loadUiIndex, query as queryUi, match as matchUi, derive as deriveUi, loadLinks as loadUiLinks, saveLinks as saveUiLinks, recordDecision as recordUiDecision, propagate as propagateUi, coverage as uiCoverage, variants as uiVariants, validateDecision as validateUiDecision, buildBoardSoMManifest } from './ui.js';
 import { attachCaseFigures } from './ui-figures.js';
 import { suggest as suggestBindings, loadBindings, confirm as confirmBinding, reject as rejectBinding, manual as manualBinding, stats as bindingStats, saveBindings, buildSignalIndex } from './bindings.js';
 import { statePrompt, mergeStates, validate as validateState, loadStates, saveStates, evaluateStateEligibility, filterEligibleStateFeatures } from './states.js';
@@ -2665,6 +2665,9 @@ export function apply(ctx, config) {
 		const projectId = typeof body.project === 'string' ? body.project : '';
 		const kind = typeof body.kind === 'string' ? body.kind : '';
 		const forceWorker = body.worker === true;
+		const maxBatchesOpt = Number(body.max_batches) > 0 ? Math.max(1, Math.round(Number(body.max_batches))) : 0;
+		const sectionFilter = String(body.section_filter || '').trim().toLowerCase();
+		const matchesSection = (value) => !sectionFilter || String(value || '').toLowerCase().includes(sectionFilter);
 		if (projectId === '' || !['facts', 'features', 'states', 'contracts', 'points', 'cases'].includes(kind)) {
 			sendJson(res, 400, { ok: false, error: '需要 project 与 kind（facts/points/cases）' });
 			return;
@@ -2872,12 +2875,21 @@ export function apply(ctx, config) {
 					send('signals.filter', { before: signalMatrixItems.length, after: relevantSignals.length, dut: dut || '未声明', party_filtered: partyKnownSources.size });
 				}
 				const ids = new Set(evidence.items.map((item) => item.id));
-				// 目录只是编号索引、不是需求正文：进事实批次会让模型把章节名当成要求。
-				const batches = chunk(evidence.items.filter((item) => item.kind !== 'toc'), FACT_BATCH).slice(0, FACT_MAX_BATCHES);
 				const current = await loadArtifact(root, projectId, 'facts');
 				const replaceFacts = body.replace === true;
 				if (replaceFacts) await archiveArtifact(root, projectId, 'facts');
 				let items = replaceFacts ? [] : current.items.slice();
+				const coveredEv = (!replaceFacts && items.length > 0) ? new Set(items.flatMap((fact) => fact.evidence_refs || [])) : null;
+				// 目录只是编号索引、不是需求正文：进事实批次会让模型把章节名当成要求。
+				const pendingEv = evidence.items.filter((item) => item.kind !== 'toc'
+					&& (!coveredEv || !coveredEv.has(item.id))
+					&& matchesSection(`${item.location || ''} ${item.text || ''}`));
+				const allBatches = chunk(pendingEv, FACT_BATCH).slice(0, FACT_MAX_BATCHES);
+				const batches = maxBatchesOpt > 0 ? allBatches.slice(0, maxBatchesOpt) : allBatches;
+				if (batches.length === 0) {
+					send('run.end', { kind, count: items.length, version: current.version, pilot: Boolean(maxBatchesOpt), remaining_batches: 0, skipped_completed: true });
+					return;
+				}
 				const { index: signalIndex } = buildSignalIndex(projectInfo.dir);
 				const lookupFactSignal = (key) => {
 					if (signalIndex.has(key)) return signalIndex.get(key);
@@ -2988,7 +3000,7 @@ export function apply(ctx, config) {
 					saved = await saveArtifact(root, projectId, 'facts', { version: current.version, items });
 				} finally { await unlock(); }
 				await refreshUiLinks(projectId).catch(() => null);
-				send('run.end', { kind, count: items.length, version: saved.version });
+				send('run.end', { kind, count: items.length, version: saved.version, pilot: Boolean(maxBatchesOpt), remaining_batches: Math.max(0, allBatches.length - batches.length) });
 				return;
 			}
 
@@ -2996,11 +3008,19 @@ export function apply(ctx, config) {
 				const facts = await loadArtifact(root, projectId, 'facts');
 				if (facts.items.length === 0) throw new Error('还没有产品事实：先生成事实');
 				const factIds = new Set(facts.items.map((fact) => fact.fact_id));
-				const batches = chunk(facts.items, 25).slice(0, MAX_BATCHES);
 				const current = await loadArtifact(root, projectId, 'features');
-				const replaceFeatures = body.replace !== false;
+				const replaceFeatures = body.replace === true;
 				if (replaceFeatures) await archiveArtifact(root, projectId, 'features');
 				let items = replaceFeatures ? [] : current.items.slice();
+				const coveredFacts = (!replaceFeatures && items.length > 0) ? new Set(items.flatMap((feature) => feature.fact_refs || [])) : null;
+				const pendingFacts = facts.items.filter((fact) => (!coveredFacts || !coveredFacts.has(fact.fact_id))
+					&& matchesSection(`${fact.location || ''} ${fact.statement || ''}`));
+				const allBatches = chunk(pendingFacts, 25).slice(0, MAX_BATCHES);
+				const batches = maxBatchesOpt > 0 ? allBatches.slice(0, maxBatchesOpt) : allBatches;
+				if (batches.length === 0) {
+					send('run.end', { kind: 'features', count: items.length, version: current.version, pilot: Boolean(maxBatchesOpt), remaining_batches: 0, skipped_completed: true });
+					return;
+				}
 				const prefix = 'FTR';
 				const priorIds = new Map(current.items.map((item) => [item.name, item.feature_id]));
 				const allocated = new Set(current.items.map((item) => item.feature_id));
@@ -3027,7 +3047,7 @@ export function apply(ctx, config) {
 					if ((await loadArtifact(root, projectId, 'features')).version !== current.version) throw new Error('生成期间有修改，请重试');
 					saved = await saveArtifact(root, projectId, 'features', { version: current.version, items });
 				} finally { await unlock(); }
-				send('run.end', { kind: 'features', count: items.length, version: saved.version });
+				send('run.end', { kind: 'features', count: items.length, version: saved.version, pilot: Boolean(maxBatchesOpt), remaining_batches: Math.max(0, allBatches.length - batches.length) });
 				return;
 			}
 
@@ -3103,10 +3123,16 @@ export function apply(ctx, config) {
 				if (design && (design.status !== 'approved' || design.source_ecsm_digest !== frozen.digest)) throw new Error('请先评审当前模型的测试大纲');
 				const facts = frozen?.inputs.facts || await loadArtifact(root, projectId, 'facts');
 				if (facts.items.length === 0) throw new Error('还没有产品事实：先生成事实');
-				const batches = chunk(facts.items, POINT_BATCH).slice(0, MAX_BATCHES);
 				const current = await loadArtifact(root, projectId, 'points');
 				// 从合同重建整组是该操作的语义；其余路径默认追加，整轮重生成须显式要求。
 				const replace = fromContracts ? body.replace !== false : body.replace === true;
+				const coveredPointFacts = (!replace && !fromContracts && !fromBranches && current.items.length > 0)
+					? new Set(current.items.flatMap((point) => point.fact_refs || []))
+					: null;
+				const pendingFacts = facts.items.filter((fact) => (!coveredPointFacts || !coveredPointFacts.has(fact.fact_id))
+					&& matchesSection(`${fact.location || ''} ${fact.statement || ''}`));
+				const allBatches = chunk(pendingFacts, POINT_BATCH).slice(0, MAX_BATCHES);
+				const batches = maxBatchesOpt > 0 ? allBatches.slice(0, maxBatchesOpt) : allBatches;
 				if (fromContracts && !replace) throw new Error('合同生成按冻结版本重新生成整组测试点');
 				if (frozen && !replace && current.items.length && current.source_ecsm_digest !== frozen.digest) throw new Error('追加测试点需要使用同一 ECSM 版本');
 				if (design && !design.items.some(generatableScenario)) {
@@ -3286,6 +3312,8 @@ export function apply(ctx, config) {
 					kind,
 					count: items.length,
 					version: saved.version,
+					pilot: Boolean(maxBatchesOpt),
+					remaining_batches: (!fromContracts && !fromBranches) ? Math.max(0, allBatches.length - batches.length) : 0,
 					transitions: targets.size,
 					transitionScope: design ? 'outline' : fromContracts ? 'contracts' : 'model',
 					covered: covered.size,
@@ -3449,7 +3477,8 @@ export function apply(ctx, config) {
 			const delayed = outline?.items.length ? new Set((await loadArtifact(root, projectId, 'deferrals')).items
 				.filter((item) => item.outline_digest === outline.digest && item.points_digest === digestOf(points.items)).map((item) => item.point_id)) : new Set();
 			const pending = points.items.filter((point) => !done.has(point.point_id) && !delayed.has(point.point_id)
-				&& (!scopedIds || scopedIds.has(point.point_id)));
+				&& (!scopedIds || scopedIds.has(point.point_id))
+				&& matchesSection(`${point.requirement || ''} ${point.module || ''} ${point.action || ''}`));
 			// Structured points carry a full assertion checklist; a batch of 8 would
 			// overflow the completion budget and silently truncate the JSON.
 			// Measured on V5: one case renders ~1300 + 400×assertions JSON chars.
@@ -3457,7 +3486,8 @@ export function apply(ctx, config) {
 			const structured = pending.some((point) => point.expected_items?.length);
 			const perCase = 1300 + 400 * (assertionLoad / Math.max(1, pending.length));
 			const batchSize = structured ? Math.max(1, Math.min(CASE_BATCH, Math.floor(12000 / perCase))) : CASE_BATCH;
-			const batches = chunk(pending, batchSize).slice(0, CASE_MAX_BATCHES);
+			const allBatches = chunk(pending, batchSize).slice(0, CASE_MAX_BATCHES);
+			const batches = maxBatchesOpt > 0 ? allBatches.slice(0, maxBatchesOpt) : allBatches;
 			let items = retained.slice();
 			let droppedTotal = 0;
 			const droppedReasons = {};
@@ -3900,6 +3930,7 @@ export function apply(ctx, config) {
 			const pendingIds = pendingPoints(points, saved, digestOf(points.items), delayed);
 			finishRun(root, projectId, run, { pendingIds, stopped, droppedDetails });
 			send('run.end', { kind: 'cases', count: items.length, version: linked?.casesVersion || saved.version, dropped: droppedTotal, dropped_details: droppedDetails, missing: pendingIds.length,
+				pilot: Boolean(maxBatchesOpt), remaining_batches: Math.max(0, allBatches.length - batches.length),
 				run_id: run.run_id, baseline_digest: run.baseline_digest,
 				completed_ids: [...new Set(run.completed_ids)], failed_ids: [...new Set([...run.failed_ids, ...failedPoints.map((entry) => entry.point_id)])], pending_ids: pendingIds,
 				failures: failedPoints, stopped,
@@ -5047,7 +5078,23 @@ export function apply(ctx, config) {
 					}
 					let reviews = loadReviews(root, body.project);
 					const bindings = loadBindings(root, body.project);
-					const triage = classifyApprovalBuckets('cases', doc.items, { reviews, agentReview, pointById, lintErrorsByCase, bindings });
+					const dbcErrorsByCase = new Map();
+					const dbcRelTriage = declaredSource('dbc');
+					if (hasCapability('protocol') && dbcRelTriage) {
+						const dbcPathTriage = path.join(root, 'projects', body.project, dbcRelTriage);
+						if (fsSync.existsSync(dbcPathTriage)) {
+							const hardDbc = new Set(['unknown_signal', 'unknown_message', 'ambiguous_message', 'value_out_of_range']);
+							for (const row of auditCases(doc.items, parseDbc(dbcPathTriage))) {
+								if (row.field === 'deferred' || !hardDbc.has(row.status)) continue;
+								if (!dbcErrorsByCase.has(row.case_id)) dbcErrorsByCase.set(row.case_id, []);
+								const list = dbcErrorsByCase.get(row.case_id);
+								if (list.length < 4) list.push(`${row.status}: ${row.detail}`);
+							}
+						}
+					}
+					const mutRes = auditMutationSensitivity(doc.items);
+					const mutationWarningsByCase = new Map(Object.entries(mutRes.byCase || {}).filter(([, v]) => v?.weak));
+					const triage = classifyApprovalBuckets('cases', doc.items, { reviews, agentReview, pointById, lintErrorsByCase, bindings, dbcErrorsByCase, mutationWarningsByCase });
 					const idFilter = Array.isArray(body.ids) ? new Set(body.ids.map(String)) : null;
 					const candidates = [];
 					for (const item of doc.items) {
@@ -7726,6 +7773,33 @@ export function apply(ctx, config) {
 					sendJson(res, 200, { ok: true, state: { cases: targets.length, figures: built } });
 					return;
 				}
+				case 'ui.boards': {
+					const index = loadUiIndex(root, body.project);
+					sendJson(res, 200, { ok: true, state: { boards: index?.boards || [], pages: index?.pages || [], selected: currentConfig().design_boards || [] } });
+					return;
+				}
+				case 'ui.visualMatchBoard': {
+					const index = loadUiIndex(root, body.project);
+					if (!index?.digest) throw new Error('还没有 UI 索引');
+					const manifest = buildBoardSoMManifest(index, String(body.board_id || ''));
+					const subjects = Array.isArray(body.subjects) ? body.subjects.filter(Boolean) : [];
+					let matches = [];
+					if (subjects.length && manifest.boxes.length) {
+						const model = pickModel(body);
+						if (model) {
+							const boxLines = manifest.boxes.map((b) => `[${b.num}] name="${b.name}" comp="${b.component}" nearby="${b.nearby_text}" (${b.x},${b.y})`).join('\n');
+							const subLines = subjects.map((s, i) => `${i + 1}. ${typeof s === 'string' ? s : (s.name || s.key || '')}`).join('\n');
+							const prompt = `你是车载 UI 图标/控件对齐助手。下面是画板「${manifest.board_name}」中已编号的控件清单：\n${boxLines}\n\n请把以下测试对象匹配到最准确的编号：\n${subLines}\n\n输出 JSON：{"matches":[{"key":"测试对象原名","num":1,"reason":"依据"}]}`;
+							const parsed = parseJson(await author(model, prompt, 2000).catch(() => ''));
+							const byNum = new Map(manifest.boxes.map((b) => [b.num, b]));
+							matches = (Array.isArray(parsed?.matches) ? parsed.matches : [])
+								.map((m) => ({ ...m, ui_id: byNum.get(Number(m.num))?.ui_id || '' }))
+								.filter((m) => m.ui_id);
+						}
+					}
+					sendJson(res, 200, { ok: true, state: { manifest, matches } });
+					return;
+				}
 				case 'design.mcp': {
 					const resolved = await pixsoToken(config);
 					const wantLocal = body.mode === 'local';
@@ -8445,10 +8519,26 @@ export function apply(ctx, config) {
 						const errs = lint([c], triagePointIds, triageFactIds, triagePointById).filter((e) => e.severity !== 'warning');
 						if (errs.length) lintErrorsByCase.set(c.case_id, errs);
 					}
+					const dbcErrorsByCaseLoad = new Map();
+					const dbcRelLoad = declaredSource('dbc');
+					if (hasCapability('protocol') && dbcRelLoad) {
+						const dbcPathLoad = path.join(root, 'projects', body.project, dbcRelLoad);
+						if (fsSync.existsSync(dbcPathLoad)) {
+							const hardDbc = new Set(['unknown_signal', 'unknown_message', 'ambiguous_message', 'value_out_of_range']);
+							for (const row of auditCases(cases.items, parseDbc(dbcPathLoad))) {
+								if (row.field === 'deferred' || !hardDbc.has(row.status)) continue;
+								if (!dbcErrorsByCaseLoad.has(row.case_id)) dbcErrorsByCaseLoad.set(row.case_id, []);
+								const list = dbcErrorsByCaseLoad.get(row.case_id);
+								if (list.length < 4) list.push(`${row.status}: ${row.detail}`);
+							}
+						}
+					}
+					const mutLoad = auditMutationSensitivity(cases.items);
+					const mutationWarningsByCaseLoad = new Map(Object.entries(mutLoad.byCase || {}).filter(([, v]) => v?.weak));
 					const triage = {
 						contracts: classifyApprovalBuckets('contracts', contractsDoc.items, { conflicts: conflictsDoc, bindings: triageBindings, factIds: triageFactIds }),
 						points: classifyApprovalBuckets('points', points.items, { pointQuality, bindings: triageBindings }),
-						cases: classifyApprovalBuckets('cases', cases.items, { reviews: caseReviewsDoc, agentReview: agentReviewCases, pointById: triagePointById, lintErrorsByCase, bindings: triageBindings })
+						cases: classifyApprovalBuckets('cases', cases.items, { reviews: caseReviewsDoc, agentReview: agentReviewCases, pointById: triagePointById, lintErrorsByCase, bindings: triageBindings, dbcErrorsByCase: dbcErrorsByCaseLoad, mutationWarningsByCase: mutationWarningsByCaseLoad })
 					};
 					sendJson(res, 200, { ok: true, state: { features, facts, points, cases, review, states, pointQuality, delivery, outlineStatus, triage } });
 					return;

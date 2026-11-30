@@ -102,6 +102,11 @@ export function includeSingleEntries() {
 	return currentConfig().include_single_entries === true || coverageMode() === 'exhaustive';
 }
 
+/** Optional module-scoped design boards/pages to constrain UI matching. */
+export function designBoards() {
+	return Array.isArray(currentConfig().design_boards) ? currentConfig().design_boards.filter(Boolean) : [];
+}
+
 /** Pick the module for a request, falling back to the project's first module. */
 export function resolveModule(projectInfo, requested) {
 	const modules = Array.isArray(projectInfo?.modules) ? projectInfo.modules : [];

@@ -14,7 +14,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
-import { currentModule } from './scope.js';
+import { currentModule, designBoards } from './scope.js';
 import { layerSources, previewFile } from './design.js';
 import { structureCase } from './artifacts.js';
 import { queryVariants } from './bindings.js';
@@ -46,6 +46,13 @@ const CONTROL_HINT = /(按钮|按键|开关|图标|滑块|滑条|输入|弹窗|�
 const NUMBERED_ITEM = /(?:^|[\s\n])\d+[.、](?!\d)/g;
 const isAnnotation = (object) => object.t === 'TEXT' &&
 	(String(object.name || '') + '\n' + (object.texts || []).join('\n')).match(NUMBERED_ITEM)?.length >= 2;
+const AUX_PAGE_RE = /(?:cover|封面|更新日志|修改日志|更新记录|颜色规范|color|tbd|历史版本|废弃)/i;
+const DIRTY_NODE_NAME = /^(?:Frame|Group|Rectangle|Vector|Ellipse|Boolean|spl\d+|编组|组合|容器|矩形|矢量|图片)|备份\s*\d*$/i;
+const cleanDesignName = (value) => String(value || '')
+	.replace(/^[A-Za-z][-－—_]/, '')
+	.replace(/^(?:light|icon|ic)[/_-]/i, '')
+	.replace(/备份\s*\d*$/i, '')
+	.trim();
 
 /** 按出现顺序取出状态词；先解析 key=value 变体属性，剥离 =off 否定对后再做词表最长匹配，避免「置灰=off」被误判为「置灰」。 */
 export function stateTokens(text) {
@@ -356,9 +363,11 @@ export function buildIndex(projectDir, projectId, dataRoot, options = {}) {
 			// 没有 nodes 行时，画板自己的截图仍然可用（截图就是画板本身），但坐标留空。
 			const basis = basisOf(box) || (shotOf(board.id) ? { file: shotOf(board.id), node: board.id, scope: null, visibility: 'unknown' } : null);
 			const geo = boxOf(box);
+			const auxBoard = AUX_PAGE_RE.test(page?.name || '') || AUX_PAGE_RE.test(board.name || '');
 			boards.push({
 				id: board.id, source: source.id, page: board.page,
 				page_name: page?.name || '', name: board.name || '', kind: kindOf(board.kind),
+				aux: auxBoard,
 				theme: themeOf(board.name),
 				// 画板名里的状态词就是该画板代表的状态；不写它，状态图检索永远找不到画板级状态。
 				state: stateOf(board.name || '', board.name || '', kindOf(board.kind)),
@@ -373,18 +382,62 @@ export function buildIndex(projectDir, projectId, dataRoot, options = {}) {
 				shot_visibility: basis?.visibility || ''
 			});
 		}
+		// 预先按画板整理独立 TEXT 节点坐标，供无子文本的图标/控件做空间邻近文本吸附。
+		const textsByBoard = new Map();
+		for (const row of rows) {
+			if (row.type !== 'TEXT') continue;
+			const geo = boxOf(row);
+			const label = (texts.get(row.id)?.text || [row.name]).map((s) => String(s || '').trim()).filter(Boolean).join(' ');
+			if (!geo || !label || isAnnotation({ t: 'TEXT', name: row.name, texts: [label] })) continue;
+			const bKey = row.board || row.page || '';
+			if (!textsByBoard.has(bKey)) textsByBoard.set(bKey, []);
+			textsByBoard.get(bKey).push({ id: row.id, label, geo });
+		}
+		const nearbyTextsFor = (row) => {
+			const geo = boxOf(row);
+			if (!geo) return [];
+			const cands = textsByBoard.get(row.board || row.page || '') || [];
+			if (!cands.length) return [];
+			const rx1 = geo.x, ry1 = geo.y, rx2 = geo.x + geo.w, ry2 = geo.y + geo.h;
+			const rcy = ry1 + geo.h / 2;
+			const hits = [];
+			for (const t of cands) {
+				if (t.id === row.id) continue;
+				const tx1 = t.geo.x, ty1 = t.geo.y, tx2 = t.geo.x + t.geo.w, ty2 = t.geo.y + t.geo.h;
+				const dx = Math.max(0, tx1 - rx2, rx1 - tx2);
+				const dy = Math.max(0, ty1 - ry2, ry1 - ty2);
+				const dist = Math.hypot(dx, dy);
+				const sameRow = Math.abs((ty1 + t.geo.h / 2) - rcy) <= Math.max(24, geo.h * 0.7);
+				if (dist <= (sameRow ? 140 : 80)) {
+					hits.push({ label: t.label, score: dist + (sameRow ? 0 : 40) });
+				}
+			}
+			hits.sort((a, b) => a.score - b.score);
+			return [...new Set(hits.map((h) => h.label))].slice(0, 2);
+		};
+		const pathFor = (row) => {
+			const segs = [];
+			let cur = rowById.get(row.parent);
+			for (let depth = 0; cur && depth < 6; depth += 1) {
+				if (cur.name && (cur.type === 'SECTION' || cur.type === 'COMPONENT_SET' || cur.type === 'FRAME')) segs.unshift(cur.name);
+				cur = rowById.get(cur.parent);
+			}
+			return segs.join(' / ');
+		};
 		for (const row of rows) {
 			const text = texts.get(row.id);
 			const board = boardById.get(row.board) || null;
 			const isBoard = row.id === row.board;
-			const controlish = CONTROL_HINT.test(row.name || '');
-			const meaningful = isBoard || row.type === 'INSTANCE' || (text && text.text.length > 0) ||
+			const nearby = (!isBoard && row.type !== 'TEXT' && (!text || !text.text.length)) ? nearbyTextsFor(row) : [];
+			const controlish = CONTROL_HINT.test(row.name || '') || nearby.length > 0;
+			const meaningful = isBoard || row.type === 'INSTANCE' || row.type === 'COMPONENT' || (text && text.text.length > 0) ||
 				controlish || row.semantic === 'semantic' || row.semantic === 'semantic_candidate';
 			if (!meaningful) continue;
 			const page = pageRows.find((entry) => entry.id === row.page);
 			const basis = basisOf(row);
 			if (basis?.file) cached += 1;
 			const component = componentOf(row.component);
+			const auxNode = AUX_PAGE_RE.test(page?.name || '') || AUX_PAGE_RE.test(board?.name || '') || AUX_PAGE_RE.test(row.name || '');
 			objects.push({
 				id: `${source.id}::${row.id}`,
 				s: source.id,
@@ -395,6 +448,9 @@ export function buildIndex(projectDir, projectId, dataRoot, options = {}) {
 				board: row.board || '',
 				board_name: board?.name || '',
 				board_kind: kindOf(board?.kind),
+				aux: auxNode,
+				full_path: pathFor(row),
+				nearby_text: nearby,
 				theme: themeOf(board?.name),
 				t: row.type,
 				parent: row.parent || '',
@@ -798,24 +854,44 @@ export function match(index, subject = {}, options = {}) {
 		}
 	}
 	const pool = index.objects || [];
+	const allowedList = Array.isArray(options.allowedBoards) ? options.allowedBoards : designBoards();
+	const allowedSet = allowedList.length ? new Set(allowedList) : null;
 	const scored = [];
 	for (const object of pool) {
 		if (exclude.has(object.id) || isAnnotation(object)) continue;
+		if (object.aux && options.includeAux !== true) continue;
+		if (allowedSet && !allowedSet.has(object.board) && !allowedSet.has(object.page) && !allowedSet.has(object.board_name) && !allowedSet.has(object.page_name)) continue;
 		const objectName = norm(object.name);
+		const cleanedName = norm(cleanDesignName(object.name));
+		const compName = norm(cleanDesignName(object.component));
+		const pathName = norm(cleanDesignName(object.full_path));
+		const nearbyText = (object.nearby_text || []).map(norm).join(' ');
 		const objectText = object.texts.map(norm).join(' ');
+		const dirtySelf = DIRTY_NODE_NAME.test(object.name || '');
 		let score = 0;
 		const reasons = [];
 		const nameHits = [];
 		for (const token of tokens) {
 			if (!token || token.length < 2) continue;
-			if (objectName === token) { score = Math.max(score, 0.95); reasons.push('名称完全一致'); nameHits.push(token); continue; }
-			if (objectName && (objectName.includes(token) || token.includes(objectName))) {
+			if (objectName === token || (cleanedName && cleanedName === token)) { score = Math.max(score, 0.95); reasons.push('名称完全一致'); nameHits.push(token); continue; }
+			if (compName && (compName === token || compName.includes(token) || token.includes(compName))) {
+				score = Math.max(score, dirtySelf ? 0.92 : 0.85);
+				reasons.push('母组件一致');
+				nameHits.push(token);
+			}
+			if (!dirtySelf && objectName && (objectName.includes(token) || token.includes(objectName))) {
 				// 泛名（空调/开关/弹窗…）只认显式命名，靠包含命中会拿整页冒充控件。
 				const generic = objectName.length <= 3 && !CONTROL_HINT.test(object.name);
 				if (generic && !bracketTokens.has(token)) continue;
 				// 短名被长 token 反向包含（【内循环/外循环】命中「开关」）同样不算证据。
 				if (objectName.length <= 3 && token.includes(objectName) && objectName !== token && !bracketTokens.has(objectName)) continue;
 				score = Math.max(score, 0.7); reasons.push('名称包含'); nameHits.push(token);
+			}
+			if (nearbyText && (nearbyText.includes(token) || token.includes(nearbyText))) {
+				score = Math.max(score, 0.78); reasons.push('邻近文本匹配'); nameHits.push(token);
+			}
+			if (pathName && pathName.includes(token)) {
+				score = Math.max(score, 0.68); reasons.push('路径语义匹配');
 			}
 			if (objectText && objectText.includes(token)) { score = Math.max(score, 0.6); reasons.push('可见文本一致'); }
 		}
@@ -1873,4 +1949,52 @@ export function coverage(dataRoot, projectId, documents) {
 	stats.requirementsUnknown = requirements.filter((entry) => entry.status === 'pending').length;
 	stats.indexFailures = index.stats?.failures?.length || 0;
 	return { stats, cases, requirements, metrics, statusCounts: { ...statusCounts, checkedMissingAsset: '未独立核查' }, sampling: '未测' };
+}
+
+/**
+ * 为指定画板生成 Set-of-Mark（带编号红框）清单与 SVG 叠加层，供视觉兜底或人工快速对位。
+ */
+export function buildBoardSoMManifest(index, boardId) {
+	const board = (index?.boards || []).find((b) => b.id === boardId || b.page === boardId || b.name === boardId) || null;
+	const boardObj = (index?.objects || []).find((o) => o.role === 'board' && (o.n === boardId || o.board === boardId));
+	const targetBoardId = board?.id || boardObj?.board || boardId;
+	const bx = board?.x ?? boardObj?.x ?? 0;
+	const by = board?.y ?? boardObj?.y ?? 0;
+	const bw = board?.width ?? boardObj?.w ?? 1920;
+	const bh = board?.height ?? boardObj?.h ?? 1080;
+	const candidates = (index?.objects || [])
+		.filter((o) => (o.board === targetBoardId || o.page === targetBoardId) && o.role !== 'board' && !o.aux && !isAnnotation(o) && o.w > 0 && o.h > 0)
+		.sort((a, b) => ((a.y ?? 0) - (b.y ?? 0)) || ((a.x ?? 0) - (b.x ?? 0)))
+		.slice(0, 60);
+	const boxes = candidates.map((o, idx) => {
+		const num = idx + 1;
+		const rx = Math.max(0, Math.round((o.x ?? bx) - bx));
+		const ry = Math.max(0, Math.round((o.y ?? by) - by));
+		const w = Math.max(8, Math.round(o.w || 24));
+		const h = Math.max(8, Math.round(o.h || 24));
+		return {
+			num,
+			ui_id: o.id,
+			node_id: o.n,
+			name: o.name,
+			component: o.component || '',
+			nearby_text: (o.nearby_text || []).join(' / '),
+			x: rx, y: ry, w, h
+		};
+	});
+	const rects = boxes.map((b) =>
+		`<g><rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" fill="none" stroke="#ff2d20" stroke-width="2"/>`
+		+ `<rect x="${b.x}" y="${Math.max(0, b.y - 18)}" width="24" height="18" rx="3" fill="#ff2d20"/>`
+		+ `<text x="${b.x + 12}" y="${Math.max(13, b.y - 5)}" fill="#ffffff" font-size="12" font-weight="700" text-anchor="middle">${b.num}</text></g>`).join('');
+	const svg_overlay = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${Math.max(1, Math.round(bw))} ${Math.max(1, Math.round(bh))}">${rects}</svg>`;
+	return {
+		board_id: targetBoardId,
+		board_name: board?.name || boardObj?.name || targetBoardId,
+		page_name: board?.page_name || boardObj?.page_name || '',
+		width: bw,
+		height: bh,
+		shot: board?.shot || boardObj?.shot || '',
+		boxes,
+		svg_overlay
+	};
 }
