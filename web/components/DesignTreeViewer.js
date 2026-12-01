@@ -18,7 +18,7 @@ export function DesignTreeViewer({ projectId, moduleId = '', title = 'UI 设计�
 	const [openSources, setOpenSources] = React.useState({});
 	const [openNodes, setOpenNodes] = React.useState({});
 	const [childrenMap, setChildrenMap] = React.useState({});
-	const [sel, setSel] = React.useState(null); // { source, id, name, node }
+	const [sel, setSel] = React.useState(null); // { source, id, name, node, layer }
 	const [nodeInfo, setNodeInfo] = React.useState(null);
 	const [images, setImages] = React.useState({});
 	const [renderBusy, setRenderBusy] = React.useState(false);
@@ -26,6 +26,8 @@ export function DesignTreeViewer({ projectId, moduleId = '', title = 'UI 设计�
 	const [renderAllBusy, setRenderAllBusy] = React.useState(false);
 	const [searchQuery, setSearchQuery] = React.useState('');
 	const [searchHits, setSearchHits] = React.useState([]);
+	const [previewWidth, setPreviewWidth] = React.useState(0);
+	const previewRef = React.useRef(null);
 
 	const loadSources = React.useCallback(async () => {
 		setLoading(true);
@@ -61,8 +63,9 @@ export function DesignTreeViewer({ projectId, moduleId = '', title = 'UI 设计�
 		}
 	};
 
-	const renderNodeImage = React.useCallback(async (sourceId, nodeId) => {
-		const key = `${sourceId}::${nodeId}`;
+	const renderNodeImage = React.useCallback(async (sourceId, boardId) => {
+		if (!boardId) return;
+		const key = `${sourceId}::${boardId}`;
 		setRenderErr('');
 		setRenderBusy(true);
 		try {
@@ -70,23 +73,24 @@ export function DesignTreeViewer({ projectId, moduleId = '', title = 'UI 设计�
 				project: projectId,
 				module: moduleId || undefined,
 				source: sourceId,
-				nodes: [nodeId]
+				nodes: [boardId]
 			});
-			const file = res?.rendered?.[nodeId] || toArray(res?.images)[0]?.file;
+			const file = res?.rendered?.[boardId] || toArray(res?.images)[0]?.file;
 			if (file) {
 				setImages((prev) => ({ ...prev, [key]: file }));
 			} else {
-				setRenderErr(res?.failed?.[nodeId] || '该节点暂无缓存截图，可点击右上角重新渲染');
+				setRenderErr(res?.failed?.[boardId] || '该画板暂无缓存截图，可点击右上角重新补图');
 			}
 		} catch (e) {
-			setRenderErr(e.message || '渲染节点截图失败');
+			setRenderErr(e.message || '渲染画板截图失败');
 		} finally {
 			setRenderBusy(false);
 		}
 	}, [projectId, moduleId]);
 
-	const selectNode = (sourceId, node) => {
-		setSel({ source: sourceId, id: node.id, name: node.name || node.id, node });
+	const selectNode = (sourceId, node, layer = null) => {
+		const board = layer || (node.type !== 'PAGE' ? node : null);
+		setSel({ source: sourceId, id: node.id, name: node.name || node.id, node, layer: board });
 		setNodeInfo(null);
 		apiCall('design.nodeInfo', {
 			project: projectId,
@@ -95,9 +99,10 @@ export function DesignTreeViewer({ projectId, moduleId = '', title = 'UI 设计�
 			source: sourceId
 		}).then((res) => setNodeInfo(res)).catch(() => {});
 
-		const key = `${sourceId}::${node.id}`;
-		if (!images[key] && node.type !== 'PAGE') {
-			renderNodeImage(sourceId, node.id);
+		const boardId = board?.id || '';
+		const key = boardId ? `${sourceId}::${boardId}` : '';
+		if (boardId && !images[key]) {
+			renderNodeImage(sourceId, boardId);
 		} else {
 			setRenderErr('');
 		}
@@ -110,12 +115,30 @@ export function DesignTreeViewer({ projectId, moduleId = '', title = 'UI 设计�
 		if (next) loadChildren(sourceId, node.id);
 	};
 
+	const previewId = sel?.layer?.id || (sel?.node?.type !== 'PAGE' ? sel?.id : '');
+	const selKey = sel && previewId ? `${sel.source}::${previewId}` : '';
+	const selImageFile = selKey ? images[selKey] : '';
+	const layer = sel?.layer;
+	const unit = sel?.node;
+	const hasLayerBounds = Boolean(layer?.width > 0 && layer?.height > 0);
+
+	React.useEffect(() => {
+		const el = previewRef.current;
+		if (!el || typeof ResizeObserver === 'undefined') return;
+		const observer = new ResizeObserver(([entry]) => setPreviewWidth(entry.contentRect.width));
+		observer.observe(el);
+		return () => observer.disconnect();
+	}, [selImageFile, hasLayerBounds]);
+
 	const handleRenderAll = async () => {
 		setRenderAllBusy(true);
 		try {
-			await apiCall('design.cachePreviews', { project: projectId, module: moduleId || undefined });
+			const payload = projectId === '__pool__'
+				? { scope: 'pool' }
+				: { project: projectId, module: moduleId || undefined };
+			await apiCall('design.cachePreviews', payload);
 			notify?.('已触发全量画板补图任务', 'pass');
-			if (sel) await renderNodeImage(sel.source, sel.id);
+			if (sel && previewId) await renderNodeImage(sel.source, previewId);
 		} catch (e) {
 			notify?.(e.message || '补图失败', 'fail');
 		} finally {
@@ -138,7 +161,7 @@ export function DesignTreeViewer({ projectId, moduleId = '', title = 'UI 设计�
 		}
 	};
 
-	const renderTreeChild = (sourceId, child, depth) => {
+	const renderTreeChild = (sourceId, child, depth, topLayer = child) => {
 		const key = `${sourceId}::${child.id}`;
 		const isOpen = Boolean(openNodes[key]);
 		const kids = childrenMap[key] || [];
@@ -148,7 +171,7 @@ export function DesignTreeViewer({ projectId, moduleId = '', title = 'UI 设计�
 		return h('div', { key },
 			h('div', {
 				onClick: () => {
-					selectNode(sourceId, child);
+					selectNode(sourceId, child, topLayer);
 					if (child.hasChildren) toggleNode(sourceId, child);
 				},
 				style: {
@@ -175,12 +198,88 @@ export function DesignTreeViewer({ projectId, moduleId = '', title = 'UI 设计�
 					`${Math.round(child.width || 0)}×${Math.round(child.height || 0)}`
 				) : null
 			),
-			isOpen && kids.length ? kids.map((k) => renderTreeChild(sourceId, k, depth + 1)) : null
+			isOpen && kids.length ? kids.map((k) => renderTreeChild(sourceId, k, depth + 1, topLayer)) : null
 		);
 	};
 
-	const selKey = sel ? `${sel.source}::${sel.id}` : '';
-	const selImageFile = selKey ? images[selKey] : '';
+	const renderBoardPreview = () => {
+		if (!selImageFile) return null;
+		const imageUrl = fileUrl({ project: projectId, path: selImageFile });
+		const imgEl = h('img', { src: imageUrl, alt: layer?.name || sel?.name || previewId });
+		const showSelection = Boolean(hasLayerBounds && unit && layer && unit.id !== layer.id && [unit.x, unit.y, layer.x, layer.y].every(Number.isFinite));
+
+		let labelStyle = null;
+		let zoomBox = '';
+		let zoomStyle = null;
+		if (showSelection) {
+			const left = 100 * (unit.x - layer.x) / layer.width;
+			const right = 100 * (unit.x + Math.max(1, unit.width) - layer.x) / layer.width;
+			const top = 100 * (unit.y - layer.y) / layer.height;
+			const bottom = 100 * (unit.y + Math.max(1, unit.height) - layer.y) / layer.height;
+			if (right > 0 && left < 100 && bottom > 0 && top < 100) {
+				labelStyle = {
+					top: `clamp(4px, ${top}%, calc(100% - 24px))`,
+					...(right < 50 ? { left: `calc(${right}% + 6px)` } : left > 50 ? { right: `calc(${100 - left}% + 6px)` } : { left: '6px' })
+				};
+				const isSmallOnScreen = previewWidth > 0
+					? (Math.max(unit.width, unit.height) / layer.width) * previewWidth < 56
+					: Math.max(unit.width, unit.height) < Math.max(layer.width, layer.height) * 0.25;
+				if (isSmallOnScreen) {
+					const size = Math.min(layer.width, layer.height, Math.max(28, unit.width * 2.8, unit.height * 2.8));
+					const zx = Math.max(layer.x, Math.min(unit.x + (unit.width - size) / 2, layer.x + layer.width - size));
+					const zy = Math.max(layer.y, Math.min(unit.y + (unit.height - size) / 2, layer.y + layer.height - size));
+					zoomBox = `${zx} ${zy} ${size} ${size}`;
+					zoomStyle = left < 50 ? { right: 8 } : { left: 8 };
+				}
+			}
+		}
+
+		const outline = showSelection ? h('rect', {
+			x: unit.x, y: unit.y, width: Math.max(1, unit.width), height: Math.max(1, unit.height),
+			fill: 'rgba(45, 91, 255, 0.20)', stroke: '#2D5BFF', strokeWidth: 3, vectorEffect: 'non-scaling-stroke'
+		}) : null;
+
+		if (!hasLayerBounds) return h('div', { className: 'cts-design-stage' }, imgEl);
+
+		return h('div', {
+			ref: previewRef,
+			className: 'cts-design-stage',
+			style: { width: `min(100%, ${layer.width}px)` }
+		},
+			imgEl,
+			showSelection ? h('svg', {
+				className: 'cts-design-overlay',
+				'aria-hidden': true,
+				viewBox: `${layer.x} ${layer.y} ${layer.width} ${layer.height}`,
+				preserveAspectRatio: 'none'
+			}, outline) : null,
+			labelStyle ? h('span', { className: 'cts-design-label', style: labelStyle, 'aria-hidden': true }, unit.name || unit.type) : null,
+			zoomBox ? h('svg', {
+				className: 'cts-design-zoom',
+				style: zoomStyle,
+				viewBox: zoomBox,
+				role: 'img',
+				'aria-label': `局部放大：${unit.name || unit.type}`
+			},
+				h('image', { href: imageUrl, x: layer.x, y: layer.y, width: layer.width, height: layer.height, preserveAspectRatio: 'none' }),
+				outline
+			) : null
+		);
+	};
+
+	const selectedSource = sources.find((s) => s.id === sel?.source);
+	const infoFields = nodeInfo ? [
+		['名称', nodeInfo.name || sel?.name || ''],
+		['设计稿', selectedSource?.name || ''],
+		['类型', nodeInfo.type || nodeInfo.kind || sel?.node?.type || ''],
+		['路径', nodeInfo.path || ''],
+		['位置', nodeInfo.x !== undefined ? `${Math.round(nodeInfo.x)}, ${Math.round(nodeInfo.y)}` : ''],
+		['尺寸', nodeInfo.w !== undefined ? `${Math.round(nodeInfo.w)} × ${Math.round(nodeInfo.h)}` : (nodeInfo.width ? `${Math.round(nodeInfo.width)} × ${Math.round(nodeInfo.height)}` : '')],
+		['子节点', nodeInfo.children !== undefined ? String(nodeInfo.children) : ''],
+		['文本', nodeInfo.text || ''],
+		['字体', nodeInfo.fontSize ? `${nodeInfo.fontFamily || ''} ${Math.round(nodeInfo.fontSize)}px`.trim() : ''],
+		['GUID', nodeInfo.id || nodeInfo.nodeId || sel?.id || '']
+	].filter((row) => row[1] !== '') : [];
 
 	return h('main', { className: 'cts-main' },
 		h('div', { className: 'cts-section-head' },
@@ -227,8 +326,7 @@ export function DesignTreeViewer({ projectId, moduleId = '', title = 'UI 设计�
 				title: '暂无已索引的设计稿',
 				detail: '请通过即时设计桥接器或 Pixso MCP 导入设计稿后再查看图层树。'
 			}) : h('div', { className: 'cts-split' },
-				// 左侧：可递归展开的树状图层目录
-				h('div', { className: 'cts-panel', style: { maxHeight: '72vh', overflowY: 'auto' } },
+				h('div', { className: 'cts-panel', style: { maxHeight: '74vh', overflowY: 'auto' } },
 					sources.map((src) => {
 						const srcOpen = Boolean(openSources[src.id]);
 						const prov = src.provider === 'jsdesign' ? '即时设计' : 'Pixso';
@@ -249,7 +347,7 @@ export function DesignTreeViewer({ projectId, moduleId = '', title = 'UI 设计�
 								return h('div', { key: pgKey },
 									h('div', {
 										onClick: () => {
-											selectNode(src.id, { ...pg, type: 'PAGE' });
+											selectNode(src.id, { ...pg, type: 'PAGE' }, null);
 											toggleNode(src.id, pg);
 										},
 										style: {
@@ -263,39 +361,34 @@ export function DesignTreeViewer({ projectId, moduleId = '', title = 'UI 设计�
 										h('span', { style: { flex: '1 1 auto', fontWeight: 500 } }, pg.name || pg.id),
 										h('span', { className: 'font-mono tnum', style: { fontSize: 11, color: 'var(--ink-secondary)' } }, pg.count ?? '')
 									),
-									pgOpen && kids.length ? kids.map((c) => renderTreeChild(src.id, c, 2)) : null
+									pgOpen && kids.length ? kids.map((c) => renderTreeChild(src.id, c, 2, c)) : null
 								);
 							}) : null
 						);
 					})
 				),
 
-				// 右侧：节点信息与高清渲染图预览
 				h('div', { className: 'cts-inspector' },
 					h('div', { className: 'cts-panel-head' },
-						h('span', { className: 'cts-panel-title' }, sel ? sel.name : '节点与画板预览'),
-						sel && sel.node?.type !== 'PAGE' ? h('button', {
+						h('span', { className: 'cts-panel-title' }, sel ? (layer && unit && unit.id !== layer.id ? `${layer.name} › ${unit.name}` : sel.name) : '画板定位与节点预览'),
+						sel && previewId ? h('button', {
 							type: 'button', className: 'cts-btn sm', disabled: renderBusy,
-							onClick: () => renderNodeImage(sel.source, sel.id)
+							onClick: () => renderNodeImage(sel.source, previewId)
 						}, renderBusy ? '渲染中…' : '重新补图') : null
 					),
 					h('div', { className: 'cts-inspector-body', style: { display: 'flex', flexDirection: 'column', gap: 12 } },
-						!sel ? h('div', { style: { color: 'var(--ink-secondary)' } }, '点击左侧树状节点展开子图层，并实时查看对应画板或控件的渲染截图与节点元数据。')
+						!sel ? h('div', { style: { color: 'var(--ink-secondary)' } }, '点击左侧树状节点展开子图层：选画板看整图，选子控件会在画板大图上高亮定位框并自动弹出局部放大预览。')
 							: h(React.Fragment, null,
 								renderBusy ? h('div', { className: 'cts-skeleton', style: { height: 220 } })
-									: renderErr ? h('div', { className: 'cts-badge fail' }, renderErr)
-										: selImageFile ? h('img', {
-											src: fileUrl({ project: projectId, path: selImageFile }),
-											alt: sel.name,
-											style: { width: '100%', maxHeight: '46vh', objectFit: 'contain', background: '#fff', border: '1px solid var(--border-hair)' }
-										}) : h('div', { style: { fontSize: 12, color: 'var(--ink-secondary)' } }, '选择具体画板或子图层以加载截图。'),
-								h('div', { style: { borderTop: '1px solid var(--border-hair)', paddingTop: 10, display: 'flex', flexDirection: 'column', gap: 6, fontSize: 12 } },
-									h('div', { className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)' } },
-										`节点 ID：${sel.id} · 类型：${nodeInfo?.type || sel.node?.type || '—'}`
-									),
-									nodeInfo?.path ? h('div', { className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)' } }, `路径：${nodeInfo.path}`) : null,
-									nodeInfo?.text ? h('div', { style: { background: 'var(--bg-canvas)', padding: 8, border: '1px solid var(--border-hair)' } }, `文本内容：${nodeInfo.text}`) : null
-								)
+									: renderErr ? h('div', { className: 'cts-badge fail', style: { whiteSpace: 'normal' } }, renderErr)
+										: selImageFile ? renderBoardPreview()
+											: h('div', { style: { fontSize: 12, color: 'var(--ink-secondary)' } }, '选择具体画板或子图层以加载画板大图与定位预览。'),
+								infoFields.length ? h('div', { style: { borderTop: '1px solid var(--border-hair)', paddingTop: 10, display: 'grid', gridTemplateColumns: '64px minmax(0, 1fr)', gap: '4px 10px', fontSize: 11.5 } },
+									infoFields.map(([k, v]) => h(React.Fragment, { key: k },
+										h('span', { style: { color: 'var(--ink-secondary)' } }, k),
+										h('span', { className: 'font-mono', style: { wordBreak: 'break-all' } }, String(v))
+									))
+								) : null
 							)
 					)
 				)

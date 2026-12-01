@@ -680,6 +680,47 @@
   flex-wrap: wrap;
 }
 
+/* 设计稿画板定位与小控件局部放大预览 */
+.cts-design-stage {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  border: 1px solid var(--border-hair);
+  background: #FFFFFF;
+}
+.cts-design-stage img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+.cts-design-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.cts-design-label {
+  position: absolute;
+  padding: 2px 6px;
+  background: var(--accent);
+  color: #FFFFFF;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  line-height: 1.3;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.cts-design-zoom {
+  position: absolute;
+  bottom: 8px;
+  width: 136px;
+  height: 136px;
+  border: 2px solid var(--accent);
+  background: #FFFFFF;
+  pointer-events: none;
+}
+
 /* 响应式 */
 @media (max-width: 1024px) {
   .cts-kpi-grid { grid-template-columns: repeat(2, 1fr); }
