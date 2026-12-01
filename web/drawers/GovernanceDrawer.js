@@ -1,4 +1,4 @@
-import { apiCall } from '../api/rpc.js';
+import { apiCall, toArray } from '../api/rpc.js';
 import { useWorkspace } from '../store/workspace.js';
 import { SideDrawer } from '../components/ui.js';
 
@@ -141,7 +141,7 @@ export function GovernanceDrawer() {
 						placeholder: '粘贴领域技能包 JSON…'
 					}),
 					testResult ? h('div', { className: `cts-badge ${testResult.passed ? 'pass' : 'fail'}` },
-						testResult.passed ? '✓ 样例自测全部通过' : `✗ 自测失败：${(testResult.errors || []).join('；')}`
+						testResult.passed ? '✓ 样例自测全部通过' : `✗ 自测失败：${toArray(testResult.errors).join('；')}`
 					) : null,
 					h('div', { style: { display: 'flex', gap: 8 } },
 						h('button', { type: 'button', className: 'cts-btn sm', disabled: !skillJson.trim() || busy === 'testSkill', onClick: handleTestSkill }, '1. 运行样例自测'),
@@ -154,7 +154,7 @@ export function GovernanceDrawer() {
 						h('span', { className: `cts-badge ${sk.status === 'active' ? 'pass' : sk.status === 'gray' ? 'accent' : 'warn'}` }, `${sk.status} · v${sk.version || 1}`)
 					),
 					h('div', { className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)' } },
-						`责任人：${sk.owner || '未指定'} · 匹配：${(sk.match_patterns || []).join(', ') || '通用'}`
+						`责任人：${sk.owner || '未指定'} · 匹配：${toArray(sk.match_patterns).join(', ') || '通用'}`
 					),
 					h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 } },
 						['active', 'gray', 'disabled'].map((st) => h('button', {
@@ -164,12 +164,12 @@ export function GovernanceDrawer() {
 							disabled: busy === sk.id,
 							onClick: () => handleToggleSkill(sk.id, st)
 						}, st === 'active' ? '全量启用' : st === 'gray' ? '灰度本项' : '停用')),
-						(sk.history || []).length ? h('button', {
+						toArray(sk.history).length ? h('button', {
 							type: 'button',
 							className: 'cts-btn sm',
 							disabled: busy === sk.id,
-							onClick: () => handleRollbackSkill(sk.id, sk.history[0].version)
-						}, `回滚至 v${sk.history[0].version}`) : null
+							onClick: () => handleRollbackSkill(sk.id, toArray(sk.history)[0].version)
+						}, `回滚至 v${toArray(sk.history)[0].version}`) : null
 					)
 				))
 			) : null,

@@ -1,4 +1,4 @@
-import { apiCall } from '../api/rpc.js';
+import { apiCall, toArray } from '../api/rpc.js';
 import { useWorkspace } from '../store/workspace.js';
 import { KpiStrip, EmptyState } from '../components/ui.js';
 
@@ -219,10 +219,10 @@ export function RequirementsStep() {
 								: h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
 									h('div', { style: { fontSize: 13, fontWeight: 600 } }, selected.title || selected.question || selected.statement || selected.control),
 									selected.summary || selected.detail ? h('div', { style: { fontSize: 12.5, color: 'var(--ink-secondary)', whiteSpace: 'pre-wrap' } }, selected.summary || selected.detail) : null,
-									(selected.evidence_refs || []).length ? h('div', null,
+									toArray(selected.evidence_refs).length ? h('div', null,
 										h('div', { style: { fontSize: 11, color: 'var(--ink-secondary)', marginBottom: 6 } }, '原文证据溯源（点击查看）'),
 										h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
-											selected.evidence_refs.map((eid) => h('button', {
+											toArray(selected.evidence_refs).map((eid) => h('button', {
 												key: eid,
 												type: 'button',
 												className: 'cts-btn sm',

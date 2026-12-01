@@ -1,4 +1,4 @@
-import { apiCall, fileUrl } from '../api/rpc.js';
+import { apiCall, fileUrl, toArray, toTextLines } from '../api/rpc.js';
 import { useWorkspace } from '../store/workspace.js';
 import { KpiStrip, EmptyState } from '../components/ui.js';
 
@@ -57,9 +57,9 @@ export function TestingStep() {
 	const startEditCase = (c) => {
 		setEditingCase(c.case_id);
 		setEditTitle(c.title || '');
-		setEditPre((c.preconditions || []).join('\n'));
-		setEditSteps((c.steps || []).join('\n'));
-		setEditExpected((c.expected || []).join('\n'));
+		setEditPre(toTextLines(c.preconditions).join('\n'));
+		setEditSteps(toTextLines(c.steps).join('\n'));
+		setEditExpected(toTextLines(c.expected).join('\n'));
 	};
 
 	const saveEditCase = async () => {
@@ -252,7 +252,7 @@ export function TestingStep() {
 			if (filterMode === 'gaps' && !scopedGaps[c.case_id]) return false;
 			if (filterMode === 'issues' && !(triageCases?.red || []).includes(c.case_id)) return false;
 			if (!q) return true;
-			return `${c.case_id} ${c.title || ''} ${(c.expected || []).join(' ')}`.toLowerCase().includes(q);
+			return `${c.case_id} ${c.title || ''} ${toTextLines(c.expected).join(' ')}`.toLowerCase().includes(q);
 		});
 	}, [cases, filterMode, pointIdsFilter, scopedGaps, triageCases, search]);
 
@@ -339,7 +339,7 @@ export function TestingStep() {
 							h('tbody', null,
 								(outline.items || []).map((row, idx) => h('tr', { key: idx },
 									h('td', { style: { fontWeight: 500 } }, row.feature || row.name || row.title),
-									h('td', { style: { color: 'var(--ink-secondary)' } }, (row.dimensions || row.points || []).join(' · ') || row.summary || '—')
+									h('td', { style: { color: 'var(--ink-secondary)' } }, toTextLines(row.dimensions || row.points).join(' · ') || row.summary || '—')
 								))
 							)
 						)
@@ -426,8 +426,8 @@ export function TestingStep() {
 									h('div', { style: { fontWeight: 600, fontSize: 14 } }, activeItem.title || activeItem.objective),
 									activeItem.precondition ? h('div', { style: { fontSize: 12.5, color: 'var(--ink-secondary)' } }, `前置：${activeItem.precondition}`) : null,
 									activeItem.expected ? h('div', { style: { fontSize: 12.5 } }, `预期：${activeItem.expected}`) : null,
-									(activeItem.fact_refs || []).length ? h('div', { className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)' } },
-										`关联事实：${activeItem.fact_refs.join(', ')}`
+									toArray(activeItem.fact_refs).length ? h('div', { className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)' } },
+										`关联事实：${toArray(activeItem.fact_refs).join(', ')}`
 									) : null
 								) : editingCase === activeItem.case_id ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
 									h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '标题'),
@@ -441,32 +441,32 @@ export function TestingStep() {
 									h('button', { type: 'button', className: 'cts-btn primary', disabled: busy === 'saveCase', onClick: saveEditCase }, '保存修改')
 								) : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
 									h('div', { style: { fontWeight: 600, fontSize: 14 } }, activeItem.title),
-									(activeItem.preconditions || []).length ? h('div', null,
+									toTextLines(activeItem.preconditions).length ? h('div', null,
 										h('div', { style: { fontSize: 11, color: 'var(--ink-secondary)', marginBottom: 4 } }, '前置条件'),
-										activeItem.preconditions.map((p, i) => h('div', { key: i, style: { fontSize: 12.5 } }, `• ${p}`))
+										toTextLines(activeItem.preconditions).map((p, i) => h('div', { key: i, style: { fontSize: 12.5 } }, `• ${p}`))
 									) : null,
 									h('div', null,
 										h('div', { style: { fontSize: 11, color: 'var(--ink-secondary)', marginBottom: 4 } }, '操作步骤'),
-										(activeItem.steps || []).map((s, i) => h('div', { key: i, style: { fontSize: 12.5, marginBottom: 3 } }, `${i + 1}. ${s}`))
+										toTextLines(activeItem.steps).map((s, i) => h('div', { key: i, style: { fontSize: 12.5, marginBottom: 3 } }, `${i + 1}. ${s}`))
 									),
 									h('div', null,
 										h('div', { style: { fontSize: 11, color: 'var(--ink-secondary)', marginBottom: 4 } }, '预期结果'),
-										(activeItem.expected || []).map((ex, i) => h('div', { key: i, style: { fontSize: 12.5, color: 'var(--state-pass)', marginBottom: 3 } }, `✓ ${ex}`))
+										toTextLines(activeItem.expected).map((ex, i) => h('div', { key: i, style: { fontSize: 12.5, color: 'var(--state-pass)', marginBottom: 3 } }, `✓ ${ex}`))
 									),
-									(activeItem.evidence_refs || []).length ? h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
-										activeItem.evidence_refs.map((eid) => h('button', { key: eid, type: 'button', className: 'cts-btn sm', onClick: () => openEvidence(eid) }, eid))
+									toArray(activeItem.evidence_refs).length ? h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+										toArray(activeItem.evidence_refs).map((eid) => h('button', { key: eid, type: 'button', className: 'cts-btn sm', onClick: () => openEvidence(eid) }, eid))
 									) : null,
 
 									// UI 视觉配图区域
 									h('div', { style: { borderTop: '1px solid var(--border-hair)', paddingTop: 12 } },
 										h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
-											h('span', { style: { fontSize: 11.5, fontWeight: 600 } }, `UI 配图 (${(activeItem.image_refs || []).length} 张)`),
-											canEdit ? h('button', { type: 'button', className: 'cts-btn sm', onClick: () => loadCandidatesForCase(activeItem, '预期界面参考', Math.max(1, (activeItem.steps || []).length)) },
+											h('span', { style: { fontSize: 11.5, fontWeight: 600 } }, `UI 配图 (${toArray(activeItem.image_refs).length} 张)`),
+											canEdit ? h('button', { type: 'button', className: 'cts-btn sm', onClick: () => loadCandidatesForCase(activeItem, '预期界面参考', Math.max(1, toTextLines(activeItem.steps).length)) },
 												imgLoading ? '加载候选中…' : '挑选候选 UI 图'
 											) : null
 										),
-										(activeItem.image_refs || []).length ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8 } },
-											activeItem.image_refs.map((fig, idx) => h('div', { key: idx, style: { border: '1px solid var(--border-hair)', padding: 6, background: 'var(--bg-canvas)' } },
+										toArray(activeItem.image_refs).length ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8 } },
+											toArray(activeItem.image_refs).map((fig, idx) => h('div', { key: idx, style: { border: '1px solid var(--border-hair)', padding: 6, background: 'var(--bg-canvas)' } },
 												h('img', {
 													src: fileUrl({ project: projectId, path: fig.file }),
 													alt: fig.name || 'UI 图',

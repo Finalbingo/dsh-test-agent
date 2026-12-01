@@ -1,3 +1,20 @@
+export function toArray(val) {
+	if (Array.isArray(val)) return val;
+	return val == null || val === '' ? [] : [val];
+}
+
+export function toTextLines(val) {
+	if (Array.isArray(val)) {
+		return val
+			.map((x) => (typeof x === 'string' ? x : (x?.text || x?.action || x?.expected || x?.description || String(x ?? ''))).trim())
+			.filter(Boolean);
+	}
+	if (typeof val === 'string') {
+		return val.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+	}
+	return [];
+}
+
 export function normalizeApiError(err, status = 0) {
 	const msg = err instanceof Error ? err.message : String(err || '请求失败');
 	return {
