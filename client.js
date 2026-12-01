@@ -4,7 +4,7 @@ window.__ModuleLoader__.load({
 	factory(require) {
 		const React = require('react');
 		const h = React.createElement;
-		const NORTHBEAM_CSS = ".cts-root {\n  color-scheme: light;\n  --bg-canvas: #FAFAF7;\n  --bg-surface: #FFFFFF;\n  --bg-subtle: rgba(27, 29, 33, 0.03);\n  --bg-hover: rgba(27, 29, 33, 0.045);\n  --ink-primary: #1B1D21;\n  --ink-secondary: rgba(27, 29, 33, 0.65);\n  --ink-muted: rgba(27, 29, 33, 0.42);\n  --border-hair: rgba(27, 29, 33, 0.12);\n  --border-strong: rgba(27, 29, 33, 0.28);\n  --accent: #2D5BFF;\n  --accent-hover: #1E44D9;\n  --accent-soft: rgba(45, 91, 255, 0.08);\n  --state-pass: #128454;\n  --state-pass-soft: rgba(18, 132, 84, 0.09);\n  --state-fail: #C63749;\n  --state-fail-soft: rgba(198, 55, 73, 0.09);\n  --state-warn: #B45309;\n  --state-warn-soft: rgba(180, 83, 9, 0.09);\n  --font-display: 'Archivo', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;\n  --font-body: 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', -apple-system, sans-serif;\n  --font-mono: 'IBM Plex Mono', 'SF Mono', ui-monospace, Menlo, monospace;\n  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);\n\n  display: flex;\n  flex-direction: column;\n  height: 100%;\n  min-height: 0;\n  background: var(--bg-canvas);\n  color: var(--ink-primary);\n  font-family: var(--font-body);\n  font-size: 13px;\n  line-height: 1.5;\n  -webkit-font-smoothing: antialiased;\n  -moz-osx-font-smoothing: grayscale;\n  position: relative;\n  overflow: hidden;\n}\n\n.cts-root *, .cts-root *::before, .cts-root *::after {\n  box-sizing: border-box;\n  border-radius: 0;\n}\n\n.cts-root .font-display { font-family: var(--font-display); }\n.cts-root .font-mono { font-family: var(--font-mono); }\n.cts-root .tnum { font-variant-numeric: tabular-nums; }\n.cts-root .hair { border-color: var(--border-hair); }\n\n/* 滚动容器 */\n.cts-scroll {\n  flex: 1 1 auto;\n  min-height: 0;\n  overflow-y: auto;\n  overflow-x: hidden;\n}\n\n.cts-container {\n  max-width: 1440px;\n  margin: 0 auto;\n  width: 100%;\n}\n\n/* 顶部工作台导航栏 */\n.cts-topbar {\n  flex: 0 0 auto;\n  background: var(--bg-surface);\n  border-bottom: 1px solid var(--border-hair);\n}\n\n.cts-topbar-inner {\n  max-width: 1440px;\n  margin: 0 auto;\n  padding: 0 24px;\n  min-height: 58px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  flex-wrap: wrap;\n}\n\n.cts-brand {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  cursor: pointer;\n  user-select: none;\n}\n\n.cts-brand-mark {\n  width: 18px;\n  height: 18px;\n  background: var(--accent);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  flex-shrink: 0;\n}\n\n.cts-brand-mark-inner {\n  width: 7px;\n  height: 7px;\n  background: var(--bg-canvas);\n}\n\n.cts-brand-title {\n  font-family: var(--font-display);\n  font-weight: 700;\n  font-size: 14px;\n  letter-spacing: -0.01em;\n}\n\n.cts-scope-group {\n  display: flex;\n  align-items: stretch;\n  border: 1px solid var(--border-hair);\n  background: var(--bg-surface);\n}\n\n.cts-scope-select {\n  appearance: none;\n  border: 0;\n  background: transparent;\n  color: var(--ink-primary);\n  font: inherit;\n  font-size: 12px;\n  font-weight: 500;\n  padding: 5px 22px 5px 10px;\n  cursor: pointer;\n  max-width: 180px;\n  outline: none;\n}\n\n.cts-scope-select + .cts-scope-select {\n  border-left: 1px solid var(--border-hair);\n}\n\n.cts-scope-select:hover { background: var(--bg-subtle); }\n.cts-scope-select:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }\n\n/* 4 步线性工位导航 */\n.cts-steps {\n  display: inline-flex;\n  align-items: stretch;\n  border: 1px solid var(--border-hair);\n  background: var(--bg-canvas);\n}\n\n.cts-step-btn {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  gap: 7px;\n  padding: 6px 13px;\n  border: 0;\n  border-right: 1px solid var(--border-hair);\n  background: transparent;\n  color: var(--ink-secondary);\n  font: inherit;\n  font-size: 12px;\n  font-weight: 500;\n  cursor: pointer;\n  transition: background 120ms ease, color 120ms ease;\n  white-space: nowrap;\n}\n\n.cts-step-btn:last-child { border-right: 0; }\n.cts-step-btn:hover:not(:disabled) { background: var(--bg-subtle); color: var(--ink-primary); }\n.cts-step-btn:disabled { opacity: 0.4; cursor: not-allowed; }\n.cts-step-btn.active {\n  background: var(--bg-surface);\n  color: var(--ink-primary);\n  font-weight: 600;\n  box-shadow: inset 0 -2px 0 var(--accent);\n}\n\n.cts-step-num {\n  font-family: var(--font-mono);\n  font-size: 10px;\n  color: var(--ink-secondary);\n}\n\n.cts-step-btn.active .cts-step-num { color: var(--accent); font-weight: 600; }\n\n.cts-dot-indicator {\n  width: 6px;\n  height: 6px;\n  display: inline-block;\n  flex-shrink: 0;\n}\n.cts-dot-indicator.pass { background: var(--state-pass); }\n.cts-dot-indicator.warn { background: var(--state-warn); }\n.cts-dot-indicator.fail { background: var(--state-fail); }\n.cts-dot-indicator.accent { background: var(--accent); }\n\n/* 顶栏右侧动作组 */\n.cts-top-actions {\n  display: flex;\n  align-items: center;\n  gap: 0;\n}\n\n/* 通用按钮（直角、发丝边、唯一电光蓝主色） */\n.cts-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  padding: 6px 12px;\n  border: 1px solid var(--border-hair);\n  background: var(--bg-surface);\n  color: var(--ink-primary);\n  font: inherit;\n  font-size: 12px;\n  font-weight: 500;\n  cursor: pointer;\n  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;\n  white-space: nowrap;\n}\n\n.cts-btn:hover:not(:disabled) {\n  background: var(--bg-subtle);\n  border-color: var(--border-strong);\n}\n\n.cts-btn:active:not(:disabled) { transform: translateY(0.5px); }\n.cts-btn:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }\n.cts-btn:disabled { opacity: 0.42; cursor: not-allowed; }\n\n.cts-btn.primary {\n  background: var(--accent);\n  border-color: var(--accent);\n  color: #FFFFFF;\n}\n.cts-btn.primary:hover:not(:disabled) {\n  background: var(--accent-hover);\n  border-color: var(--accent-hover);\n}\n\n.cts-btn.danger {\n  color: var(--state-fail);\n  border-color: rgba(198, 55, 73, 0.35);\n}\n.cts-btn.danger:hover:not(:disabled) {\n  background: var(--state-fail-soft);\n  border-color: var(--state-fail);\n}\n\n.cts-btn.sm { padding: 4px 9px; font-size: 11.5px; }\n.cts-btn.joined { margin-left: -1px; }\n\n/* 输入框与选择框 */\n.cts-input, .cts-textarea, .cts-select {\n  width: 100%;\n  border: 1px solid var(--border-hair);\n  background: var(--bg-surface);\n  color: var(--ink-primary);\n  font: inherit;\n  font-size: 12.5px;\n  padding: 6px 10px;\n  outline: none;\n  transition: border-color 120ms ease;\n}\n\n.cts-input:focus, .cts-textarea:focus, .cts-select:focus {\n  border-color: var(--accent);\n}\n\n.cts-textarea { resize: vertical; min-height: 72px; font-family: var(--font-body); }\n\n/* 徽章与标签 */\n.cts-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  padding: 2px 7px;\n  font-family: var(--font-mono);\n  font-size: 10.5px;\n  line-height: 1.4;\n  border: 1px solid var(--border-hair);\n  background: var(--bg-canvas);\n  color: var(--ink-secondary);\n  white-space: nowrap;\n}\n.cts-badge.pass { border-color: rgba(18, 132, 84, 0.3); background: var(--state-pass-soft); color: var(--state-pass); }\n.cts-badge.fail { border-color: rgba(198, 55, 73, 0.3); background: var(--state-fail-soft); color: var(--state-fail); }\n.cts-badge.warn { border-color: rgba(180, 83, 9, 0.3); background: var(--state-warn-soft); color: var(--state-warn); }\n.cts-badge.accent { border-color: rgba(45, 91, 255, 0.3); background: var(--accent-soft); color: var(--accent); }\n\n/* 通栏 4 列 KPI 带 */\n.cts-kpi-band {\n  border-bottom: 1px solid var(--border-hair);\n  background: var(--bg-canvas);\n}\n\n.cts-kpi-grid {\n  max-width: 1440px;\n  margin: 0 auto;\n  display: grid;\n  grid-template-columns: repeat(4, 1fr);\n}\n\n.cts-kpi-cell {\n  padding: 20px 28px;\n  border-right: 1px solid var(--border-hair);\n}\n.cts-kpi-cell:last-child { border-right: 0; }\n\n.cts-kpi-label {\n  font-size: 11px;\n  color: var(--ink-secondary);\n  letter-spacing: 0.04em;\n}\n\n.cts-kpi-row {\n  margin-top: 10px;\n  display: flex;\n  align-items: flex-end;\n  justify-content: space-between;\n  gap: 8px;\n}\n\n.cts-kpi-val {\n  font-family: var(--font-mono);\n  font-weight: 500;\n  font-size: 32px;\n  line-height: 1;\n  font-variant-numeric: tabular-nums;\n}\n\n.cts-kpi-delta {\n  font-family: var(--font-mono);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n  margin-bottom: 2px;\n}\n.cts-kpi-delta.pass { color: var(--state-pass); }\n.cts-kpi-delta.fail { color: var(--state-fail); }\n.cts-kpi-delta.warn { color: var(--state-warn); }\n.cts-kpi-delta.muted { color: var(--ink-secondary); }\n\n/* 阻断提示横幅 */\n.cts-blocker {\n  border-bottom: 1px solid var(--border-hair);\n  background: var(--bg-surface);\n}\n.cts-blocker-inner {\n  max-width: 1440px;\n  margin: 0 auto;\n  padding: 9px 28px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  border-left: 3px solid var(--state-warn);\n}\n.cts-blocker.fail .cts-blocker-inner { border-left-color: var(--state-fail); }\n.cts-blocker.accent .cts-blocker-inner { border-left-color: var(--accent); }\n\n/* 主工作区容器 */\n.cts-main {\n  max-width: 1440px;\n  margin: 0 auto;\n  padding: 24px 28px 64px;\n}\n\n.cts-section-head {\n  display: flex;\n  align-items: baseline;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 14px;\n  flex-wrap: wrap;\n}\n\n.cts-h2 {\n  margin: 0;\n  font-family: var(--font-display);\n  font-weight: 600;\n  font-size: 18px;\n  letter-spacing: -0.01em;\n}\n\n.cts-panel {\n  border: 1px solid var(--border-hair);\n  background: var(--bg-surface);\n}\n\n.cts-panel-head {\n  padding: 11px 16px;\n  border-bottom: 1px solid var(--border-hair);\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  flex-wrap: wrap;\n}\n\n.cts-panel-title {\n  font-family: var(--font-display);\n  font-weight: 600;\n  font-size: 13.5px;\n}\n\n/* 7:5 左表右检视双栏布局 */\n.cts-split {\n  display: grid;\n  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);\n  gap: 20px;\n  align-items: start;\n}\n\n.cts-inspector {\n  position: sticky;\n  top: 16px;\n  border: 1px solid var(--border-hair);\n  background: var(--bg-surface);\n  max-height: calc(100vh - 180px);\n  display: flex;\n  flex-direction: column;\n}\n\n.cts-inspector-body {\n  padding: 16px;\n  overflow-y: auto;\n  flex: 1 1 auto;\n}\n\n/* 发丝数据表 */\n.cts-table-wrap {\n  overflow-x: auto;\n  border: 1px solid var(--border-hair);\n  background: var(--bg-surface);\n}\n\n.cts-table {\n  width: 100%;\n  border-collapse: collapse;\n  font-size: 12.5px;\n}\n\n.cts-table th {\n  text-align: left;\n  padding: 9px 12px;\n  font-weight: 500;\n  font-size: 11px;\n  color: var(--ink-secondary);\n  border-bottom: 1px solid var(--border-hair);\n  background: var(--bg-canvas);\n  white-space: nowrap;\n}\n\n.cts-table td {\n  padding: 10px 12px;\n  border-bottom: 1px solid var(--border-hair);\n  vertical-align: top;\n}\n\n.cts-table tr:last-child td { border-bottom: 0; }\n.cts-table tbody tr { cursor: pointer; transition: background 100ms ease; }\n.cts-table tbody tr:hover { background: var(--bg-subtle); }\n.cts-table tbody tr.selected { background: var(--accent-soft); }\n\n/* Northbeam 5 阶漏斗 */\n.cts-funnel-grid {\n  display: grid;\n  grid-template-columns: repeat(5, minmax(96px, 1fr));\n  border: 1px solid var(--border-hair);\n  background: var(--bg-canvas);\n}\n\n.cts-funnel-col {\n  padding: 16px 14px 18px;\n  border-right: 1px solid var(--border-hair);\n  display: flex;\n  flex-direction: column;\n  height: 240px;\n}\n.cts-funnel-col:last-child { border-right: 0; }\n\n.cts-funnel-bar-box {\n  margin-top: auto;\n  position: relative;\n  width: 100%;\n  height: 112px;\n  border-top: 1px solid var(--border-hair);\n  background: rgba(27, 29, 33, 0.02);\n  overflow: hidden;\n}\n\n.cts-funnel-bar {\n  position: absolute;\n  top: 0;\n  left: 0;\n  right: 0;\n  transition: height 500ms var(--ease-out);\n}\n\n/* 子分段 Tab */\n.cts-subtabs {\n  display: inline-flex;\n  border: 1px solid var(--border-hair);\n  background: var(--bg-surface);\n}\n\n.cts-subtab {\n  padding: 6px 14px;\n  border: 0;\n  border-right: 1px solid var(--border-hair);\n  background: transparent;\n  color: var(--ink-secondary);\n  font: inherit;\n  font-size: 12px;\n  font-weight: 500;\n  cursor: pointer;\n}\n.cts-subtab:last-child { border-right: 0; }\n.cts-subtab:hover { background: var(--bg-subtle); color: var(--ink-primary); }\n.cts-subtab.active {\n  background: var(--ink-primary);\n  color: var(--bg-canvas);\n}\n\n/* 吸顶批处理条 */\n.cts-sticky-bar {\n  position: sticky;\n  bottom: 0;\n  z-index: 20;\n  background: var(--bg-surface);\n  border-top: 2px solid var(--accent);\n  padding: 10px 28px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  flex-wrap: wrap;\n}\n\n/* 侧边按需抽屉 */\n.cts-drawer-backdrop {\n  position: fixed;\n  inset: 0;\n  background: rgba(27, 29, 33, 0.24);\n  z-index: 60;\n  display: flex;\n  justify-content: flex-end;\n}\n\n.cts-drawer {\n  width: min(520px, 100vw);\n  height: 100%;\n  background: var(--bg-surface);\n  border-left: 1px solid var(--border-hair);\n  display: flex;\n  flex-direction: column;\n  animation: ctsSlideIn 200ms var(--ease-out);\n}\n\n@keyframes ctsSlideIn {\n  from { transform: translateX(24px); opacity: 0.7; }\n  to { transform: translateX(0); opacity: 1; }\n}\n\n.cts-drawer-head {\n  padding: 14px 18px;\n  border-bottom: 1px solid var(--border-hair);\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n}\n\n.cts-drawer-body {\n  flex: 1 1 auto;\n  overflow-y: auto;\n  padding: 16px 18px;\n}\n\n/* 模态框 */\n.cts-modal-backdrop {\n  position: fixed;\n  inset: 0;\n  background: rgba(27, 29, 33, 0.3);\n  z-index: 70;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  padding: 20px;\n}\n\n.cts-modal {\n  width: min(560px, 100%);\n  max-height: 85vh;\n  background: var(--bg-surface);\n  border: 1px solid var(--border-strong);\n  display: flex;\n  flex-direction: column;\n}\n\n/* Toast 提示 */\n.cts-toast-host {\n  position: fixed;\n  right: 20px;\n  bottom: 48px;\n  z-index: 80;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  max-width: 380px;\n}\n\n.cts-toast {\n  background: var(--bg-surface);\n  border: 1px solid var(--border-strong);\n  border-left: 3px solid var(--ink-primary);\n  padding: 10px 14px;\n  font-size: 12.5px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n}\n.cts-toast.pass { border-left-color: var(--state-pass); }\n.cts-toast.fail { border-left-color: var(--state-fail); }\n.cts-toast.warn { border-left-color: var(--state-warn); }\n\n/* 骨架屏与空状态 */\n.cts-skeleton {\n  height: 14px;\n  background: linear-gradient(90deg, rgba(27,29,33,0.05) 25%, rgba(27,29,33,0.10) 50%, rgba(27,29,33,0.05) 75%);\n  background-size: 200% 100%;\n  animation: ctsShimmer 1.3s infinite;\n}\n\n@keyframes ctsShimmer {\n  from { background-position: 200% 0; }\n  to { background-position: -200% 0; }\n}\n\n.cts-empty {\n  border: 1px dashed var(--border-strong);\n  background: var(--bg-canvas);\n  padding: 36px 24px;\n  text-align: center;\n}\n\n/* 顶部细进度条 */\n.cts-run-strip {\n  height: 2px;\n  width: 100%;\n  background: rgba(45, 91, 255, 0.14);\n  overflow: hidden;\n}\n.cts-run-strip-fill {\n  height: 100%;\n  background: var(--accent);\n  transition: width 300ms var(--ease-out);\n}\n\n/* 底栏 */\n.cts-footer {\n  flex: 0 0 auto;\n  border-top: 1px solid var(--border-hair);\n  background: var(--bg-canvas);\n}\n\n.cts-footer-inner {\n  max-width: 1440px;\n  margin: 0 auto;\n  padding: 8px 28px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  font-family: var(--font-mono);\n  font-size: 10.5px;\n  color: var(--ink-secondary);\n  flex-wrap: wrap;\n}\n\n/* 设计稿画板定位与小控件局部放大预览 */\n.cts-design-stage {\n  position: relative;\n  display: inline-block;\n  max-width: 100%;\n  border: 1px solid var(--border-hair);\n  background: #FFFFFF;\n}\n.cts-design-stage img {\n  display: block;\n  width: 100%;\n  height: auto;\n}\n.cts-design-overlay {\n  position: absolute;\n  inset: 0;\n  width: 100%;\n  height: 100%;\n  pointer-events: none;\n}\n.cts-design-label {\n  position: absolute;\n  padding: 2px 6px;\n  background: var(--accent);\n  color: #FFFFFF;\n  font-family: var(--font-mono);\n  font-size: 10.5px;\n  line-height: 1.3;\n  white-space: nowrap;\n  pointer-events: none;\n}\n.cts-design-zoom {\n  position: absolute;\n  bottom: 8px;\n  width: 136px;\n  height: 136px;\n  border: 2px solid var(--accent);\n  background: #FFFFFF;\n  pointer-events: none;\n}\n\n/* 响应式 */\n@media (max-width: 1024px) {\n  .cts-kpi-grid { grid-template-columns: repeat(2, 1fr); }\n  .cts-kpi-cell { border-bottom: 1px solid var(--border-hair); }\n  .cts-split { grid-template-columns: 1fr; }\n  .cts-inspector { position: static; max-height: none; }\n}\n\n@media (max-width: 640px) {\n  .cts-topbar-inner, .cts-main, .cts-blocker-inner, .cts-footer-inner { padding-left: 14px; padding-right: 14px; }\n  .cts-kpi-cell { padding: 14px 16px; }\n  .cts-kpi-val { font-size: 26px; }\n  .cts-steps { width: 100%; overflow-x: auto; }\n}";
+		const NORTHBEAM_CSS = ".cts-root {\n  color-scheme: light;\n  --bg-canvas: #FAFAF7;\n  --bg-surface: #FFFFFF;\n  --bg-subtle: rgba(27, 29, 33, 0.03);\n  --bg-hover: rgba(27, 29, 33, 0.045);\n  --ink-primary: #1B1D21;\n  --ink-secondary: rgba(27, 29, 33, 0.65);\n  --ink-muted: rgba(27, 29, 33, 0.42);\n  --border-hair: rgba(27, 29, 33, 0.12);\n  --border-strong: rgba(27, 29, 33, 0.28);\n  --accent: #2D5BFF;\n  --accent-hover: #1E44D9;\n  --accent-soft: rgba(45, 91, 255, 0.08);\n  --state-pass: #128454;\n  --state-pass-soft: rgba(18, 132, 84, 0.09);\n  --state-fail: #C63749;\n  --state-fail-soft: rgba(198, 55, 73, 0.09);\n  --state-warn: #B45309;\n  --state-warn-soft: rgba(180, 83, 9, 0.09);\n  --font-display: 'Archivo', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;\n  --font-body: 'Inter', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', -apple-system, sans-serif;\n  --font-mono: 'IBM Plex Mono', 'SF Mono', ui-monospace, Menlo, monospace;\n  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);\n\n  display: flex;\n  flex-direction: column;\n  height: 100%;\n  min-height: 0;\n  background: var(--bg-canvas);\n  color: var(--ink-primary);\n  font-family: var(--font-body);\n  font-size: 13px;\n  line-height: 1.5;\n  -webkit-font-smoothing: antialiased;\n  -moz-osx-font-smoothing: grayscale;\n  position: relative;\n  overflow: hidden;\n}\n\n.cts-root *, .cts-root *::before, .cts-root *::after {\n  box-sizing: border-box;\n  border-radius: 0;\n}\n\n.cts-root .font-display { font-family: var(--font-display); }\n.cts-root .font-mono { font-family: var(--font-mono); }\n.cts-root .tnum { font-variant-numeric: tabular-nums; }\n.cts-root .hair { border-color: var(--border-hair); }\n\n/* 滚动容器 */\n.cts-scroll {\n  flex: 1 1 auto;\n  min-height: 0;\n  overflow-y: auto;\n  overflow-x: hidden;\n}\n\n.cts-container {\n  max-width: 1440px;\n  margin: 0 auto;\n  width: 100%;\n}\n\n/* 顶部工作台导航栏 */\n.cts-topbar {\n  flex: 0 0 auto;\n  background: var(--bg-surface);\n  border-bottom: 1px solid var(--border-hair);\n}\n\n.cts-topbar-inner {\n  max-width: 1440px;\n  margin: 0 auto;\n  padding: 0 24px;\n  min-height: 58px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  flex-wrap: wrap;\n}\n\n.cts-brand {\n  display: flex;\n  align-items: center;\n  gap: 10px;\n  cursor: pointer;\n  user-select: none;\n}\n\n.cts-brand-mark {\n  width: 18px;\n  height: 18px;\n  background: var(--accent);\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  flex-shrink: 0;\n}\n\n.cts-brand-mark-inner {\n  width: 7px;\n  height: 7px;\n  background: var(--bg-canvas);\n}\n\n.cts-brand-title {\n  font-family: var(--font-display);\n  font-weight: 700;\n  font-size: 14px;\n  letter-spacing: -0.01em;\n}\n\n.cts-scope-group {\n  display: flex;\n  align-items: stretch;\n  border: 1px solid var(--border-hair);\n  background: var(--bg-surface);\n}\n\n.cts-scope-select {\n  appearance: none;\n  border: 0;\n  background: transparent;\n  color: var(--ink-primary);\n  font: inherit;\n  font-size: 12px;\n  font-weight: 500;\n  padding: 5px 22px 5px 10px;\n  cursor: pointer;\n  max-width: 180px;\n  outline: none;\n}\n\n.cts-scope-select + .cts-scope-select {\n  border-left: 1px solid var(--border-hair);\n}\n\n.cts-scope-select:hover { background: var(--bg-subtle); }\n.cts-scope-select:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; }\n\n/* 4 步线性工位导航 */\n.cts-steps {\n  display: inline-flex;\n  align-items: stretch;\n  border: 1px solid var(--border-hair);\n  background: var(--bg-canvas);\n}\n\n.cts-step-btn {\n  position: relative;\n  display: inline-flex;\n  align-items: center;\n  gap: 7px;\n  padding: 6px 13px;\n  border: 0;\n  border-right: 1px solid var(--border-hair);\n  background: transparent;\n  color: var(--ink-secondary);\n  font: inherit;\n  font-size: 12px;\n  font-weight: 500;\n  cursor: pointer;\n  transition: background 120ms ease, color 120ms ease;\n  white-space: nowrap;\n}\n\n.cts-step-btn:last-child { border-right: 0; }\n.cts-step-btn:hover:not(:disabled) { background: var(--bg-subtle); color: var(--ink-primary); }\n.cts-step-btn:disabled { opacity: 0.4; cursor: not-allowed; }\n.cts-step-btn.active {\n  background: var(--bg-surface);\n  color: var(--ink-primary);\n  font-weight: 600;\n  box-shadow: inset 0 -2px 0 var(--accent);\n}\n\n.cts-step-num {\n  font-family: var(--font-mono);\n  font-size: 10px;\n  color: var(--ink-secondary);\n}\n\n.cts-step-btn.active .cts-step-num { color: var(--accent); font-weight: 600; }\n\n.cts-dot-indicator {\n  width: 6px;\n  height: 6px;\n  display: inline-block;\n  flex-shrink: 0;\n}\n.cts-dot-indicator.pass { background: var(--state-pass); }\n.cts-dot-indicator.warn { background: var(--state-warn); }\n.cts-dot-indicator.fail { background: var(--state-fail); }\n.cts-dot-indicator.accent { background: var(--accent); }\n\n/* 顶栏右侧动作组 */\n.cts-top-actions {\n  display: flex;\n  align-items: center;\n  gap: 0;\n}\n\n/* 通用按钮（直角、发丝边、唯一电光蓝主色） */\n.cts-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 6px;\n  padding: 6px 12px;\n  border: 1px solid var(--border-hair);\n  background: var(--bg-surface);\n  color: var(--ink-primary);\n  font: inherit;\n  font-size: 12px;\n  font-weight: 500;\n  cursor: pointer;\n  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;\n  white-space: nowrap;\n}\n\n.cts-btn:hover:not(:disabled) {\n  background: var(--bg-subtle);\n  border-color: var(--border-strong);\n}\n\n.cts-btn:active:not(:disabled) { transform: translateY(0.5px); }\n.cts-btn:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }\n.cts-btn:disabled { opacity: 0.42; cursor: not-allowed; }\n\n.cts-btn.primary {\n  background: var(--accent);\n  border-color: var(--accent);\n  color: #FFFFFF;\n}\n.cts-btn.primary:hover:not(:disabled) {\n  background: var(--accent-hover);\n  border-color: var(--accent-hover);\n}\n\n.cts-btn.danger {\n  color: var(--state-fail);\n  border-color: rgba(198, 55, 73, 0.35);\n}\n.cts-btn.danger:hover:not(:disabled) {\n  background: var(--state-fail-soft);\n  border-color: var(--state-fail);\n}\n\n.cts-btn.sm { padding: 4px 9px; font-size: 11.5px; }\n.cts-btn.joined { margin-left: -1px; }\n\n/* 输入框与选择框 */\n.cts-input, .cts-textarea, .cts-select {\n  width: 100%;\n  border: 1px solid var(--border-hair);\n  background: var(--bg-surface);\n  color: var(--ink-primary);\n  font: inherit;\n  font-size: 12.5px;\n  padding: 6px 10px;\n  outline: none;\n  transition: border-color 120ms ease;\n}\n\n.cts-input:focus, .cts-textarea:focus, .cts-select:focus {\n  border-color: var(--accent);\n}\n\n.cts-textarea { resize: vertical; min-height: 72px; font-family: var(--font-body); }\n\n/* 徽章与标签 */\n.cts-badge {\n  display: inline-flex;\n  align-items: center;\n  gap: 5px;\n  padding: 2px 7px;\n  font-family: var(--font-mono);\n  font-size: 10.5px;\n  line-height: 1.4;\n  border: 1px solid var(--border-hair);\n  background: var(--bg-canvas);\n  color: var(--ink-secondary);\n  white-space: nowrap;\n}\n.cts-badge.pass { border-color: rgba(18, 132, 84, 0.3); background: var(--state-pass-soft); color: var(--state-pass); }\n.cts-badge.fail { border-color: rgba(198, 55, 73, 0.3); background: var(--state-fail-soft); color: var(--state-fail); }\n.cts-badge.warn { border-color: rgba(180, 83, 9, 0.3); background: var(--state-warn-soft); color: var(--state-warn); }\n.cts-badge.accent { border-color: rgba(45, 91, 255, 0.3); background: var(--accent-soft); color: var(--accent); }\n\n/* 通栏 4 列 KPI 带 */\n.cts-kpi-band {\n  border-bottom: 1px solid var(--border-hair);\n  background: var(--bg-canvas);\n}\n\n.cts-kpi-grid {\n  max-width: 1440px;\n  margin: 0 auto;\n  display: grid;\n  grid-template-columns: repeat(4, 1fr);\n}\n\n.cts-kpi-cell {\n  padding: 20px 28px;\n  border-right: 1px solid var(--border-hair);\n}\n.cts-kpi-cell:last-child { border-right: 0; }\n\n.cts-kpi-label {\n  font-size: 11px;\n  color: var(--ink-secondary);\n  letter-spacing: 0.04em;\n}\n\n.cts-kpi-row {\n  margin-top: 10px;\n  display: flex;\n  align-items: flex-end;\n  justify-content: space-between;\n  gap: 8px;\n}\n\n.cts-kpi-val {\n  font-family: var(--font-mono);\n  font-weight: 500;\n  font-size: 32px;\n  line-height: 1;\n  font-variant-numeric: tabular-nums;\n}\n\n.cts-kpi-delta {\n  font-family: var(--font-mono);\n  font-size: 11px;\n  font-variant-numeric: tabular-nums;\n  margin-bottom: 2px;\n}\n.cts-kpi-delta.pass { color: var(--state-pass); }\n.cts-kpi-delta.fail { color: var(--state-fail); }\n.cts-kpi-delta.warn { color: var(--state-warn); }\n.cts-kpi-delta.muted { color: var(--ink-secondary); }\n\n/* 阻断提示横幅 */\n.cts-blocker {\n  border-bottom: 1px solid var(--border-hair);\n  background: var(--bg-surface);\n}\n.cts-blocker-inner {\n  max-width: 1440px;\n  margin: 0 auto;\n  padding: 9px 28px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  border-left: 3px solid var(--state-warn);\n}\n.cts-blocker.fail .cts-blocker-inner { border-left-color: var(--state-fail); }\n.cts-blocker.accent .cts-blocker-inner { border-left-color: var(--accent); }\n\n/* 主工作区容器 */\n.cts-main {\n  max-width: 1440px;\n  margin: 0 auto;\n  padding: 24px 28px 64px;\n}\n\n.cts-section-head {\n  display: flex;\n  align-items: baseline;\n  justify-content: space-between;\n  gap: 12px;\n  margin-bottom: 14px;\n  flex-wrap: wrap;\n}\n\n.cts-h2 {\n  margin: 0;\n  font-family: var(--font-display);\n  font-weight: 600;\n  font-size: 18px;\n  letter-spacing: -0.01em;\n}\n\n.cts-panel {\n  border: 1px solid var(--border-hair);\n  background: var(--bg-surface);\n}\n\n.cts-panel-head {\n  padding: 11px 16px;\n  border-bottom: 1px solid var(--border-hair);\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n  flex-wrap: wrap;\n}\n\n.cts-panel-title {\n  font-family: var(--font-display);\n  font-weight: 600;\n  font-size: 13.5px;\n}\n\n/* 7:5 左表右检视双栏布局 */\n.cts-split {\n  display: grid;\n  grid-template-columns: minmax(0, 7fr) minmax(0, 5fr);\n  gap: 20px;\n  align-items: start;\n}\n\n.cts-inspector {\n  position: sticky;\n  top: 16px;\n  border: 1px solid var(--border-hair);\n  background: var(--bg-surface);\n  max-height: calc(100vh - 180px);\n  display: flex;\n  flex-direction: column;\n}\n\n.cts-inspector-body {\n  padding: 16px;\n  overflow-y: auto;\n  flex: 1 1 auto;\n}\n\n/* 发丝数据表 */\n.cts-table-wrap {\n  overflow-x: auto;\n  border: 1px solid var(--border-hair);\n  background: var(--bg-surface);\n}\n\n.cts-table {\n  width: 100%;\n  border-collapse: collapse;\n  font-size: 12.5px;\n}\n\n.cts-table th {\n  text-align: left;\n  padding: 9px 12px;\n  font-weight: 500;\n  font-size: 11px;\n  color: var(--ink-secondary);\n  border-bottom: 1px solid var(--border-hair);\n  background: var(--bg-canvas);\n  white-space: nowrap;\n}\n\n.cts-table td {\n  padding: 10px 12px;\n  border-bottom: 1px solid var(--border-hair);\n  vertical-align: top;\n}\n\n.cts-table tr:last-child td { border-bottom: 0; }\n.cts-table tbody tr { cursor: pointer; transition: background 100ms ease; }\n.cts-table tbody tr:hover { background: var(--bg-subtle); }\n.cts-table tbody tr.selected { background: var(--accent-soft); }\n\n/* Northbeam 5 阶漏斗 */\n.cts-funnel-grid {\n  display: grid;\n  grid-template-columns: repeat(5, minmax(96px, 1fr));\n  border: 1px solid var(--border-hair);\n  background: var(--bg-canvas);\n}\n\n.cts-funnel-col {\n  padding: 16px 14px 18px;\n  border-right: 1px solid var(--border-hair);\n  display: flex;\n  flex-direction: column;\n  height: 240px;\n}\n.cts-funnel-col:last-child { border-right: 0; }\n\n.cts-funnel-bar-box {\n  margin-top: auto;\n  position: relative;\n  width: 100%;\n  height: 112px;\n  border-top: 1px solid var(--border-hair);\n  background: rgba(27, 29, 33, 0.02);\n  overflow: hidden;\n}\n\n.cts-funnel-bar {\n  position: absolute;\n  top: 0;\n  left: 0;\n  right: 0;\n  transition: height 500ms var(--ease-out);\n}\n\n/* 子分段 Tab */\n.cts-subtabs {\n  display: inline-flex;\n  border: 1px solid var(--border-hair);\n  background: var(--bg-surface);\n}\n\n.cts-subtab {\n  padding: 6px 14px;\n  border: 0;\n  border-right: 1px solid var(--border-hair);\n  background: transparent;\n  color: var(--ink-secondary);\n  font: inherit;\n  font-size: 12px;\n  font-weight: 500;\n  cursor: pointer;\n}\n.cts-subtab:last-child { border-right: 0; }\n.cts-subtab:hover { background: var(--bg-subtle); color: var(--ink-primary); }\n.cts-subtab.active {\n  background: var(--ink-primary);\n  color: var(--bg-canvas);\n}\n\n/* 吸顶批处理条 */\n.cts-sticky-bar {\n  position: sticky;\n  bottom: 0;\n  z-index: 20;\n  background: var(--bg-surface);\n  border-top: 2px solid var(--accent);\n  padding: 10px 28px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  flex-wrap: wrap;\n}\n\n/* 侧边按需抽屉 */\n.cts-drawer-backdrop {\n  position: fixed;\n  inset: 0;\n  background: rgba(27, 29, 33, 0.24);\n  z-index: 60;\n  display: flex;\n  justify-content: flex-end;\n}\n\n.cts-drawer {\n  width: min(520px, 100vw);\n  height: 100%;\n  background: var(--bg-surface);\n  border-left: 1px solid var(--border-hair);\n  display: flex;\n  flex-direction: column;\n  animation: ctsSlideIn 200ms var(--ease-out);\n}\n\n@keyframes ctsSlideIn {\n  from { transform: translateX(24px); opacity: 0.7; }\n  to { transform: translateX(0); opacity: 1; }\n}\n\n.cts-drawer-head {\n  padding: 14px 18px;\n  border-bottom: 1px solid var(--border-hair);\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n}\n\n.cts-drawer-body {\n  flex: 1 1 auto;\n  overflow-y: auto;\n  padding: 16px 18px;\n}\n\n/* 模态框 */\n.cts-modal-backdrop {\n  position: fixed;\n  inset: 0;\n  background: rgba(27, 29, 33, 0.3);\n  z-index: 70;\n  display: flex;\n  align-items: center;\n  justify-content: center;\n  padding: 20px;\n}\n\n.cts-modal {\n  width: min(560px, 100%);\n  max-height: 85vh;\n  background: var(--bg-surface);\n  border: 1px solid var(--border-strong);\n  display: flex;\n  flex-direction: column;\n}\n\n/* Toast 提示 */\n.cts-toast-host {\n  position: fixed;\n  right: 20px;\n  bottom: 48px;\n  z-index: 80;\n  display: flex;\n  flex-direction: column;\n  gap: 8px;\n  max-width: 380px;\n}\n\n.cts-toast {\n  background: var(--bg-surface);\n  border: 1px solid var(--border-strong);\n  border-left: 3px solid var(--ink-primary);\n  padding: 10px 14px;\n  font-size: 12.5px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 10px;\n}\n.cts-toast.pass { border-left-color: var(--state-pass); }\n.cts-toast.fail { border-left-color: var(--state-fail); }\n.cts-toast.warn { border-left-color: var(--state-warn); }\n\n/* 骨架屏与空状态 */\n.cts-skeleton {\n  height: 14px;\n  background: linear-gradient(90deg, rgba(27,29,33,0.05) 25%, rgba(27,29,33,0.10) 50%, rgba(27,29,33,0.05) 75%);\n  background-size: 200% 100%;\n  animation: ctsShimmer 1.3s infinite;\n}\n\n@keyframes ctsShimmer {\n  from { background-position: 200% 0; }\n  to { background-position: -200% 0; }\n}\n\n.cts-empty {\n  border: 1px dashed var(--border-strong);\n  background: var(--bg-canvas);\n  padding: 36px 24px;\n  text-align: center;\n}\n\n/* 顶部细进度条 */\n.cts-run-strip {\n  height: 2px;\n  width: 100%;\n  background: rgba(45, 91, 255, 0.14);\n  overflow: hidden;\n}\n.cts-run-strip-fill {\n  height: 100%;\n  background: var(--accent);\n  transition: width 300ms var(--ease-out);\n}\n\n/* 底栏 */\n.cts-footer {\n  flex: 0 0 auto;\n  border-top: 1px solid var(--border-hair);\n  background: var(--bg-canvas);\n}\n\n.cts-footer-inner {\n  max-width: 1440px;\n  margin: 0 auto;\n  padding: 8px 28px;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 12px;\n  font-family: var(--font-mono);\n  font-size: 10.5px;\n  color: var(--ink-secondary);\n  flex-wrap: wrap;\n}\n\n/* 设计稿画板定位与小控件局部放大预览 */\n.cts-design-stage {\n  position: relative;\n  display: inline-block;\n  max-width: 100%;\n  border: 1px solid var(--border-hair);\n  background: #FFFFFF;\n}\n.cts-design-stage img {\n  display: block;\n  width: 100%;\n  height: auto;\n}\n.cts-design-overlay {\n  position: absolute;\n  inset: 0;\n  width: 100%;\n  height: 100%;\n  pointer-events: none;\n}\n.cts-design-label {\n  position: absolute;\n  padding: 2px 6px;\n  background: var(--accent);\n  color: #FFFFFF;\n  font-family: var(--font-mono);\n  font-size: 10.5px;\n  line-height: 1.3;\n  white-space: nowrap;\n  pointer-events: none;\n}\n.cts-design-zoom {\n  position: absolute;\n  bottom: 8px;\n  width: 136px;\n  height: 136px;\n  border: 2px solid var(--accent);\n  background: #FFFFFF;\n  pointer-events: none;\n}\n\n/* 活动日志精密时间轴与锁定面板 */\n.cts-tl-stats {\n  display: grid;\n  grid-template-columns: repeat(3, 1fr);\n  border: 1px solid var(--border-hair);\n  background: var(--bg-canvas);\n}\n.cts-tl-stat {\n  padding: 10px 12px;\n  border-right: 1px solid var(--border-hair);\n}\n.cts-tl-stat:last-child { border-right: 0; }\n.cts-timeline {\n  position: relative;\n  padding-left: 18px;\n  border-left: 1px solid var(--border-hair);\n  margin-left: 7px;\n  display: flex;\n  flex-direction: column;\n  gap: 10px;\n}\n.cts-tl-item {\n  position: relative;\n  border: 1px solid var(--border-hair);\n  background: var(--bg-surface);\n  padding: 10px 12px;\n}\n.cts-tl-node {\n  position: absolute;\n  left: -23px;\n  top: 14px;\n  width: 9px;\n  height: 9px;\n  background: var(--ink-secondary);\n  border: 2px solid var(--bg-surface);\n}\n.cts-tl-node.completed { background: var(--state-pass); }\n.cts-tl-node.failed { background: var(--state-fail); }\n.cts-tl-node.started {\n  background: var(--accent);\n  animation: ctsPulse 1.5s infinite;\n}\n@keyframes ctsPulse {\n  0%, 100% { box-shadow: 0 0 0 0 rgba(45, 91, 255, 0.45); }\n  50% { box-shadow: 0 0 0 5px rgba(45, 91, 255, 0); }\n}\n.cts-lock-box {\n  border: 1px dashed var(--border-strong);\n  background: var(--bg-canvas);\n  padding: 28px 20px;\n  text-align: center;\n}\n\n/* 响应式 */\n@media (max-width: 1024px) {\n  .cts-kpi-grid { grid-template-columns: repeat(2, 1fr); }\n  .cts-kpi-cell { border-bottom: 1px solid var(--border-hair); }\n  .cts-split { grid-template-columns: 1fr; }\n  .cts-inspector { position: static; max-height: none; }\n}\n\n@media (max-width: 640px) {\n  .cts-topbar-inner, .cts-main, .cts-blocker-inner, .cts-footer-inner { padding-left: 14px; padding-right: 14px; }\n  .cts-kpi-cell { padding: 14px 16px; }\n  .cts-kpi-val { font-size: 26px; }\n  .cts-steps { width: 100%; overflow-x: auto; }\n}";
 
 		// === web/api/rpc.js ===
 function toArray(val) {
@@ -585,7 +585,7 @@ function TopBar() {
 					type: 'button',
 					className: `cts-btn sm joined${drawer === 'governance' ? ' primary' : ''}`,
 					onClick: () => setDrawer(drawer === 'governance' ? null : 'governance')
-				}, '技能 · 设置')
+				}, '日志 · 设置')
 			)
 		),
 		liveRun?.running ? h('div', { className: 'cts-run-strip', title: liveRun.label },
@@ -3771,106 +3771,75 @@ function JobsDrawer() {
 }
 
 		// === web/drawers/GovernanceDrawer.js ===
+function aggregateRuns(rawItems) {
+	const byRun = new Map();
+	const list = [];
+	for (const row of rawItems) {
+		const key = row.run || row.id;
+		const existing = byRun.get(key);
+		if (!existing) {
+			const entry = {
+				...row,
+				startedAt: row.stage === 'started' ? row.at : '',
+				endedAt: row.stage !== 'started' ? row.at : '',
+				detailText: row.detail || ''
+			};
+			byRun.set(key, entry);
+			list.push(entry);
+		} else {
+			if (row.stage === 'started') existing.startedAt = row.at;
+			else {
+				if (!existing.endedAt) {
+					existing.stage = row.stage;
+					existing.endedAt = row.at;
+				}
+				if (row.detail && !existing.detailText) existing.detailText = row.detail;
+			}
+		}
+	}
+	return list.map((it) => {
+		let duration = '';
+		if (it.startedAt && it.endedAt) {
+			const ms = Math.max(0, new Date(it.endedAt).getTime() - new Date(it.startedAt).getTime());
+			duration = ms >= 60000 ? `${(ms / 60000).toFixed(1)}m` : ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
+		}
+		return { ...it, duration };
+	});
+}
+
 function GovernanceDrawer() {
 	const {
-		projectId, currentProject, drawer, setDrawer, notify, refreshMatchedSkills, loadProjects
+		projectId, moduleId, currentProject, drawer, setDrawer, notify, loadProjects
 	} = useWorkspace();
 
 	const open = drawer === 'governance';
-	const [tab, setTab] = React.useState('skills'); // skills | settings | activity
-	const [skills, setSkills] = React.useState([]);
-	const [skillJson, setSkillJson] = React.useState('');
-	const [testResult, setTestResult] = React.useState(null);
+	const [tab, setTab] = React.useState('activity'); // activity | settings | skills
 	const [activities, setActivities] = React.useState([]);
+	const [nextCursor, setNextCursor] = React.useState(null);
+	const [roleFilter, setRoleFilter] = React.useState('all'); // all | agent | platform | failed
 	const [busy, setBusy] = React.useState('');
 
-	const loadSkills = React.useCallback(async () => {
+	const loadActivities = React.useCallback(async (cursor = undefined, append = false) => {
+		setBusy(append ? 'more' : 'refresh');
 		try {
-			const res = await apiCall('domainSkills.list', {});
-			setSkills(Array.isArray(res?.skills) ? res.skills : (Array.isArray(res?.items) ? res.items : []));
+			const res = await apiCall('activity.list', {
+				project: projectId || undefined,
+				module: moduleId || undefined,
+				cursor
+			});
+			const rows = toArray(res?.items);
+			setActivities((prev) => append ? [...prev, ...rows] : rows);
+			setNextCursor(res?.next ?? null);
 		} catch {
-			setSkills([]);
+			if (!append) setActivities([]);
+		} finally {
+			setBusy('');
 		}
-	}, []);
-
-	const loadActivities = React.useCallback(async () => {
-		try {
-			const res = await apiCall('activity.list', { project: projectId || undefined, limit: 40 });
-			setActivities(Array.isArray(res?.items) ? res.items : []);
-		} catch {
-			setActivities([]);
-		}
-	}, [projectId]);
+	}, [projectId, moduleId]);
 
 	React.useEffect(() => {
-		if (!open) return;
-		if (tab === 'skills') loadSkills();
-		if (tab === 'activity') loadActivities();
-	}, [open, tab, loadSkills, loadActivities]);
-
-	const handleTestSkill = async () => {
-		if (!skillJson.trim()) return;
-		setBusy('testSkill');
-		try {
-			const parsed = JSON.parse(skillJson);
-			const res = await apiCall('domainSkills.test', { skill: parsed });
-			setTestResult(res);
-			notify(res?.passed ? '样例自测全部通过，可发布' : '样例自测未全部通过', res?.passed ? 'pass' : 'warn');
-		} catch (e) {
-			notify(e.message || 'JSON 解析或自测失败', 'fail');
-		} finally {
-			setBusy('');
-		}
-	};
-
-	const handleImportSkill = async () => {
-		if (!testResult?.passed) {
-			notify('请先通过样例自测再发布', 'warn');
-			return;
-		}
-		setBusy('importSkill');
-		try {
-			const parsed = JSON.parse(skillJson);
-			await apiCall('domainSkills.import', { skill: parsed });
-			setSkillJson('');
-			setTestResult(null);
-			await loadSkills();
-			await refreshMatchedSkills();
-			notify('领域技能包已发布', 'pass');
-		} catch (e) {
-			notify(e.message, 'fail');
-		} finally {
-			setBusy('');
-		}
-	};
-
-	const handleToggleSkill = async (id, status) => {
-		setBusy(id);
-		try {
-			await apiCall('domainSkills.toggle', { id, status, gray_projects: status === 'gray' && projectId ? [projectId] : undefined });
-			await loadSkills();
-			await refreshMatchedSkills();
-			notify(`已切换为 ${status}`, 'pass');
-		} catch (e) {
-			notify(e.message, 'fail');
-		} finally {
-			setBusy('');
-		}
-	};
-
-	const handleRollbackSkill = async (id, targetVersion) => {
-		setBusy(id);
-		try {
-			await apiCall('domainSkills.rollback', { id, target_version: targetVersion });
-			await loadSkills();
-			await refreshMatchedSkills();
-			notify(`已回滚至 v${targetVersion}`, 'pass');
-		} catch (e) {
-			notify(e.message, 'fail');
-		} finally {
-			setBusy('');
-		}
-	};
+		if (open && tab === 'activity') loadActivities();
+	}, [open, tab, loadActivities]);
 
 	const handleAutoConfig = async () => {
 		if (!projectId) return;
@@ -3886,61 +3855,101 @@ function GovernanceDrawer() {
 		}
 	};
 
+	const runs = React.useMemo(() => aggregateRuns(activities), [activities]);
+	const completedCount = runs.filter((r) => r.stage === 'completed').length;
+	const failedCount = runs.filter((r) => r.stage === 'failed').length;
+	const runningCount = runs.filter((r) => r.stage === 'started').length;
+	const passRate = runs.length ? `${Math.round(((completedCount) / Math.max(1, completedCount + failedCount)) * 100)}%` : '—';
+
+	const filteredRuns = React.useMemo(() => {
+		if (roleFilter === 'all') return runs;
+		if (roleFilter === 'failed') return runs.filter((r) => r.stage === 'failed');
+		if (roleFilter === 'platform') return runs.filter((r) => r.role === 'platform');
+		return runs.filter((r) => r.role && r.role !== 'platform');
+	}, [runs, roleFilter]);
+
+	const stageBadge = (stage) => {
+		if (stage === 'completed') return h('span', { className: 'cts-badge pass' }, '完成');
+		if (stage === 'failed') return h('span', { className: 'cts-badge fail' }, '中断');
+		return h('span', { className: 'cts-badge accent' }, '执行中');
+	};
+
 	return h(SideDrawer, {
 		open,
-		title: '领域技能治理与平台设置',
-		subtitle: '业务知识沉淀 · 项目质量模板 · 活动日志',
+		title: '活动日志与平台设置',
+		subtitle: projectId ? `${currentProject?.name || projectId}` : '全局工作台',
 		onClose: () => setDrawer(null)
 	},
 		h('div', { style: { display: 'flex', flexDirection: 'column', gap: 14 } },
 			h('div', { className: 'cts-subtabs' },
-				h('button', { type: 'button', className: `cts-subtab${tab === 'skills' ? ' active' : ''}`, onClick: () => setTab('skills') }, `领域技能 (${skills.length})`),
+				h('button', { type: 'button', className: `cts-subtab${tab === 'activity' ? ' active' : ''}`, onClick: () => setTab('activity') }, `活动遥测 (${runs.length})`),
 				h('button', { type: 'button', className: `cts-subtab${tab === 'settings' ? ' active' : ''}`, onClick: () => setTab('settings') }, '项目配置'),
-				h('button', { type: 'button', className: `cts-subtab${tab === 'activity' ? ' active' : ''}`, onClick: () => setTab('activity') }, '活动日志')
+				h('button', { type: 'button', className: `cts-subtab${tab === 'skills' ? ' active' : ''}`, onClick: () => setTab('skills') }, '🔒 业务规则')
 			),
 
-			tab === 'skills' ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
-				h('div', { className: 'cts-panel', style: { padding: 12, display: 'flex', flexDirection: 'column', gap: 8 } },
-					h('div', { style: { fontWeight: 600, fontSize: 12.5 } }, '导入技能包（须先通过样例自测）'),
-					h('textarea', {
-						className: 'cts-textarea font-mono',
-						style: { fontSize: 11 },
-						value: skillJson,
-						onChange: (e) => { setSkillJson(e.target.value); setTestResult(null); },
-						placeholder: '粘贴领域技能包 JSON…'
-					}),
-					testResult ? h('div', { className: `cts-badge ${testResult.passed ? 'pass' : 'fail'}` },
-						testResult.passed ? '✓ 样例自测全部通过' : `✗ 自测失败：${toArray(testResult.errors).join('；')}`
-					) : null,
-					h('div', { style: { display: 'flex', gap: 8 } },
-						h('button', { type: 'button', className: 'cts-btn sm', disabled: !skillJson.trim() || busy === 'testSkill', onClick: handleTestSkill }, '1. 运行样例自测'),
-						h('button', { type: 'button', className: 'cts-btn sm primary', disabled: !testResult?.passed || busy === 'importSkill', onClick: handleImportSkill }, '2. 确认发布')
+			tab === 'activity' ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
+				// 3 列遥测概览
+				h('div', { className: 'cts-tl-stats' },
+					h('div', { className: 'cts-tl-stat' },
+						h('div', { style: { fontSize: 10.5, color: 'var(--ink-secondary)' } }, '执行批次'),
+						h('div', { className: 'font-mono tnum', style: { fontSize: 18, fontWeight: 600, marginTop: 4 } }, runs.length)
+					),
+					h('div', { className: 'cts-tl-stat' },
+						h('div', { style: { fontSize: 10.5, color: 'var(--ink-secondary)' } }, '完成率'),
+						h('div', { className: 'font-mono tnum', style: { fontSize: 18, fontWeight: 600, marginTop: 4, color: 'var(--state-pass)' } }, passRate)
+					),
+					h('div', { className: 'cts-tl-stat' },
+						h('div', { style: { fontSize: 10.5, color: 'var(--ink-secondary)' } }, runningCount ? '进行中 / 异常' : '异常中断'),
+						h('div', { className: 'font-mono tnum', style: { fontSize: 18, fontWeight: 600, marginTop: 4, color: failedCount ? 'var(--state-fail)' : 'var(--ink-primary)' } },
+							runningCount ? `${runningCount} / ${failedCount}` : failedCount
+						)
 					)
 				),
-				skills.map((sk) => h('div', { key: sk.id, className: 'cts-panel', style: { padding: 12, display: 'flex', flexDirection: 'column', gap: 6 } },
-					h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
-						h('span', { style: { fontWeight: 600 } }, sk.title || sk.id),
-						h('span', { className: `cts-badge ${sk.status === 'active' ? 'pass' : sk.status === 'gray' ? 'accent' : 'warn'}` }, `${sk.status} · v${sk.version || 1}`)
+
+				// 筛选栏
+				h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+					h('div', { className: 'cts-subtabs' },
+						[
+							['all', '全部'],
+							['agent', 'Agent'],
+							['platform', '平台'],
+							['failed', '异常']
+						].map(([k, lbl]) => h('button', {
+							key: k, type: 'button',
+							className: `cts-subtab${roleFilter === k ? ' active' : ''}`,
+							style: { padding: '4px 10px', fontSize: 11.5 },
+							onClick: () => setRoleFilter(k)
+						}, lbl))
 					),
-					h('div', { className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)' } },
-						`责任人：${sk.owner || '未指定'} · 匹配：${toArray(sk.match_patterns).join(', ') || '通用'}`
-					),
-					h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 } },
-						['active', 'gray', 'disabled'].map((st) => h('button', {
-							key: st,
-							type: 'button',
-							className: `cts-btn sm${sk.status === st ? ' primary' : ''}`,
-							disabled: busy === sk.id,
-							onClick: () => handleToggleSkill(sk.id, st)
-						}, st === 'active' ? '全量启用' : st === 'gray' ? '灰度本项' : '停用')),
-						toArray(sk.history).length ? h('button', {
-							type: 'button',
-							className: 'cts-btn sm',
-							disabled: busy === sk.id,
-							onClick: () => handleRollbackSkill(sk.id, toArray(sk.history)[0].version)
-						}, `回滚至 v${toArray(sk.history)[0].version}`) : null
+					h('button', { type: 'button', className: 'cts-btn sm', disabled: busy === 'refresh', onClick: () => loadActivities() },
+						busy === 'refresh' ? '刷新中…' : '刷新'
 					)
-				))
+				),
+
+				// 精密时间轴
+				!filteredRuns.length ? h('div', { style: { color: 'var(--ink-secondary)', fontSize: 12.5, padding: '16px 0' } }, '当前筛选下暂无活动记录。')
+					: h('div', { className: 'cts-timeline' },
+						filteredRuns.map((act, i) => h('div', { key: act.id || i, className: 'cts-tl-item' },
+							h('span', { className: `cts-tl-node ${act.stage || ''}` }),
+							h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 } },
+								h('span', { style: { fontWeight: 600, fontSize: 12.5 } }, act.action || '操作'),
+								stageBadge(act.stage)
+							),
+							act.detailText ? h('div', { style: { fontSize: 12, color: 'var(--ink-secondary)', marginTop: 4, wordBreak: 'break-word' } }, act.detailText) : null,
+							h('div', { className: 'font-mono tnum', style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6, fontSize: 10.5, color: 'var(--ink-secondary)' } },
+								h('span', null, act.at ? act.at.replace('T', ' ').slice(0, 19) : ''),
+								act.duration ? h('span', { style: { color: 'var(--accent)' } }, `耗时 ${act.duration}`) : null,
+								act.role ? h('span', null, act.role) : null,
+								act.artifact ? h('span', null, act.artifact) : null
+							)
+						))
+					),
+
+				nextCursor !== null ? h('button', {
+					type: 'button', className: 'cts-btn sm',
+					disabled: busy === 'more',
+					onClick: () => loadActivities(nextCursor, true)
+				}, busy === 'more' ? '加载中…' : '加载更早记录') : null
 			) : null,
 
 			tab === 'settings' ? h('div', { className: 'cts-panel', style: { padding: 14, display: 'flex', flexDirection: 'column', gap: 10 } },
@@ -3956,15 +3965,12 @@ function GovernanceDrawer() {
 					)
 			) : null,
 
-			tab === 'activity' ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
-				!activities.length ? h('div', { style: { color: 'var(--ink-secondary)', fontSize: 12.5 } }, '暂无活动记录。')
-					: activities.map((act, i) => h('div', { key: act.id || i, className: 'cts-panel', style: { padding: 10 } },
-						h('div', { style: { display: 'flex', justifyContent: 'space-between', fontSize: 12 } },
-							h('span', { style: { fontWeight: 500 } }, act.label || act.action),
-							h('span', { className: 'font-mono', style: { fontSize: 10.5, color: 'var(--ink-secondary)' } }, act.status || '')
-						),
-						act.at ? h('div', { className: 'font-mono', style: { fontSize: 10.5, color: 'var(--ink-secondary)', marginTop: 2 } }, act.at) : null
-					))
+			tab === 'skills' ? h('div', { className: 'cts-lock-box' },
+				h('div', { className: 'cts-badge warn', style: { marginBottom: 10 } }, '🔒 已锁定 · 暂未开放'),
+				h('div', { className: 'font-display', style: { fontWeight: 600, fontSize: 14.5, marginBottom: 6 } }, '业务规则包（领域技能）暂不对外开放'),
+				h('p', { style: { margin: 0, fontSize: 12.5, color: 'var(--ink-secondary)', lineHeight: 1.6 } },
+					'该模块用于后续团队沉淀各功能点的测试判据与验收样例。当前版本已锁定隐藏，测试人员无需在此进行任何配置。'
+				)
 			) : null
 		)
 	);

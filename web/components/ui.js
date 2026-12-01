@@ -113,7 +113,7 @@ export function TopBar() {
 					type: 'button',
 					className: `cts-btn sm joined${drawer === 'governance' ? ' primary' : ''}`,
 					onClick: () => setDrawer(drawer === 'governance' ? null : 'governance')
-				}, '技能 · 设置')
+				}, '日志 · 设置')
 			)
 		),
 		liveRun?.running ? h('div', { className: 'cts-run-strip', title: liveRun.label },

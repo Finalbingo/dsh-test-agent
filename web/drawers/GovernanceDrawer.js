@@ -2,106 +2,75 @@ import { apiCall, toArray } from '../api/rpc.js';
 import { useWorkspace } from '../store/workspace.js';
 import { SideDrawer } from '../components/ui.js';
 
+function aggregateRuns(rawItems) {
+	const byRun = new Map();
+	const list = [];
+	for (const row of rawItems) {
+		const key = row.run || row.id;
+		const existing = byRun.get(key);
+		if (!existing) {
+			const entry = {
+				...row,
+				startedAt: row.stage === 'started' ? row.at : '',
+				endedAt: row.stage !== 'started' ? row.at : '',
+				detailText: row.detail || ''
+			};
+			byRun.set(key, entry);
+			list.push(entry);
+		} else {
+			if (row.stage === 'started') existing.startedAt = row.at;
+			else {
+				if (!existing.endedAt) {
+					existing.stage = row.stage;
+					existing.endedAt = row.at;
+				}
+				if (row.detail && !existing.detailText) existing.detailText = row.detail;
+			}
+		}
+	}
+	return list.map((it) => {
+		let duration = '';
+		if (it.startedAt && it.endedAt) {
+			const ms = Math.max(0, new Date(it.endedAt).getTime() - new Date(it.startedAt).getTime());
+			duration = ms >= 60000 ? `${(ms / 60000).toFixed(1)}m` : ms >= 1000 ? `${(ms / 1000).toFixed(1)}s` : `${ms}ms`;
+		}
+		return { ...it, duration };
+	});
+}
+
 export function GovernanceDrawer() {
 	const {
-		projectId, currentProject, drawer, setDrawer, notify, refreshMatchedSkills, loadProjects
+		projectId, moduleId, currentProject, drawer, setDrawer, notify, loadProjects
 	} = useWorkspace();
 
 	const open = drawer === 'governance';
-	const [tab, setTab] = React.useState('skills'); // skills | settings | activity
-	const [skills, setSkills] = React.useState([]);
-	const [skillJson, setSkillJson] = React.useState('');
-	const [testResult, setTestResult] = React.useState(null);
+	const [tab, setTab] = React.useState('activity'); // activity | settings | skills
 	const [activities, setActivities] = React.useState([]);
+	const [nextCursor, setNextCursor] = React.useState(null);
+	const [roleFilter, setRoleFilter] = React.useState('all'); // all | agent | platform | failed
 	const [busy, setBusy] = React.useState('');
 
-	const loadSkills = React.useCallback(async () => {
+	const loadActivities = React.useCallback(async (cursor = undefined, append = false) => {
+		setBusy(append ? 'more' : 'refresh');
 		try {
-			const res = await apiCall('domainSkills.list', {});
-			setSkills(Array.isArray(res?.skills) ? res.skills : (Array.isArray(res?.items) ? res.items : []));
+			const res = await apiCall('activity.list', {
+				project: projectId || undefined,
+				module: moduleId || undefined,
+				cursor
+			});
+			const rows = toArray(res?.items);
+			setActivities((prev) => append ? [...prev, ...rows] : rows);
+			setNextCursor(res?.next ?? null);
 		} catch {
-			setSkills([]);
+			if (!append) setActivities([]);
+		} finally {
+			setBusy('');
 		}
-	}, []);
-
-	const loadActivities = React.useCallback(async () => {
-		try {
-			const res = await apiCall('activity.list', { project: projectId || undefined, limit: 40 });
-			setActivities(Array.isArray(res?.items) ? res.items : []);
-		} catch {
-			setActivities([]);
-		}
-	}, [projectId]);
+	}, [projectId, moduleId]);
 
 	React.useEffect(() => {
-		if (!open) return;
-		if (tab === 'skills') loadSkills();
-		if (tab === 'activity') loadActivities();
-	}, [open, tab, loadSkills, loadActivities]);
-
-	const handleTestSkill = async () => {
-		if (!skillJson.trim()) return;
-		setBusy('testSkill');
-		try {
-			const parsed = JSON.parse(skillJson);
-			const res = await apiCall('domainSkills.test', { skill: parsed });
-			setTestResult(res);
-			notify(res?.passed ? '样例自测全部通过，可发布' : '样例自测未全部通过', res?.passed ? 'pass' : 'warn');
-		} catch (e) {
-			notify(e.message || 'JSON 解析或自测失败', 'fail');
-		} finally {
-			setBusy('');
-		}
-	};
-
-	const handleImportSkill = async () => {
-		if (!testResult?.passed) {
-			notify('请先通过样例自测再发布', 'warn');
-			return;
-		}
-		setBusy('importSkill');
-		try {
-			const parsed = JSON.parse(skillJson);
-			await apiCall('domainSkills.import', { skill: parsed });
-			setSkillJson('');
-			setTestResult(null);
-			await loadSkills();
-			await refreshMatchedSkills();
-			notify('领域技能包已发布', 'pass');
-		} catch (e) {
-			notify(e.message, 'fail');
-		} finally {
-			setBusy('');
-		}
-	};
-
-	const handleToggleSkill = async (id, status) => {
-		setBusy(id);
-		try {
-			await apiCall('domainSkills.toggle', { id, status, gray_projects: status === 'gray' && projectId ? [projectId] : undefined });
-			await loadSkills();
-			await refreshMatchedSkills();
-			notify(`已切换为 ${status}`, 'pass');
-		} catch (e) {
-			notify(e.message, 'fail');
-		} finally {
-			setBusy('');
-		}
-	};
-
-	const handleRollbackSkill = async (id, targetVersion) => {
-		setBusy(id);
-		try {
-			await apiCall('domainSkills.rollback', { id, target_version: targetVersion });
-			await loadSkills();
-			await refreshMatchedSkills();
-			notify(`已回滚至 v${targetVersion}`, 'pass');
-		} catch (e) {
-			notify(e.message, 'fail');
-		} finally {
-			setBusy('');
-		}
-	};
+		if (open && tab === 'activity') loadActivities();
+	}, [open, tab, loadActivities]);
 
 	const handleAutoConfig = async () => {
 		if (!projectId) return;
@@ -117,61 +86,101 @@ export function GovernanceDrawer() {
 		}
 	};
 
+	const runs = React.useMemo(() => aggregateRuns(activities), [activities]);
+	const completedCount = runs.filter((r) => r.stage === 'completed').length;
+	const failedCount = runs.filter((r) => r.stage === 'failed').length;
+	const runningCount = runs.filter((r) => r.stage === 'started').length;
+	const passRate = runs.length ? `${Math.round(((completedCount) / Math.max(1, completedCount + failedCount)) * 100)}%` : '—';
+
+	const filteredRuns = React.useMemo(() => {
+		if (roleFilter === 'all') return runs;
+		if (roleFilter === 'failed') return runs.filter((r) => r.stage === 'failed');
+		if (roleFilter === 'platform') return runs.filter((r) => r.role === 'platform');
+		return runs.filter((r) => r.role && r.role !== 'platform');
+	}, [runs, roleFilter]);
+
+	const stageBadge = (stage) => {
+		if (stage === 'completed') return h('span', { className: 'cts-badge pass' }, '完成');
+		if (stage === 'failed') return h('span', { className: 'cts-badge fail' }, '中断');
+		return h('span', { className: 'cts-badge accent' }, '执行中');
+	};
+
 	return h(SideDrawer, {
 		open,
-		title: '领域技能治理与平台设置',
-		subtitle: '业务知识沉淀 · 项目质量模板 · 活动日志',
+		title: '活动日志与平台设置',
+		subtitle: projectId ? `${currentProject?.name || projectId}` : '全局工作台',
 		onClose: () => setDrawer(null)
 	},
 		h('div', { style: { display: 'flex', flexDirection: 'column', gap: 14 } },
 			h('div', { className: 'cts-subtabs' },
-				h('button', { type: 'button', className: `cts-subtab${tab === 'skills' ? ' active' : ''}`, onClick: () => setTab('skills') }, `领域技能 (${skills.length})`),
+				h('button', { type: 'button', className: `cts-subtab${tab === 'activity' ? ' active' : ''}`, onClick: () => setTab('activity') }, `活动遥测 (${runs.length})`),
 				h('button', { type: 'button', className: `cts-subtab${tab === 'settings' ? ' active' : ''}`, onClick: () => setTab('settings') }, '项目配置'),
-				h('button', { type: 'button', className: `cts-subtab${tab === 'activity' ? ' active' : ''}`, onClick: () => setTab('activity') }, '活动日志')
+				h('button', { type: 'button', className: `cts-subtab${tab === 'skills' ? ' active' : ''}`, onClick: () => setTab('skills') }, '🔒 业务规则')
 			),
 
-			tab === 'skills' ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
-				h('div', { className: 'cts-panel', style: { padding: 12, display: 'flex', flexDirection: 'column', gap: 8 } },
-					h('div', { style: { fontWeight: 600, fontSize: 12.5 } }, '导入技能包（须先通过样例自测）'),
-					h('textarea', {
-						className: 'cts-textarea font-mono',
-						style: { fontSize: 11 },
-						value: skillJson,
-						onChange: (e) => { setSkillJson(e.target.value); setTestResult(null); },
-						placeholder: '粘贴领域技能包 JSON…'
-					}),
-					testResult ? h('div', { className: `cts-badge ${testResult.passed ? 'pass' : 'fail'}` },
-						testResult.passed ? '✓ 样例自测全部通过' : `✗ 自测失败：${toArray(testResult.errors).join('；')}`
-					) : null,
-					h('div', { style: { display: 'flex', gap: 8 } },
-						h('button', { type: 'button', className: 'cts-btn sm', disabled: !skillJson.trim() || busy === 'testSkill', onClick: handleTestSkill }, '1. 运行样例自测'),
-						h('button', { type: 'button', className: 'cts-btn sm primary', disabled: !testResult?.passed || busy === 'importSkill', onClick: handleImportSkill }, '2. 确认发布')
+			tab === 'activity' ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
+				// 3 列遥测概览
+				h('div', { className: 'cts-tl-stats' },
+					h('div', { className: 'cts-tl-stat' },
+						h('div', { style: { fontSize: 10.5, color: 'var(--ink-secondary)' } }, '执行批次'),
+						h('div', { className: 'font-mono tnum', style: { fontSize: 18, fontWeight: 600, marginTop: 4 } }, runs.length)
+					),
+					h('div', { className: 'cts-tl-stat' },
+						h('div', { style: { fontSize: 10.5, color: 'var(--ink-secondary)' } }, '完成率'),
+						h('div', { className: 'font-mono tnum', style: { fontSize: 18, fontWeight: 600, marginTop: 4, color: 'var(--state-pass)' } }, passRate)
+					),
+					h('div', { className: 'cts-tl-stat' },
+						h('div', { style: { fontSize: 10.5, color: 'var(--ink-secondary)' } }, runningCount ? '进行中 / 异常' : '异常中断'),
+						h('div', { className: 'font-mono tnum', style: { fontSize: 18, fontWeight: 600, marginTop: 4, color: failedCount ? 'var(--state-fail)' : 'var(--ink-primary)' } },
+							runningCount ? `${runningCount} / ${failedCount}` : failedCount
+						)
 					)
 				),
-				skills.map((sk) => h('div', { key: sk.id, className: 'cts-panel', style: { padding: 12, display: 'flex', flexDirection: 'column', gap: 6 } },
-					h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
-						h('span', { style: { fontWeight: 600 } }, sk.title || sk.id),
-						h('span', { className: `cts-badge ${sk.status === 'active' ? 'pass' : sk.status === 'gray' ? 'accent' : 'warn'}` }, `${sk.status} · v${sk.version || 1}`)
+
+				// 筛选栏
+				h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+					h('div', { className: 'cts-subtabs' },
+						[
+							['all', '全部'],
+							['agent', 'Agent'],
+							['platform', '平台'],
+							['failed', '异常']
+						].map(([k, lbl]) => h('button', {
+							key: k, type: 'button',
+							className: `cts-subtab${roleFilter === k ? ' active' : ''}`,
+							style: { padding: '4px 10px', fontSize: 11.5 },
+							onClick: () => setRoleFilter(k)
+						}, lbl))
 					),
-					h('div', { className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)' } },
-						`责任人：${sk.owner || '未指定'} · 匹配：${toArray(sk.match_patterns).join(', ') || '通用'}`
-					),
-					h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 4 } },
-						['active', 'gray', 'disabled'].map((st) => h('button', {
-							key: st,
-							type: 'button',
-							className: `cts-btn sm${sk.status === st ? ' primary' : ''}`,
-							disabled: busy === sk.id,
-							onClick: () => handleToggleSkill(sk.id, st)
-						}, st === 'active' ? '全量启用' : st === 'gray' ? '灰度本项' : '停用')),
-						toArray(sk.history).length ? h('button', {
-							type: 'button',
-							className: 'cts-btn sm',
-							disabled: busy === sk.id,
-							onClick: () => handleRollbackSkill(sk.id, toArray(sk.history)[0].version)
-						}, `回滚至 v${toArray(sk.history)[0].version}`) : null
+					h('button', { type: 'button', className: 'cts-btn sm', disabled: busy === 'refresh', onClick: () => loadActivities() },
+						busy === 'refresh' ? '刷新中…' : '刷新'
 					)
-				))
+				),
+
+				// 精密时间轴
+				!filteredRuns.length ? h('div', { style: { color: 'var(--ink-secondary)', fontSize: 12.5, padding: '16px 0' } }, '当前筛选下暂无活动记录。')
+					: h('div', { className: 'cts-timeline' },
+						filteredRuns.map((act, i) => h('div', { key: act.id || i, className: 'cts-tl-item' },
+							h('span', { className: `cts-tl-node ${act.stage || ''}` }),
+							h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 } },
+								h('span', { style: { fontWeight: 600, fontSize: 12.5 } }, act.action || '操作'),
+								stageBadge(act.stage)
+							),
+							act.detailText ? h('div', { style: { fontSize: 12, color: 'var(--ink-secondary)', marginTop: 4, wordBreak: 'break-word' } }, act.detailText) : null,
+							h('div', { className: 'font-mono tnum', style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6, fontSize: 10.5, color: 'var(--ink-secondary)' } },
+								h('span', null, act.at ? act.at.replace('T', ' ').slice(0, 19) : ''),
+								act.duration ? h('span', { style: { color: 'var(--accent)' } }, `耗时 ${act.duration}`) : null,
+								act.role ? h('span', null, act.role) : null,
+								act.artifact ? h('span', null, act.artifact) : null
+							)
+						))
+					),
+
+				nextCursor !== null ? h('button', {
+					type: 'button', className: 'cts-btn sm',
+					disabled: busy === 'more',
+					onClick: () => loadActivities(nextCursor, true)
+				}, busy === 'more' ? '加载中…' : '加载更早记录') : null
 			) : null,
 
 			tab === 'settings' ? h('div', { className: 'cts-panel', style: { padding: 14, display: 'flex', flexDirection: 'column', gap: 10 } },
@@ -187,15 +196,12 @@ export function GovernanceDrawer() {
 					)
 			) : null,
 
-			tab === 'activity' ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
-				!activities.length ? h('div', { style: { color: 'var(--ink-secondary)', fontSize: 12.5 } }, '暂无活动记录。')
-					: activities.map((act, i) => h('div', { key: act.id || i, className: 'cts-panel', style: { padding: 10 } },
-						h('div', { style: { display: 'flex', justifyContent: 'space-between', fontSize: 12 } },
-							h('span', { style: { fontWeight: 500 } }, act.label || act.action),
-							h('span', { className: 'font-mono', style: { fontSize: 10.5, color: 'var(--ink-secondary)' } }, act.status || '')
-						),
-						act.at ? h('div', { className: 'font-mono', style: { fontSize: 10.5, color: 'var(--ink-secondary)', marginTop: 2 } }, act.at) : null
-					))
+			tab === 'skills' ? h('div', { className: 'cts-lock-box' },
+				h('div', { className: 'cts-badge warn', style: { marginBottom: 10 } }, '🔒 已锁定 · 暂未开放'),
+				h('div', { className: 'font-display', style: { fontWeight: 600, fontSize: 14.5, marginBottom: 6 } }, '业务规则包（领域技能）暂不对外开放'),
+				h('p', { style: { margin: 0, fontSize: 12.5, color: 'var(--ink-secondary)', lineHeight: 1.6 } },
+					'该模块用于后续团队沉淀各功能点的测试判据与验收样例。当前版本已锁定隐藏，测试人员无需在此进行任何配置。'
+				)
 			) : null
 		)
 	);
