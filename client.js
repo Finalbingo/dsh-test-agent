@@ -89,7 +89,7 @@ function fileUrl(params = {}) {
 	for (const [k, v] of Object.entries(next)) {
 		if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
 	}
-	return `/cts/api/file?${qs.toString()}`;
+	return `/cts/file?${qs.toString()}`;
 }
 
 function downloadUrl(params = {}) {
