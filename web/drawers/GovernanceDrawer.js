@@ -18,7 +18,7 @@ export function GovernanceDrawer() {
 	const loadSkills = React.useCallback(async () => {
 		try {
 			const res = await apiCall('domainSkills.list', {});
-			setSkills(Array.isArray(res?.items) ? res.items : []);
+			setSkills(Array.isArray(res?.skills) ? res.skills : (Array.isArray(res?.items) ? res.items : []));
 		} catch {
 			setSkills([]);
 		}

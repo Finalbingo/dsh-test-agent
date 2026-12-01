@@ -10,6 +10,7 @@ export function MaterialsStep() {
 	} = useWorkspace();
 
 	const [rows, setRows] = React.useState([]);
+	const [scopeVersion, setScopeVersion] = React.useState(0);
 	const [loading, setLoading] = React.useState(false);
 	const [busy, setBusy] = React.useState('');
 	const [designTab, setDesignTab] = React.useState('jsdesign'); // jsdesign | pixso
@@ -24,13 +25,15 @@ export function MaterialsStep() {
 		if (!projectId) return;
 		setLoading(true);
 		try {
-			const [srcRes, dsRes, jsRes, pxRes] = await Promise.all([
+			const [srcRes, scopeRes, dsRes, jsRes, pxRes] = await Promise.all([
 				apiCall('sources.resolve', { project: projectId, module: moduleId || undefined }),
+				apiCall('sources.view', { project: projectId, module: moduleId || undefined }).catch(() => null),
 				apiCall('design.state', { project: projectId, module: moduleId || undefined }).catch(() => null),
 				apiCall('design.jsdesign.status', { project: projectId }).catch(() => null),
 				apiCall('design.oauthStatus', { project: projectId }).catch(() => null)
 			]);
 			setRows(Array.isArray(srcRes?.rows) ? srcRes.rows : []);
+			setScopeVersion(scopeRes?.version ?? 0);
 			setDesignStats(dsRes);
 			setJsStatus(jsRes);
 			setPixsoStatus(pxRes);
@@ -43,12 +46,21 @@ export function MaterialsStep() {
 
 	React.useEffect(() => { loadAll(); }, [loadAll, revision]);
 
+	const inferRole = (p) => {
+		const low = String(p || '').toLowerCase();
+		if (low.startsWith('design/')) return 'design';
+		if (low.startsWith('signals/') || /\.(dbc|xlsx|csv|arxml)$/.test(low)) return 'interface';
+		return 'requirement';
+	};
+
 	const toggleRow = async (row) => {
 		if (!canEdit) return;
-		const selectedPaths = rows.filter((r) => (r.path === row.path ? !r.selected : r.selected)).map((r) => r.path);
+		const items = rows
+			.filter((r) => (r.path === row.path ? !r.selected : r.selected))
+			.map((r) => ({ path: r.path, role: r.role || inferRole(r.path) }));
 		setBusy(row.path);
 		try {
-			await apiCall('sources.save', { project: projectId, module: moduleId, selected: selectedPaths });
+			await apiCall('sources.save', { project: projectId, module: moduleId, version: scopeVersion, items, mode: 'selected' });
 			await loadAll();
 			await refreshWorkbench();
 		} catch (e) {
@@ -130,6 +142,20 @@ export function MaterialsStep() {
 		}
 	};
 
+	const handleImportPixsoCurrent = async () => {
+		setBusy('pixsoImport');
+		try {
+			await apiCall('design.importCurrent', { project: projectId, module: moduleId });
+			await loadAll();
+			await refreshWorkbench();
+			notify('已触发导入当前 Pixso 文件到本模块', 'pass');
+		} catch (e) {
+			notify(e.message, 'fail');
+		} finally {
+			setBusy('');
+		}
+	};
+
 	if (treeOpen) {
 		return h(DesignTreeViewer, {
 			projectId,
@@ -155,7 +181,7 @@ export function MaterialsStep() {
 		}),
 		h('main', { className: 'cts-main' },
 			h('div', { className: 'cts-section-head' },
-				h('h2', { className: 'cts-h2' }, '工位 1 · 资料范围与 UI 接入'),
+				h('h2', { className: 'cts-h2' }, '资料范围与 UI 接入'),
 				h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
 					h('input', {
 						ref: fileInputRef,
@@ -254,7 +280,10 @@ export function MaterialsStep() {
 								h('span', { className: `cts-badge ${pixsoStatus?.authorized ? 'pass' : 'warn'}` }, pixsoStatus?.authorized ? '已授权' : '未授权')
 							),
 							h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
-								h('button', { type: 'button', className: 'cts-btn primary sm', disabled: busy === 'pixso', onClick: handlePixsoAuth }, '打开 Pixso 授权'),
+								h('button', { type: 'button', className: 'cts-btn primary sm', disabled: !canEdit || busy === 'pixsoImport', onClick: handleImportPixsoCurrent },
+									busy === 'pixsoImport' ? '导入中…' : '导入当前 Pixso 文件'
+								),
+								h('button', { type: 'button', className: 'cts-btn sm', disabled: busy === 'pixso', onClick: handlePixsoAuth }, '打开 Pixso 授权'),
 								h('button', { type: 'button', className: 'cts-btn sm', onClick: loadAll }, '检测连接')
 							)
 						),

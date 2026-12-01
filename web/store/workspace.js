@@ -110,7 +110,7 @@ export function WorkspaceProvider({ children }) {
 		if (!pid) { setJobs([]); return []; }
 		try {
 			const res = await apiCall('jobs.status', { project: pid });
-			const items = Array.isArray(res?.items) ? res.items : [];
+			const items = Array.isArray(res?.jobs) ? res.jobs : (Array.isArray(res?.items) ? res.items : []);
 			setJobs(items);
 			return items;
 		} catch {
@@ -240,6 +240,18 @@ export function WorkspaceProvider({ children }) {
 			}, (event, data) => {
 				if (event === 'run.start') {
 					setLiveRun((prev) => prev ? { ...prev, runId: data.run_id || '' } : prev);
+				} else if (event === 'phase') {
+					setLiveRun((prev) => prev ? {
+						...prev,
+						batch: data.step ?? prev.batch,
+						total: data.total ?? prev.total,
+						label: data.label || prev.label
+					} : prev);
+				} else if (event === 'artifact.updated') {
+					setLiveRun((prev) => prev ? {
+						...prev,
+						produced: typeof data.count === 'number' ? data.count : prev.produced
+					} : prev);
 				} else if (event === 'progress') {
 					setLiveRun((prev) => prev ? {
 						...prev,
@@ -250,10 +262,10 @@ export function WorkspaceProvider({ children }) {
 					} : prev);
 				} else if (event === 'steer.applied') {
 					setLiveRun((prev) => prev ? { ...prev, steerStatus: `第 ${data.batch || prev.batch || '?'} 批已生效` } : prev);
-				} else if (event === 'done') {
+				} else if (event === 'done' || event === 'run.end') {
 					finalResult = data;
 				} else if (event === 'error') {
-					throw new Error(data.error || '生成失败');
+					throw new Error(data.message || data.error || '生成失败');
 				}
 			}, ctrl.signal);
 			setLiveRun((prev) => prev ? { ...prev, running: false } : null);

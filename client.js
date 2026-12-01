@@ -58,12 +58,14 @@ async function apiCall(action, payload = {}, opts = {}) {
 }
 
 async function uploadFile(file, fields = {}) {
-	const form = new FormData();
-	for (const [k, v] of Object.entries(fields)) {
-		if (v !== undefined && v !== null && v !== '') form.append(k, String(v));
-	}
-	form.append('file', file);
-	const res = await fetch('/cts/api/upload', { method: 'POST', body: form });
+	const headers = {
+		'x-filename': encodeURIComponent(file.name),
+		'x-scope': String(fields.scope || 'pool')
+	};
+	if (fields.project) headers['x-project'] = String(fields.project);
+	if (fields.module) headers['x-module'] = String(fields.module);
+	if (fields.dir) headers['x-dir'] = String(fields.dir);
+	const res = await fetch('/cts/api/upload', { method: 'POST', headers, body: file });
 	let data = {};
 	try {
 		data = await res.json();
@@ -255,7 +257,7 @@ function WorkspaceProvider({ children }) {
 		if (!pid) { setJobs([]); return []; }
 		try {
 			const res = await apiCall('jobs.status', { project: pid });
-			const items = Array.isArray(res?.items) ? res.items : [];
+			const items = Array.isArray(res?.jobs) ? res.jobs : (Array.isArray(res?.items) ? res.items : []);
 			setJobs(items);
 			return items;
 		} catch {
@@ -385,6 +387,18 @@ function WorkspaceProvider({ children }) {
 			}, (event, data) => {
 				if (event === 'run.start') {
 					setLiveRun((prev) => prev ? { ...prev, runId: data.run_id || '' } : prev);
+				} else if (event === 'phase') {
+					setLiveRun((prev) => prev ? {
+						...prev,
+						batch: data.step ?? prev.batch,
+						total: data.total ?? prev.total,
+						label: data.label || prev.label
+					} : prev);
+				} else if (event === 'artifact.updated') {
+					setLiveRun((prev) => prev ? {
+						...prev,
+						produced: typeof data.count === 'number' ? data.count : prev.produced
+					} : prev);
 				} else if (event === 'progress') {
 					setLiveRun((prev) => prev ? {
 						...prev,
@@ -395,10 +409,10 @@ function WorkspaceProvider({ children }) {
 					} : prev);
 				} else if (event === 'steer.applied') {
 					setLiveRun((prev) => prev ? { ...prev, steerStatus: `第 ${data.batch || prev.batch || '?'} 批已生效` } : prev);
-				} else if (event === 'done') {
+				} else if (event === 'done' || event === 'run.end') {
 					finalResult = data;
 				} else if (event === 'error') {
-					throw new Error(data.error || '生成失败');
+					throw new Error(data.message || data.error || '生成失败');
 				}
 			}, ctrl.signal);
 			setLiveRun((prev) => prev ? { ...prev, running: false } : null);
@@ -539,7 +553,6 @@ function TopBar() {
 						className: `cts-step-btn${active ? ' active' : ''}`,
 						onClick: () => navigate(step.key)
 					},
-						h('span', { className: 'cts-step-num' }, step.num),
 						h('span', null, step.label),
 						stale ? h('span', { className: 'cts-dot-indicator warn', title: '存在过期或阻断项' })
 							: isCurrentTarget && !active ? h('span', { className: 'cts-dot-indicator accent', title: '当前推荐工位' }) : null
@@ -563,11 +576,11 @@ function TopBar() {
 						? `任务 ${liveRun?.running ? '运行中' : `${runningJobs}运行/${queuedJobs}排队`}`
 						: '后台任务'
 				) : null,
-				h('button', {
+				inModuleContext ? h('button', {
 					type: 'button',
 					className: `cts-btn sm joined${drawer === 'copilot' ? ' primary' : ''}`,
 					onClick: () => setDrawer(drawer === 'copilot' ? null : 'copilot')
-				}, 'Copilot'),
+				}, 'Copilot') : null,
 				h('button', {
 					type: 'button',
 					className: `cts-btn sm joined${drawer === 'governance' ? ' primary' : ''}`,
@@ -1277,6 +1290,7 @@ function MaterialsStep() {
 	} = useWorkspace();
 
 	const [rows, setRows] = React.useState([]);
+	const [scopeVersion, setScopeVersion] = React.useState(0);
 	const [loading, setLoading] = React.useState(false);
 	const [busy, setBusy] = React.useState('');
 	const [designTab, setDesignTab] = React.useState('jsdesign'); // jsdesign | pixso
@@ -1291,13 +1305,15 @@ function MaterialsStep() {
 		if (!projectId) return;
 		setLoading(true);
 		try {
-			const [srcRes, dsRes, jsRes, pxRes] = await Promise.all([
+			const [srcRes, scopeRes, dsRes, jsRes, pxRes] = await Promise.all([
 				apiCall('sources.resolve', { project: projectId, module: moduleId || undefined }),
+				apiCall('sources.view', { project: projectId, module: moduleId || undefined }).catch(() => null),
 				apiCall('design.state', { project: projectId, module: moduleId || undefined }).catch(() => null),
 				apiCall('design.jsdesign.status', { project: projectId }).catch(() => null),
 				apiCall('design.oauthStatus', { project: projectId }).catch(() => null)
 			]);
 			setRows(Array.isArray(srcRes?.rows) ? srcRes.rows : []);
+			setScopeVersion(scopeRes?.version ?? 0);
 			setDesignStats(dsRes);
 			setJsStatus(jsRes);
 			setPixsoStatus(pxRes);
@@ -1310,12 +1326,21 @@ function MaterialsStep() {
 
 	React.useEffect(() => { loadAll(); }, [loadAll, revision]);
 
+	const inferRole = (p) => {
+		const low = String(p || '').toLowerCase();
+		if (low.startsWith('design/')) return 'design';
+		if (low.startsWith('signals/') || /\.(dbc|xlsx|csv|arxml)$/.test(low)) return 'interface';
+		return 'requirement';
+	};
+
 	const toggleRow = async (row) => {
 		if (!canEdit) return;
-		const selectedPaths = rows.filter((r) => (r.path === row.path ? !r.selected : r.selected)).map((r) => r.path);
+		const items = rows
+			.filter((r) => (r.path === row.path ? !r.selected : r.selected))
+			.map((r) => ({ path: r.path, role: r.role || inferRole(r.path) }));
 		setBusy(row.path);
 		try {
-			await apiCall('sources.save', { project: projectId, module: moduleId, selected: selectedPaths });
+			await apiCall('sources.save', { project: projectId, module: moduleId, version: scopeVersion, items, mode: 'selected' });
 			await loadAll();
 			await refreshWorkbench();
 		} catch (e) {
@@ -1397,6 +1422,20 @@ function MaterialsStep() {
 		}
 	};
 
+	const handleImportPixsoCurrent = async () => {
+		setBusy('pixsoImport');
+		try {
+			await apiCall('design.importCurrent', { project: projectId, module: moduleId });
+			await loadAll();
+			await refreshWorkbench();
+			notify('已触发导入当前 Pixso 文件到本模块', 'pass');
+		} catch (e) {
+			notify(e.message, 'fail');
+		} finally {
+			setBusy('');
+		}
+	};
+
 	if (treeOpen) {
 		return h(DesignTreeViewer, {
 			projectId,
@@ -1422,7 +1461,7 @@ function MaterialsStep() {
 		}),
 		h('main', { className: 'cts-main' },
 			h('div', { className: 'cts-section-head' },
-				h('h2', { className: 'cts-h2' }, '工位 1 · 资料范围与 UI 接入'),
+				h('h2', { className: 'cts-h2' }, '资料范围与 UI 接入'),
 				h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
 					h('input', {
 						ref: fileInputRef,
@@ -1521,7 +1560,10 @@ function MaterialsStep() {
 								h('span', { className: `cts-badge ${pixsoStatus?.authorized ? 'pass' : 'warn'}` }, pixsoStatus?.authorized ? '已授权' : '未授权')
 							),
 							h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
-								h('button', { type: 'button', className: 'cts-btn primary sm', disabled: busy === 'pixso', onClick: handlePixsoAuth }, '打开 Pixso 授权'),
+								h('button', { type: 'button', className: 'cts-btn primary sm', disabled: !canEdit || busy === 'pixsoImport', onClick: handleImportPixsoCurrent },
+									busy === 'pixsoImport' ? '导入中…' : '导入当前 Pixso 文件'
+								),
+								h('button', { type: 'button', className: 'cts-btn sm', disabled: busy === 'pixso', onClick: handlePixsoAuth }, '打开 Pixso 授权'),
 								h('button', { type: 'button', className: 'cts-btn sm', onClick: loadAll }, '检测连接')
 							)
 						),
@@ -1616,6 +1658,20 @@ function RequirementsStep() {
 		}
 	};
 
+	const handleApproveContract = async (contractId) => {
+		setBusy(contractId);
+		try {
+			await apiCall('contracts.save', { project: projectId, module: moduleId, id: contractId, approve: true });
+			await loadAll();
+			await refreshWorkbench();
+			notify('需求合同已批准', 'pass');
+		} catch (e) {
+			notify(e.message, 'fail');
+		} finally {
+			setBusy('');
+		}
+	};
+
 	const handleFreezeEcsm = async () => {
 		setBusy('freeze');
 		try {
@@ -1691,7 +1747,7 @@ function RequirementsStep() {
 		}),
 		h('main', { className: 'cts-main' },
 			h('div', { className: 'cts-section-head' },
-				h('h2', { className: 'cts-h2' }, '工位 2 · 需求核对与基线冻结'),
+				h('h2', { className: 'cts-h2' }, '需求核对与基线冻结'),
 				h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
 					h('button', { type: 'button', className: 'cts-btn', disabled: !canEdit, onClick: handleGenerateUpstream },
 						facts.length ? '重新抽取事实草稿' : '抽取需求草稿'
@@ -1725,7 +1781,7 @@ function RequirementsStep() {
 			loading ? h('div', { className: 'cts-panel', style: { padding: 16 } }, h('div', { className: 'cts-skeleton', style: { height: 140 } }))
 				: !currentList.length ? h(EmptyState, {
 					title: tab === 'facts' ? '尚未抽取需求事实' : '当前视图暂无条目',
-					detail: '如果已完成工位 1 资料解析，点击下方按钮抽取需求事实与合同。',
+					detail: '如果已完成资料解析，点击下方按钮抽取需求事实与合同。',
 					primaryLabel: '抽取需求草稿',
 					onPrimary: handleGenerateUpstream
 				}) : h('div', { className: 'cts-split' },
@@ -1790,6 +1846,9 @@ function RequirementsStep() {
 												onClick: () => openEvidence(eid)
 											}, eid))
 										)
+									) : null,
+									tab === 'contracts' && selected.status !== 'approved' ? h('div', { style: { borderTop: '1px solid var(--border-hair)', paddingTop: 12 } },
+										h('button', { type: 'button', className: 'cts-btn primary sm', disabled: !canEdit || busy === selected.contract_id, onClick: () => handleApproveContract(selected.contract_id) }, '批准该需求合同')
 									) : null,
 									tab === 'questions' && selected.status !== 'answered' ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, borderTop: '1px solid var(--border-hair)', paddingTop: 12 } },
 										h('textarea', { className: 'cts-textarea', value: answerText, onChange: (e) => setAnswerText(e.target.value), placeholder: '输入澄清答复…' }),
@@ -2360,7 +2419,7 @@ function TestingStep() {
 		),
 		h('main', { className: 'cts-main' },
 			h('div', { className: 'cts-section-head' },
-				h('h2', { className: 'cts-h2' }, '工位 3 · 测试设计与用例工作台'),
+				h('h2', { className: 'cts-h2' }, '测试设计与用例'),
 				h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
 					tab === 'points' ? h(React.Fragment, null,
 						h('button', { type: 'button', className: 'cts-btn', disabled: !canEdit, onClick: () => startGenerate({ kind: 'points' }, { label: '生成测试点', onDone: loadAll }) }, '生成测试点'),
@@ -2395,7 +2454,7 @@ function TestingStep() {
 			tab === 'outline' ? h('div', { className: 'cts-panel', style: { padding: 16 } },
 				!outline ? h(EmptyState, {
 					title: '尚未生成测试大纲',
-					detail: '请先在工位 2 冻结需求基线，再生成测试大纲。',
+					detail: '请先在需求核对中冻结需求基线，再生成测试大纲。',
 					primaryLabel: '生成测试大纲',
 					onPrimary: () => startGenerate({ kind: 'outline' }, { label: '生成测试大纲', onDone: loadAll })
 				}) : h('div', null,
@@ -2584,7 +2643,7 @@ function DeliveryStep() {
 				apiCall('package.list', { project: projectId, module: moduleId }).catch(() => ({ items: [] }))
 			]);
 			setArt(artRes);
-			setPkgList(Array.isArray(pkgRes?.items) ? pkgRes.items : []);
+			setPkgList(toArray(pkgRes?.packages || pkgRes?.items));
 		} catch (e) {
 			notify(e.message || '加载交付数据失败', 'fail');
 		} finally {
@@ -2707,7 +2766,7 @@ function DeliveryStep() {
 		}),
 		h('main', { className: 'cts-main' },
 			h('div', { className: 'cts-section-head' },
-				h('h2', { className: 'cts-h2' }, '工位 4 · 质量体检与交付冻结'),
+				h('h2', { className: 'cts-h2' }, '质量体检与交付'),
 				h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
 					h('button', { type: 'button', className: 'cts-btn', disabled: !canEdit || busy === 'audit', onClick: handleRunAudit }, busy === 'audit' ? '审计中…' : '信号硬核对'),
 					h('button', { type: 'button', className: 'cts-btn', disabled: !canEdit || busy === 'agents', onClick: handleRunAgentsReview }, busy === 'agents' ? '审阅中…' : 'AI 质量审阅'),
@@ -2752,7 +2811,7 @@ function DeliveryStep() {
 					(summaryText || auditData) ? h('div', { className: 'cts-panel', style: { padding: 16 } },
 						summaryText ? h('pre', { style: { margin: 0, whiteSpace: 'pre-wrap', fontFamily: 'var(--font-body)', fontSize: 12.5 } }, summaryText) : null,
 						auditData ? h('div', { className: 'font-mono', style: { fontSize: 12, marginTop: summaryText ? 12 : 0 } },
-							`信号审计：检查 ${auditData.total ?? 0} 项 · 异常 ${auditData.errors ?? 0}`
+							`信号审计：识别 ${auditData.seen ?? 0} 项 · DBC 匹配 ${auditData.known ?? 0} 项 · 未知 ${auditData.unknown ?? 0} 项${toArray(auditData.samples).length ? `（样例：${toArray(auditData.samples).slice(0, 5).join(', ')}）` : ''}`
 						) : null
 					) : null,
 
@@ -3067,9 +3126,9 @@ function AssetCenterPage() {
 		if (!file) return;
 		setBusy('uploadPool');
 		try {
-			await uploadFile(file, { scope: 'inbox' });
+			await uploadFile(file, { scope: 'pool' });
 			await loadAssets();
-			notify(`已上传到全局资产池：${file.name}`, 'pass');
+			notify(`已收进资产池：${file.name}`, 'pass');
 		} catch (err) {
 			notify(err.message, 'fail');
 		} finally {
@@ -3081,9 +3140,22 @@ function AssetCenterPage() {
 	const handleImportJsDesignPool = async () => {
 		setBusy('jsdesign');
 		try {
-			await apiCall('design.jsdesign.import', { project: '__pool__' });
+			await apiCall('design.jsdesign.import', { scope: 'pool' });
 			await loadAssets();
 			notify('即时设计稿已导入全局资产池，可树状预览', 'pass');
+		} catch (e) {
+			notify(e.message, 'fail');
+		} finally {
+			setBusy('');
+		}
+	};
+
+	const handleImportPixsoPool = async () => {
+		setBusy('pixsoImport');
+		try {
+			await apiCall('design.importCurrent', { scope: 'pool' });
+			await loadAssets();
+			notify('已触发导入当前 Pixso 文件到资产池', 'pass');
 		} catch (e) {
 			notify(e.message, 'fail');
 		} finally {
@@ -3260,7 +3332,10 @@ function AssetCenterPage() {
 							busy === 'jsdesign' ? '导入中…' : '导入即时设计到资产池'
 						),
 						h('span', { className: `cts-badge ${pixsoStatus?.authorized ? 'pass' : 'warn'}` }, `Pixso：${pixsoStatus?.authorized ? '已授权' : '未授权'}`),
-						h('button', { type: 'button', className: 'cts-btn sm', disabled: busy === 'pixso', onClick: handlePixsoAuth }, 'Pixso 授权')
+						h('button', { type: 'button', className: 'cts-btn sm', disabled: busy === 'pixso', onClick: handlePixsoAuth }, 'Pixso 授权'),
+						h('button', { type: 'button', className: 'cts-btn sm primary', disabled: busy === 'pixsoImport', onClick: handleImportPixsoPool },
+							busy === 'pixsoImport' ? '导入中…' : '导入当前 Pixso 到资产池'
+						)
 					)
 				)
 			) : null,
@@ -3619,7 +3694,7 @@ function GovernanceDrawer() {
 	const loadSkills = React.useCallback(async () => {
 		try {
 			const res = await apiCall('domainSkills.list', {});
-			setSkills(Array.isArray(res?.items) ? res.items : []);
+			setSkills(Array.isArray(res?.skills) ? res.skills : (Array.isArray(res?.items) ? res.items : []));
 		} catch {
 			setSkills([]);
 		}

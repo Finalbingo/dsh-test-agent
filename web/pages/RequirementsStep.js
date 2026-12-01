@@ -74,6 +74,20 @@ export function RequirementsStep() {
 		}
 	};
 
+	const handleApproveContract = async (contractId) => {
+		setBusy(contractId);
+		try {
+			await apiCall('contracts.save', { project: projectId, module: moduleId, id: contractId, approve: true });
+			await loadAll();
+			await refreshWorkbench();
+			notify('需求合同已批准', 'pass');
+		} catch (e) {
+			notify(e.message, 'fail');
+		} finally {
+			setBusy('');
+		}
+	};
+
 	const handleFreezeEcsm = async () => {
 		setBusy('freeze');
 		try {
@@ -149,7 +163,7 @@ export function RequirementsStep() {
 		}),
 		h('main', { className: 'cts-main' },
 			h('div', { className: 'cts-section-head' },
-				h('h2', { className: 'cts-h2' }, '工位 2 · 需求核对与基线冻结'),
+				h('h2', { className: 'cts-h2' }, '需求核对与基线冻结'),
 				h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
 					h('button', { type: 'button', className: 'cts-btn', disabled: !canEdit, onClick: handleGenerateUpstream },
 						facts.length ? '重新抽取事实草稿' : '抽取需求草稿'
@@ -183,7 +197,7 @@ export function RequirementsStep() {
 			loading ? h('div', { className: 'cts-panel', style: { padding: 16 } }, h('div', { className: 'cts-skeleton', style: { height: 140 } }))
 				: !currentList.length ? h(EmptyState, {
 					title: tab === 'facts' ? '尚未抽取需求事实' : '当前视图暂无条目',
-					detail: '如果已完成工位 1 资料解析，点击下方按钮抽取需求事实与合同。',
+					detail: '如果已完成资料解析，点击下方按钮抽取需求事实与合同。',
 					primaryLabel: '抽取需求草稿',
 					onPrimary: handleGenerateUpstream
 				}) : h('div', { className: 'cts-split' },
@@ -248,6 +262,9 @@ export function RequirementsStep() {
 												onClick: () => openEvidence(eid)
 											}, eid))
 										)
+									) : null,
+									tab === 'contracts' && selected.status !== 'approved' ? h('div', { style: { borderTop: '1px solid var(--border-hair)', paddingTop: 12 } },
+										h('button', { type: 'button', className: 'cts-btn primary sm', disabled: !canEdit || busy === selected.contract_id, onClick: () => handleApproveContract(selected.contract_id) }, '批准该需求合同')
 									) : null,
 									tab === 'questions' && selected.status !== 'answered' ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, borderTop: '1px solid var(--border-hair)', paddingTop: 12 } },
 										h('textarea', { className: 'cts-textarea', value: answerText, onChange: (e) => setAnswerText(e.target.value), placeholder: '输入澄清答复…' }),

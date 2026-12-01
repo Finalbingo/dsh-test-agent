@@ -49,12 +49,14 @@ export async function apiCall(action, payload = {}, opts = {}) {
 }
 
 export async function uploadFile(file, fields = {}) {
-	const form = new FormData();
-	for (const [k, v] of Object.entries(fields)) {
-		if (v !== undefined && v !== null && v !== '') form.append(k, String(v));
-	}
-	form.append('file', file);
-	const res = await fetch('/cts/api/upload', { method: 'POST', body: form });
+	const headers = {
+		'x-filename': encodeURIComponent(file.name),
+		'x-scope': String(fields.scope || 'pool')
+	};
+	if (fields.project) headers['x-project'] = String(fields.project);
+	if (fields.module) headers['x-module'] = String(fields.module);
+	if (fields.dir) headers['x-dir'] = String(fields.dir);
+	const res = await fetch('/cts/api/upload', { method: 'POST', headers, body: file });
 	let data = {};
 	try {
 		data = await res.json();

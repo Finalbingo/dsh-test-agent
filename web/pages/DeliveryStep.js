@@ -1,4 +1,4 @@
-import { apiCall, downloadUrl } from '../api/rpc.js';
+import { apiCall, downloadUrl, toArray } from '../api/rpc.js';
 import { useWorkspace } from '../store/workspace.js';
 import { KpiStrip, FunnelStrip } from '../components/ui.js';
 
@@ -25,7 +25,7 @@ export function DeliveryStep() {
 				apiCall('package.list', { project: projectId, module: moduleId }).catch(() => ({ items: [] }))
 			]);
 			setArt(artRes);
-			setPkgList(Array.isArray(pkgRes?.items) ? pkgRes.items : []);
+			setPkgList(toArray(pkgRes?.packages || pkgRes?.items));
 		} catch (e) {
 			notify(e.message || '加载交付数据失败', 'fail');
 		} finally {
@@ -148,7 +148,7 @@ export function DeliveryStep() {
 		}),
 		h('main', { className: 'cts-main' },
 			h('div', { className: 'cts-section-head' },
-				h('h2', { className: 'cts-h2' }, '工位 4 · 质量体检与交付冻结'),
+				h('h2', { className: 'cts-h2' }, '质量体检与交付'),
 				h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
 					h('button', { type: 'button', className: 'cts-btn', disabled: !canEdit || busy === 'audit', onClick: handleRunAudit }, busy === 'audit' ? '审计中…' : '信号硬核对'),
 					h('button', { type: 'button', className: 'cts-btn', disabled: !canEdit || busy === 'agents', onClick: handleRunAgentsReview }, busy === 'agents' ? '审阅中…' : 'AI 质量审阅'),
@@ -193,7 +193,7 @@ export function DeliveryStep() {
 					(summaryText || auditData) ? h('div', { className: 'cts-panel', style: { padding: 16 } },
 						summaryText ? h('pre', { style: { margin: 0, whiteSpace: 'pre-wrap', fontFamily: 'var(--font-body)', fontSize: 12.5 } }, summaryText) : null,
 						auditData ? h('div', { className: 'font-mono', style: { fontSize: 12, marginTop: summaryText ? 12 : 0 } },
-							`信号审计：检查 ${auditData.total ?? 0} 项 · 异常 ${auditData.errors ?? 0}`
+							`信号审计：识别 ${auditData.seen ?? 0} 项 · DBC 匹配 ${auditData.known ?? 0} 项 · 未知 ${auditData.unknown ?? 0} 项${toArray(auditData.samples).length ? `（样例：${toArray(auditData.samples).slice(0, 5).join(', ')}）` : ''}`
 						) : null
 					) : null,
 

@@ -81,7 +81,6 @@ export function TopBar() {
 						className: `cts-step-btn${active ? ' active' : ''}`,
 						onClick: () => navigate(step.key)
 					},
-						h('span', { className: 'cts-step-num' }, step.num),
 						h('span', null, step.label),
 						stale ? h('span', { className: 'cts-dot-indicator warn', title: '存在过期或阻断项' })
 							: isCurrentTarget && !active ? h('span', { className: 'cts-dot-indicator accent', title: '当前推荐工位' }) : null
@@ -105,11 +104,11 @@ export function TopBar() {
 						? `任务 ${liveRun?.running ? '运行中' : `${runningJobs}运行/${queuedJobs}排队`}`
 						: '后台任务'
 				) : null,
-				h('button', {
+				inModuleContext ? h('button', {
 					type: 'button',
 					className: `cts-btn sm joined${drawer === 'copilot' ? ' primary' : ''}`,
 					onClick: () => setDrawer(drawer === 'copilot' ? null : 'copilot')
-				}, 'Copilot'),
+				}, 'Copilot') : null,
 				h('button', {
 					type: 'button',
 					className: `cts-btn sm joined${drawer === 'governance' ? ' primary' : ''}`,

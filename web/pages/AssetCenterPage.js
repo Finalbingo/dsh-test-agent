@@ -294,9 +294,9 @@ export function AssetCenterPage() {
 		if (!file) return;
 		setBusy('uploadPool');
 		try {
-			await uploadFile(file, { scope: 'inbox' });
+			await uploadFile(file, { scope: 'pool' });
 			await loadAssets();
-			notify(`已上传到全局资产池：${file.name}`, 'pass');
+			notify(`已收进资产池：${file.name}`, 'pass');
 		} catch (err) {
 			notify(err.message, 'fail');
 		} finally {
@@ -308,9 +308,22 @@ export function AssetCenterPage() {
 	const handleImportJsDesignPool = async () => {
 		setBusy('jsdesign');
 		try {
-			await apiCall('design.jsdesign.import', { project: '__pool__' });
+			await apiCall('design.jsdesign.import', { scope: 'pool' });
 			await loadAssets();
 			notify('即时设计稿已导入全局资产池，可树状预览', 'pass');
+		} catch (e) {
+			notify(e.message, 'fail');
+		} finally {
+			setBusy('');
+		}
+	};
+
+	const handleImportPixsoPool = async () => {
+		setBusy('pixsoImport');
+		try {
+			await apiCall('design.importCurrent', { scope: 'pool' });
+			await loadAssets();
+			notify('已触发导入当前 Pixso 文件到资产池', 'pass');
 		} catch (e) {
 			notify(e.message, 'fail');
 		} finally {
@@ -487,7 +500,10 @@ export function AssetCenterPage() {
 							busy === 'jsdesign' ? '导入中…' : '导入即时设计到资产池'
 						),
 						h('span', { className: `cts-badge ${pixsoStatus?.authorized ? 'pass' : 'warn'}` }, `Pixso：${pixsoStatus?.authorized ? '已授权' : '未授权'}`),
-						h('button', { type: 'button', className: 'cts-btn sm', disabled: busy === 'pixso', onClick: handlePixsoAuth }, 'Pixso 授权')
+						h('button', { type: 'button', className: 'cts-btn sm', disabled: busy === 'pixso', onClick: handlePixsoAuth }, 'Pixso 授权'),
+						h('button', { type: 'button', className: 'cts-btn sm primary', disabled: busy === 'pixsoImport', onClick: handleImportPixsoPool },
+							busy === 'pixsoImport' ? '导入中…' : '导入当前 Pixso 到资产池'
+						)
 					)
 				)
 			) : null,

@@ -554,7 +554,7 @@ export function TestingStep() {
 		),
 		h('main', { className: 'cts-main' },
 			h('div', { className: 'cts-section-head' },
-				h('h2', { className: 'cts-h2' }, '工位 3 · 测试设计与用例工作台'),
+				h('h2', { className: 'cts-h2' }, '测试设计与用例'),
 				h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
 					tab === 'points' ? h(React.Fragment, null,
 						h('button', { type: 'button', className: 'cts-btn', disabled: !canEdit, onClick: () => startGenerate({ kind: 'points' }, { label: '生成测试点', onDone: loadAll }) }, '生成测试点'),
@@ -589,7 +589,7 @@ export function TestingStep() {
 			tab === 'outline' ? h('div', { className: 'cts-panel', style: { padding: 16 } },
 				!outline ? h(EmptyState, {
 					title: '尚未生成测试大纲',
-					detail: '请先在工位 2 冻结需求基线，再生成测试大纲。',
+					detail: '请先在需求核对中冻结需求基线，再生成测试大纲。',
 					primaryLabel: '生成测试大纲',
 					onPrimary: () => startGenerate({ kind: 'outline' }, { label: '生成测试大纲', onDone: loadAll })
 				}) : h('div', null,
