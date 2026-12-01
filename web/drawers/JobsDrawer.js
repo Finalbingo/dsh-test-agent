@@ -63,6 +63,9 @@ export function JobsDrawer() {
 				h('div', { className: 'font-mono tnum', style: { fontSize: 11.5, color: 'var(--ink-secondary)', marginBottom: 10 } },
 					`批次 ${liveRun.batch}${liveRun.total ? `/${liveRun.total}` : ''} · 已产出 ${liveRun.produced} 条`
 				),
+				liveRun.error ? h('div', { className: 'cts-badge fail', style: { whiteSpace: 'normal', marginBottom: 10, padding: '6px 8px' } },
+					`中断原因：${liveRun.error}`
+				) : null,
 				liveRun.steerStatus ? h('div', { className: 'cts-badge pass', style: { marginBottom: 10 } }, `纠偏状态：${liveRun.steerStatus}`) : null,
 				liveRun.running ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
 					h('div', { style: { display: 'flex', gap: 6 } },

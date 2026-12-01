@@ -16,6 +16,7 @@ export function TestingStep() {
 	const [busy, setBusy] = React.useState('');
 	const [search, setSearch] = React.useState('');
 	const [filterMode, setFilterMode] = React.useState('all'); // all | gaps | issues | pilot
+	const [page, setPage] = React.useState(1);
 	const [selectedPointIds, setSelectedPointIds] = React.useState([]);
 	const [activeItem, setActiveItem] = React.useState(null);
 	const [activeAnchor, setActiveAnchor] = React.useState(null);
@@ -52,6 +53,7 @@ export function TestingStep() {
 	}, [projectId, moduleId, notify]);
 
 	React.useEffect(() => { loadAll(); }, [loadAll, revision]);
+	React.useEffect(() => { setPage(1); }, [tab, filterMode, search]);
 
 	const points = art?.points?.items || [];
 	const cases = art?.cases?.items || [];
@@ -366,6 +368,11 @@ export function TestingStep() {
 	const gapsCount = Object.keys(scopedGaps).length;
 	const redIds = new Set(toArray(triageCases.red));
 	const yellowIds = new Set(toArray(triageCases.yellow));
+	const activeList = tab === 'points' ? filteredPoints : filteredCases;
+	const testPageSize = 80;
+	const testTotalPages = Math.max(1, Math.ceil(activeList.length / testPageSize));
+	const testSafePage = Math.min(page, testTotalPages);
+	const pagedActiveList = activeList.slice((testSafePage - 1) * testPageSize, testSafePage * testPageSize);
 
 	const renderCaseDetails = (item) => {
 		const gaps = toArray(scopedGaps[item.case_id]);
@@ -658,18 +665,19 @@ export function TestingStep() {
 							? () => startGenerate({ kind: 'points' }, { label: '生成测试点', onDone: loadAll })
 							: () => { setFilterMode('all'); setSearch(''); }
 					}) : h('div', { className: 'cts-split' },
-						h('div', { className: 'cts-table-wrap' },
-							h('table', { className: 'cts-table' },
-								h('thead', null,
-									h('tr', null,
-										tab === 'points' ? h('th', { style: { width: 38 } }, '选') : null,
-										h('th', { style: { width: 92 } }, '编号'),
-										h('th', null, tab === 'points' ? '功能 · 条件 / 动作' : '标题 · 所属测试点'),
-										h('th', { style: { width: 100 } }, '状态')
-									)
-								),
-								h('tbody', null,
-									(tab === 'points' ? filteredPoints : filteredCases).slice(0, 250).map((item) => {
+						h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+							h('div', { className: 'cts-table-wrap' },
+								h('table', { className: 'cts-table' },
+									h('thead', null,
+										h('tr', null,
+											tab === 'points' ? h('th', { style: { width: 38 } }, '选') : null,
+											h('th', { style: { width: 92 } }, '编号'),
+											h('th', null, tab === 'points' ? '功能 · 条件 / 动作' : '标题 · 所属测试点'),
+											h('th', { style: { width: 100 } }, '状态')
+										)
+									),
+									h('tbody', null,
+										pagedActiveList.map((item) => {
 										const id = tab === 'points' ? item.point_id : item.case_id;
 										const isSel = activeItem && (tab === 'points' ? activeItem.point_id : activeItem.case_id) === id;
 										const hasGap = tab === 'cases' && Boolean(scopedGaps[id]);
@@ -716,6 +724,16 @@ export function TestingStep() {
 									})
 								)
 							)
+							),
+							testTotalPages > 1 ? h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 } },
+								h('span', { className: 'font-mono tnum', style: { color: 'var(--ink-secondary)' } },
+									`第 ${testSafePage}/${testTotalPages} 页 · 共 ${activeList.length} 条`
+								),
+								h('div', { style: { display: 'flex', gap: 6 } },
+									h('button', { type: 'button', className: 'cts-btn sm', disabled: testSafePage <= 1, onClick: () => setPage((p) => Math.max(1, p - 1)) }, '上一页'),
+									h('button', { type: 'button', className: 'cts-btn sm', disabled: testSafePage >= testTotalPages, onClick: () => setPage((p) => Math.min(testTotalPages, p + 1)) }, '下一页')
+								)
+							) : null
 						),
 
 						h('div', { className: 'cts-inspector' },

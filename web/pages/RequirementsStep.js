@@ -2,11 +2,22 @@ import { apiCall, toArray } from '../api/rpc.js';
 import { useWorkspace } from '../store/workspace.js';
 import { KpiStrip, EmptyState } from '../components/ui.js';
 
+const PAGE_SIZE = 80;
+
+function missingContractFields(c) {
+	if (Array.isArray(c?.missing_fields) && c.missing_fields.length) return c.missing_fields;
+	return [
+		!String(c?.trigger || '').trim() && '触发动作',
+		!String(c?.condition || '').trim() && '前置条件',
+		!String(c?.expected || '').trim() && '可观察预期'
+	].filter(Boolean);
+}
+
 export function RequirementsStep() {
 	const {
 		projectId, moduleId, workbench, canEdit,
 		refreshWorkbench, startGenerate, navigate, notify,
-		openEvidence, revision, bumpRevision
+		openEvidence, setConfirmModal, revision, bumpRevision
 	} = useWorkspace();
 
 	const [tab, setTab] = React.useState('contracts'); // contracts | questions | facts | features | states | bindings
@@ -17,6 +28,14 @@ export function RequirementsStep() {
 	const [bindings, setBindings] = React.useState([]);
 	const [selected, setSelected] = React.useState(null);
 	const [answerText, setAnswerText] = React.useState('');
+	const [search, setSearch] = React.useState('');
+	const [contractFilter, setContractFilter] = React.useState('all'); // all | incomplete | draft | approved
+	const [page, setPage] = React.useState(1);
+
+	// 合同行内修订态
+	const [editingContractId, setEditingContractId] = React.useState('');
+	const [contractDraft, setContractDraft] = React.useState({});
+
 	const [loading, setLoading] = React.useState(false);
 	const [busy, setBusy] = React.useState('');
 
@@ -36,6 +55,12 @@ export function RequirementsStep() {
 			setQuestions(toArray(qRes?.items));
 			setConflicts(toArray(cRes?.items));
 			setBindings(toArray(bRes?.items));
+			setSelected((prev) => {
+				if (!prev) return null;
+				const cid = prev.contract_id;
+				if (!cid) return prev;
+				return toArray(ecsmRes?.model?.inputs?.contracts?.items).find((x) => x.contract_id === cid) || null;
+			});
 		} catch (e) {
 			notify(e.message || '加载需求数据失败', 'fail');
 		} finally {
@@ -44,11 +69,17 @@ export function RequirementsStep() {
 	}, [projectId, moduleId, notify]);
 
 	React.useEffect(() => { loadAll(); }, [loadAll, revision]);
+	React.useEffect(() => { setPage(1); }, [tab, contractFilter, search]);
 
 	const contracts = toArray(ecsmData?.model?.inputs?.contracts?.items);
 	const facts = toArray(artData?.facts?.items);
 	const features = toArray(artData?.features?.items);
 	const states = toArray(artData?.states?.items);
+
+	const incompleteContracts = React.useMemo(
+		() => contracts.filter((c) => c.status !== 'approved' && missingContractFields(c).length > 0),
+		[contracts]
+	);
 	const unapprovedContracts = contracts.filter((c) => c.status !== 'approved').length;
 	const pendingQuestions = questions.filter((q) => q.status !== 'answered' && q.status !== 'dismissed').length;
 	const openConflicts = conflicts.filter((c) => c.status === 'open').length;
@@ -75,10 +106,18 @@ export function RequirementsStep() {
 	const handleApproveAllContracts = async () => {
 		setBusy('approveAll');
 		try {
-			await apiCall('contracts.approveAll', { project: projectId, module: moduleId });
+			const res = await apiCall('contracts.approveAll', { project: projectId, module: moduleId });
+			const approvedCount = toArray(res?.approved).length;
+			const blockedList = toArray(res?.blocked);
 			await loadAll();
 			await refreshWorkbench();
-			notify('全部需求合同已批准', 'pass');
+			if (blockedList.length) {
+				setContractFilter('incomplete');
+				setTab('contracts');
+				notify(`已批准 ${approvedCount} 条合规合同；另有 ${blockedList.length} 条因缺必填项未批准，已自动筛选展示`, 'warn', 6500);
+			} else {
+				notify(`已批准全部 ${approvedCount} 条需求合同`, 'pass');
+			}
 		} catch (e) {
 			notify(e.message, 'fail');
 		} finally {
@@ -86,18 +125,78 @@ export function RequirementsStep() {
 		}
 	};
 
-	const handleApproveContract = async (contractId) => {
-		setBusy(contractId);
+	const startEditContract = (c) => {
+		setEditingContractId(c.contract_id);
+		setContractDraft({
+			title: c.title || '',
+			feature_id: c.feature_id || '',
+			transition_ref: c.transition_ref || '',
+			condition: c.condition || '',
+			trigger: c.trigger || '',
+			expected: c.expected || '',
+			verification: c.verification || '',
+			recovery: c.recovery || ''
+		});
+	};
+
+	const handleSaveContract = async (item, overrides = {}, approve = false) => {
+		setBusy(item.contract_id);
 		try {
-			await apiCall('contracts.save', { project: projectId, module: moduleId, id: contractId, approve: true });
+			const patch = {
+				feature_id: item.feature_id,
+				transition_ref: item.transition_ref || '',
+				fact_refs: toArray(item.fact_refs),
+				title: item.title || '',
+				trigger: item.trigger || '',
+				condition: item.condition || '',
+				expected: item.expected || '',
+				rule_ids: toArray(item.rule_ids),
+				tkr_rule_refs: toArray(item.tkr_rule_refs),
+				verification: item.verification || '',
+				interactions: item.interactions || '',
+				recovery: item.recovery || '',
+				...overrides
+			};
+			await apiCall('contracts.save', {
+				project: projectId,
+				module: moduleId,
+				id: item.contract_id,
+				patch,
+				approve
+			});
+			setEditingContractId('');
 			await loadAll();
 			await refreshWorkbench();
-			notify('需求合同已批准', 'pass');
+			notify(approve ? '合同已修订并批准' : '合同草稿已保存', 'pass');
 		} catch (e) {
 			notify(e.message, 'fail');
 		} finally {
 			setBusy('');
 		}
+	};
+
+	const handleDeleteContract = (item) => {
+		setConfirmModal({
+			title: '排除该合同条目',
+			message: `确认从需求合同中移除「${item.title || item.contract_id}」？（适用于文档用途说明等非可测行为条目）`,
+			danger: true,
+			confirmLabel: '确认排除',
+			onConfirm: async () => {
+				setBusy(item.contract_id);
+				try {
+					await apiCall('artifact.delete', { project: projectId, module: moduleId, kind: 'contracts', id: item.contract_id });
+					if (selected?.contract_id === item.contract_id) setSelected(null);
+					setEditingContractId('');
+					await loadAll();
+					await refreshWorkbench();
+					notify('已从需求合同中排除', 'pass');
+				} catch (e) {
+					notify(e.message, 'fail');
+				} finally {
+					setBusy('');
+				}
+			}
+		});
 	};
 
 	const handleFreezeEcsm = async () => {
@@ -157,7 +256,6 @@ export function RequirementsStep() {
 		}
 	};
 
-	// 按当前阶段计算唯一主操作
 	const primaryAction = !facts.length
 		? { label: '1. 抽取产品事实', onClick: () => handleGenerateStage('facts', '抽取产品事实', 'facts'), disabled: !canEdit }
 		: !features.length
@@ -165,17 +263,45 @@ export function RequirementsStep() {
 			: !contracts.length
 				? { label: '3. 生成需求合同', onClick: () => handleGenerateStage('contracts', '生成需求合同', 'contracts'), disabled: !canEdit }
 				: unapprovedContracts > 0
-					? { label: `4. 一键批准合同 (${unapprovedContracts})`, onClick: handleApproveAllContracts, disabled: !canEdit || busy === 'approveAll' }
+					? { label: `4. 一键批准合规合同 (${unapprovedContracts})`, onClick: handleApproveAllContracts, disabled: !canEdit || busy === 'approveAll' }
 					: { label: busy === 'freeze' ? '冻结中…' : '5. 冻结需求基线并进入测试', onClick: handleFreezeEcsm, disabled: !canEdit || !facts.length || !features.length || busy === 'freeze' };
 
-	const currentList = tab === 'contracts' ? contracts
+	const rawList = tab === 'contracts' ? contracts
 		: tab === 'questions' ? questions
 			: tab === 'facts' ? facts
 				: tab === 'features' ? features
 					: tab === 'states' ? states
 						: bindings;
 
+	const filteredList = React.useMemo(() => {
+		const q = search.trim().toLowerCase();
+		return rawList.filter((item) => {
+			if (tab === 'contracts') {
+				const miss = missingContractFields(item);
+				if (contractFilter === 'incomplete' && !(item.status !== 'approved' && miss.length > 0)) return false;
+				if (contractFilter === 'draft' && item.status === 'approved') return false;
+				if (contractFilter === 'approved' && item.status !== 'approved') return false;
+			}
+			if (!q) return true;
+			const id = item.contract_id || item.id || item.fact_id || item.feature_id || item.binding_id || '';
+			const text = `${id} ${item.title || ''} ${item.question || ''} ${item.statement || ''} ${item.name || ''} ${item.trigger || ''} ${item.expected || ''} ${item.signal || ''}`;
+			return text.toLowerCase().includes(q);
+		});
+	}, [rawList, tab, contractFilter, search]);
+
+	const totalPages = Math.max(1, Math.ceil(filteredList.length / PAGE_SIZE));
+	const safePage = Math.min(page, totalPages);
+	const pagedList = filteredList.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+
 	const emptyGuide = () => {
+		if (tab === 'contracts' && contractFilter !== 'all') {
+			return {
+				title: '当前筛选下没有需求合同',
+				detail: '可切回「全部合同」查看其他条目。',
+				primaryLabel: '显示全部合同',
+				onPrimary: () => { setContractFilter('all'); setSearch(''); }
+			};
+		}
 		if (tab === 'features' && facts.length) {
 			return {
 				title: '尚未归纳功能点',
@@ -220,10 +346,12 @@ export function RequirementsStep() {
 
 	const contractsKpiDelta = !contracts.length
 		? '待生成'
-		: unapprovedContracts > 0
-			? `待确认 ${unapprovedContracts}`
-			: '全部已批准';
-	const contractsKpiTone = !contracts.length ? 'warn' : unapprovedContracts > 0 ? 'warn' : 'pass';
+		: incompleteContracts.length
+			? `缺字段 ${incompleteContracts.length} · 待批 ${unapprovedContracts}`
+			: unapprovedContracts > 0
+				? `待确认 ${unapprovedContracts}`
+				: '全部已批准';
+	const contractsKpiTone = !contracts.length || incompleteContracts.length || unapprovedContracts > 0 ? 'warn' : 'pass';
 
 	return h('div', null,
 		h(KpiStrip, {
@@ -258,7 +386,6 @@ export function RequirementsStep() {
 				)
 			),
 
-			// 4 阶段推进状态条
 			h('div', { className: 'cts-panel', style: { padding: '8px 14px', marginBottom: 14, display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', fontSize: 12 } },
 				h('span', { className: `cts-badge ${facts.length ? 'pass' : 'warn'}` }, `① 事实 (${facts.length})`),
 				h('span', { style: { color: 'var(--ink-secondary)' } }, '→'),
@@ -276,60 +403,126 @@ export function RequirementsStep() {
 
 			h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, gap: 10, flexWrap: 'wrap' } },
 				h('div', { className: 'cts-subtabs', style: { flexWrap: 'wrap' } },
-					h('button', { type: 'button', className: `cts-subtab${tab === 'contracts' ? ' active' : ''}`, onClick: () => { setTab('contracts'); setSelected(null); } }, `需求合同 (${contracts.length})`),
+					h('button', { type: 'button', className: `cts-subtab${tab === 'contracts' ? ' active' : ''}`, onClick: () => { setTab('contracts'); setSelected(null); setEditingContractId(''); } }, `需求合同 (${contracts.length})`),
 					h('button', { type: 'button', className: `cts-subtab${tab === 'questions' ? ' active' : ''}`, onClick: () => { setTab('questions'); setSelected(null); } }, `冲突与问题 (${questions.length})`),
 					h('button', { type: 'button', className: `cts-subtab${tab === 'facts' ? ' active' : ''}`, onClick: () => { setTab('facts'); setSelected(null); } }, `事实 (${facts.length})`),
 					h('button', { type: 'button', className: `cts-subtab${tab === 'features' ? ' active' : ''}`, onClick: () => { setTab('features'); setSelected(null); } }, `功能 (${features.length})`),
 					h('button', { type: 'button', className: `cts-subtab${tab === 'states' ? ' active' : ''}`, onClick: () => { setTab('states'); setSelected(null); } }, `状态机 (${states.length})`),
 					h('button', { type: 'button', className: `cts-subtab${tab === 'bindings' ? ' active' : ''}`, onClick: () => { setTab('bindings'); setSelected(null); } }, `信号绑定 (${bindings.length})`)
+				),
+				h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+					tab === 'contracts' ? h('select', { className: 'cts-select', style: { width: 170 }, value: contractFilter, onChange: (e) => setContractFilter(e.target.value) },
+						h('option', { value: 'all' }, `全部合同 (${contracts.length})`),
+						h('option', { value: 'incomplete' }, `缺必填项 (${incompleteContracts.length})`),
+						h('option', { value: 'draft' }, `待确认 (${unapprovedContracts})`),
+						h('option', { value: 'approved' }, `已批准 (${contracts.length - unapprovedContracts})`)
+					) : null,
+					h('input', { className: 'cts-input', style: { width: 200 }, value: search, onChange: (e) => setSearch(e.target.value), placeholder: '搜索编号 / 标题 / 动作…' })
 				)
 			),
 
 			loading ? h('div', { className: 'cts-panel', style: { padding: 16 } }, h('div', { className: 'cts-skeleton', style: { height: 140 } }))
-				: !currentList.length ? h(EmptyState, emptyGuide())
+				: !filteredList.length ? h(EmptyState, emptyGuide())
 					: h('div', { className: 'cts-split' },
-						h('div', { className: 'cts-table-wrap' },
-							h('table', { className: 'cts-table' },
-								h('thead', null,
-									h('tr', null,
-										h('th', { style: { width: 96 } }, '编号'),
-										h('th', null, '内容摘要'),
-										h('th', { style: { width: 88 } }, '状态')
+						h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+							h('div', { className: 'cts-table-wrap' },
+								h('table', { className: 'cts-table' },
+									h('thead', null,
+										h('tr', null,
+											h('th', { style: { width: 100 } }, '编号'),
+											h('th', null, '内容摘要'),
+											h('th', { style: { width: 112 } }, '状态')
+										)
+									),
+									h('tbody', null,
+										pagedList.map((item, idx) => {
+											const id = item.contract_id || item.id || item.fact_id || item.feature_id || item.binding_id || String(idx);
+											const isSel = selected && (selected.contract_id || selected.id || selected.fact_id || selected.feature_id || selected.binding_id) === id;
+											const label = item.title || item.question || item.statement || item.name || `${item.control || ''} → ${item.signal || ''}`;
+											const miss = tab === 'contracts' ? missingContractFields(item) : [];
+											const status = item.status || item.type || (item.states ? `${toArray(item.states).length}状态` : 'pending');
+											const tone = /approved|confirmed|answered/.test(status) ? 'pass' : (/open|rejected/.test(status) || miss.length) ? 'fail' : 'warn';
+											return h('tr', {
+												key: id,
+												className: isSel ? 'selected' : '',
+												onClick: () => { setSelected(item); setEditingContractId(''); }
+											},
+												h('td', { className: 'font-mono', style: { fontSize: 11.5 } }, id),
+												h('td', null,
+													h('div', null, label),
+													miss.length ? h('div', { style: { fontSize: 11, color: 'var(--state-fail)', marginTop: 2 } }, `缺：${miss.join('、')}`) : null
+												),
+												h('td', null, h('span', { className: `cts-badge ${tone}` }, miss.length ? '缺项' : status))
+											);
+										})
 									)
-								),
-								h('tbody', null,
-									currentList.slice(0, 200).map((item, idx) => {
-										const id = item.contract_id || item.id || item.fact_id || item.feature_id || item.binding_id || String(idx);
-										const isSel = selected && (selected.contract_id || selected.id || selected.fact_id || selected.feature_id || selected.binding_id) === id;
-										const label = item.title || item.question || item.statement || item.name || `${item.control || ''} → ${item.signal || ''}`;
-										const status = item.status || item.type || (item.states ? `${toArray(item.states).length}状态` : 'pending');
-										const tone = /approved|confirmed|answered/.test(status) ? 'pass' : /open|rejected/.test(status) ? 'fail' : 'warn';
-										return h('tr', { key: id, className: isSel ? 'selected' : '', onClick: () => setSelected(item) },
-											h('td', { className: 'font-mono', style: { fontSize: 11.5 } }, id),
-											h('td', null, label),
-											h('td', null, h('span', { className: `cts-badge ${tone}` }, status))
-										);
-									})
 								)
-							)
+							),
+							totalPages > 1 ? h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12 } },
+								h('span', { className: 'font-mono tnum', style: { color: 'var(--ink-secondary)' } },
+									`第 ${safePage}/${totalPages} 页 · 共 ${filteredList.length} 条`
+								),
+								h('div', { style: { display: 'flex', gap: 6 } },
+									h('button', { type: 'button', className: 'cts-btn sm', disabled: safePage <= 1, onClick: () => setPage((p) => Math.max(1, p - 1)) }, '上一页'),
+									h('button', { type: 'button', className: 'cts-btn sm', disabled: safePage >= totalPages, onClick: () => setPage((p) => Math.min(totalPages, p + 1)) }, '下一页')
+								)
+							) : null
 						),
 
 						h('div', { className: 'cts-inspector' },
 							h('div', { className: 'cts-panel-head' },
-								h('span', { className: 'cts-panel-title' }, selected ? (selected.contract_id || selected.id || selected.fact_id || selected.feature_id || selected.binding_id) : '完整详情')
+								h('span', { className: 'cts-panel-title' }, selected ? (selected.contract_id || selected.id || selected.fact_id || selected.feature_id || selected.binding_id) : '完整详情'),
+								tab === 'contracts' && selected && canEdit ? h('div', { style: { display: 'flex', gap: 6 } },
+									h('button', {
+										type: 'button', className: 'cts-btn sm',
+										onClick: () => editingContractId === selected.contract_id ? setEditingContractId('') : startEditContract(selected)
+									}, editingContractId === selected.contract_id ? '取消编辑' : '修订'),
+									h('button', {
+										type: 'button', className: 'cts-btn sm danger',
+										disabled: busy === selected.contract_id,
+										onClick: () => handleDeleteContract(selected)
+									}, '排除')
+								) : null
 							),
 							h('div', { className: 'cts-inspector-body' },
-								!selected ? h('div', { style: { color: 'var(--ink-secondary)', fontSize: 12.5 } }, '点击左侧任意条目查看完整结构、状态转移、绑定信号或原文证据溯源。')
-									: h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+								!selected ? h('div', { style: { color: 'var(--ink-secondary)', fontSize: 12.5 } }, '点击左侧任意条目查看完整字段、缺失项提示、修订/排除或原文证据溯源。')
+									: tab === 'contracts' && editingContractId === selected.contract_id ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+										h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '合同标题'),
+										h('input', { className: 'cts-input', value: contractDraft.title || '', onChange: (e) => setContractDraft({ ...contractDraft, title: e.target.value }) }),
+										h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '前置条件 (condition) *'),
+										h('textarea', { className: 'cts-textarea', value: contractDraft.condition || '', onChange: (e) => setContractDraft({ ...contractDraft, condition: e.target.value }) }),
+										h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '触发动作 (trigger) *'),
+										h('textarea', { className: 'cts-textarea', value: contractDraft.trigger || '', onChange: (e) => setContractDraft({ ...contractDraft, trigger: e.target.value }) }),
+										h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '可观察预期 (expected) *'),
+										h('textarea', { className: 'cts-textarea', value: contractDraft.expected || '', onChange: (e) => setContractDraft({ ...contractDraft, expected: e.target.value }) }),
+										h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '判定方式 (verification)'),
+										h('input', { className: 'cts-input', value: contractDraft.verification || '', onChange: (e) => setContractDraft({ ...contractDraft, verification: e.target.value }) }),
+										h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '恢复条件 (recovery)'),
+										h('input', { className: 'cts-input', value: contractDraft.recovery || '', onChange: (e) => setContractDraft({ ...contractDraft, recovery: e.target.value }) }),
+										h('div', { style: { display: 'flex', gap: 8, paddingTop: 4 } },
+											h('button', { type: 'button', className: 'cts-btn sm', disabled: busy === selected.contract_id, onClick: () => handleSaveContract(selected, contractDraft, false) }, '保存草稿'),
+											h('button', { type: 'button', className: 'cts-btn sm primary', disabled: busy === selected.contract_id, onClick: () => handleSaveContract(selected, contractDraft, true) }, '保存并批准')
+										)
+									) : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
 										h('div', { style: { fontSize: 13.5, fontWeight: 600 } }, selected.title || selected.question || selected.statement || selected.name || selected.control),
+										tab === 'contracts' && missingContractFields(selected).length ? h('div', { className: 'cts-badge fail', style: { whiteSpace: 'normal', padding: '6px 8px' } },
+											`缺失必填项：${missingContractFields(selected).join('、')}。请点击右上角「修订」补齐，或点「排除」移除非测试条目。`
+										) : null,
+										tab === 'contracts' ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12.5 } },
+											h('div', { className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)' } },
+												`所属功能：${selected.feature_id || '—'}${selected.transition_ref ? ` · 状态转移：${selected.transition_ref}` : ''}`
+											),
+											h('div', null, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '前置条件'), selected.condition || '（缺失）'),
+											h('div', null, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '触发动作'), selected.trigger || '（缺失）'),
+											h('div', { style: { color: selected.expected ? 'var(--state-pass)' : 'var(--state-fail)' } },
+												h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '可观察预期'),
+												selected.expected || '（缺失）'
+											),
+											selected.verification ? h('div', null, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '判定方式'), selected.verification) : null,
+											selected.recovery ? h('div', null, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '恢复'), selected.recovery) : null
+										) : null,
 										selected.summary || selected.detail ? h('div', { style: { fontSize: 12.5, color: 'var(--ink-secondary)', whiteSpace: 'pre-wrap' } }, selected.summary || selected.detail) : null,
 										selected.signal ? h('div', { className: 'font-mono', style: { fontSize: 12 } }, `信号：${selected.signal} · 报文：${selected.message || '—'} · 方向：${selected.direction || '—'}`) : null,
-										toArray(selected.scenarios).length ? h('div', null,
-											h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block', marginBottom: 4 } }, `场景 (${toArray(selected.scenarios).length})`),
-											toArray(selected.scenarios).map((sc, i) => h('div', { key: i, style: { fontSize: 12, padding: '4px 6px', border: '1px solid var(--border-hair)', marginBottom: 4 } },
-												typeof sc === 'string' ? sc : `${sc.title || sc.name || ''}：${sc.expected || sc.condition || ''}`
-											))
-										) : null,
 										toArray(selected.states).length ? h('div', null,
 											h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block', marginBottom: 4 } }, `状态 (${toArray(selected.states).length}) / 转移 (${toArray(selected.transitions).length})`),
 											toArray(selected.transitions).map((tr, i) => h('div', { key: i, className: 'font-mono', style: { fontSize: 11, marginBottom: 3 } },
@@ -350,8 +543,12 @@ export function RequirementsStep() {
 												}, eid))
 											)
 										) : null,
-										tab === 'contracts' && selected.status !== 'approved' ? h('div', { style: { borderTop: '1px solid var(--border-hair)', paddingTop: 12 } },
-											h('button', { type: 'button', className: 'cts-btn primary sm', disabled: !canEdit || busy === selected.contract_id, onClick: () => handleApproveContract(selected.contract_id) }, '批准该需求合同')
+										tab === 'contracts' && selected.status !== 'approved' ? h('div', { style: { borderTop: '1px solid var(--border-hair)', paddingTop: 12, display: 'flex', gap: 8 } },
+											h('button', {
+												type: 'button', className: 'cts-btn primary sm',
+												disabled: !canEdit || busy === selected.contract_id,
+												onClick: () => handleSaveContract(selected, {}, true)
+											}, '批准该需求合同')
 										) : null,
 										tab === 'questions' && selected.status !== 'answered' ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, borderTop: '1px solid var(--border-hair)', paddingTop: 12 } },
 											h('textarea', { className: 'cts-textarea', value: answerText, onChange: (e) => setAnswerText(e.target.value), placeholder: '输入澄清答复…' }),

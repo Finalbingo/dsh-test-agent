@@ -2928,6 +2928,7 @@ export function apply(ctx, config) {
 							if (!duplicate) items.push(item);
 						}
 					}
+					send('artifact.updated', { kind: 'contracts', count: items.length - doc.items.length });
 				}
 				const unlock = await acquireLock(root, moduleLockKey(projectId));
 				try {

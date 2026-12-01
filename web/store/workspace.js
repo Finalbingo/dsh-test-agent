@@ -270,6 +270,10 @@ export function WorkspaceProvider({ children }) {
 				} else if (event === 'done' || event === 'run.end') {
 					sawTerminal = true;
 					finalResult = data;
+					if (typeof data?.count === 'number') {
+						producedCount = data.count;
+						setLiveRun((prev) => prev ? { ...prev, produced: data.count } : prev);
+					}
 				} else if (event === 'error') {
 					throw new Error(data.message || data.error || '生成失败');
 				}
