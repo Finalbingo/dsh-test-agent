@@ -10,6 +10,7 @@ const MODULE_ORDER = [
 	'web/api/sse.js',
 	'web/store/workspace.js',
 	'web/components/ui.js',
+	'web/components/DesignTreeViewer.js',
 	'web/pages/ProjectsHome.js',
 	'web/pages/MaterialsStep.js',
 	'web/pages/RequirementsStep.js',

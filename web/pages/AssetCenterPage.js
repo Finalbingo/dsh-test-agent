@@ -1,6 +1,7 @@
 import { apiCall, toArray, uploadFile } from '../api/rpc.js';
 import { useWorkspace } from '../store/workspace.js';
 import { KpiStrip, EmptyState } from '../components/ui.js';
+import { DesignTreeViewer } from '../components/DesignTreeViewer.js';
 
 const fmtSize = (bytes) => bytes ? (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`) : '';
 
@@ -36,8 +37,8 @@ function AssetPreviewView({ kind, assets, initialAsset, projectId, onBack }) {
 	const [activeId, setActiveId] = React.useState(initialAsset?.id || assets[0]?.id || '');
 	const [sideQuery, setSideQuery] = React.useState('');
 	const [contentQuery, setContentQuery] = React.useState('');
-	const [pdfView, setPdfView] = React.useState('native'); // native | text
-	const [matrixMode, setMatrixMode] = React.useState('matrix'); // matrix | sheets
+	const [pdfView, setPdfView] = React.useState('native');
+	const [matrixMode, setMatrixMode] = React.useState('matrix');
 	const [activeSheet, setActiveSheet] = React.useState('');
 	const [sheetPage, setSheetPage] = React.useState(1);
 	const [loading, setLoading] = React.useState(false);
@@ -232,85 +233,11 @@ function AssetPreviewView({ kind, assets, initialAsset, projectId, onBack }) {
 	);
 }
 
-function DesignPreviewView({ asset, onBack, notify }) {
-	const copy = toArray(asset?.copies).find((c) => c.project_id) || toArray(asset?.copies)[0] || {};
-	const targetProject = copy.project_id || '__pool__';
-	const [sources, setSources] = React.useState([]);
-	const [loading, setLoading] = React.useState(true);
-	const [selectedNode, setSelectedNode] = React.useState(null);
-	const [imgUrl, setImgUrl] = React.useState('');
-	const [imgBusy, setImgBusy] = React.useState(false);
-	const [imgErr, setImgErr] = React.useState('');
-
-	React.useEffect(() => {
-		setLoading(true);
-		apiCall('design.layerPages', { project: targetProject })
-			.then((res) => setSources(toArray(res?.sources)))
-			.catch((e) => notify(e.message || '读取设计稿画板失败', 'fail'))
-			.finally(() => setLoading(false));
-	}, [targetProject, notify]);
-
-	const loadBoardImage = async (sourceId, nodeId, name) => {
-		setSelectedNode({ sourceId, nodeId, name });
-		setImgUrl('');
-		setImgErr('');
-		setImgBusy(true);
-		try {
-			const res = await apiCall('design.renderNodes', { project: targetProject, source: sourceId, nodes: [nodeId] });
-			const first = toArray(res?.images)[0] || res?.rendered?.[nodeId] || res?.files?.[0];
-			const url = first?.url || first?.fileUrl || (first?.file ? `/cts/api/file?project=${encodeURIComponent(targetProject)}&path=${encodeURIComponent(first.file)}` : '');
-			if (url) setImgUrl(url);
-			else setImgErr(res?.errors?.[0]?.message || '画板尚未缓存或导出失败');
-		} catch (e) {
-			setImgErr(e.message || '画板渲染失败');
-		} finally {
-			setImgBusy(false);
-		}
-	};
-
-	return h('main', { className: 'cts-main' },
-		h('div', { className: 'cts-section-head' },
-			h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
-				h('button', { type: 'button', className: 'cts-btn', onClick: onBack }, '← 返回资产库'),
-				h('h2', { className: 'cts-h2' }, `设计稿画板 · ${asset?.name || ''}`)
-			)
-		),
-		loading ? h('div', { className: 'cts-panel', style: { padding: 16 } }, h('div', { className: 'cts-skeleton', style: { height: 220 } }))
-			: !sources.length ? h(EmptyState, { title: '未索引到画板数据', detail: '该设计稿可能尚未导入画板结构，可在工位 1 重新导入或补图。' })
-				: h('div', { className: 'cts-split' },
-					h('div', { className: 'cts-panel', style: { maxHeight: '72vh', overflowY: 'auto', padding: 12 } },
-						sources.map((src) => h('div', { key: src.id, style: { marginBottom: 14 } },
-							h('div', { style: { fontWeight: 600, fontSize: 12.5, marginBottom: 6 } }, src.name || src.id),
-							toArray(src.pages).map((pg) => h('div', { key: pg.id, style: { marginBottom: 8, paddingLeft: 8, borderLeft: '1px solid var(--border-hair)' } },
-								h('div', { className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)', marginBottom: 4 } }, pg.name),
-								h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
-									toArray(pg.boards || pg.children).map((bd) => h('button', {
-										key: bd.id, type: 'button',
-										className: `cts-btn sm${selectedNode?.nodeId === bd.id ? ' primary' : ''}`,
-										onClick: () => loadBoardImage(src.id, bd.id, bd.name)
-									}, bd.name || bd.id))
-								)
-							))
-						))
-					),
-					h('div', { className: 'cts-inspector' },
-						h('div', { className: 'cts-panel-head' },
-							h('span', { className: 'cts-panel-title' }, selectedNode?.name || '画板预览'),
-							selectedNode ? h('button', { type: 'button', className: 'cts-btn sm', disabled: imgBusy, onClick: () => loadBoardImage(selectedNode.sourceId, selectedNode.nodeId, selectedNode.name) }, '重新补图') : null
-						),
-						h('div', { className: 'cts-inspector-body' },
-							!selectedNode ? h('div', { style: { color: 'var(--ink-secondary)' } }, '点击左侧任意画板查看高清渲染图。')
-								: imgBusy ? h('div', { className: 'cts-skeleton', style: { height: 240 } })
-									: imgErr ? h('div', { className: 'cts-badge fail' }, imgErr)
-										: imgUrl ? h('img', { src: imgUrl, alt: selectedNode.name, style: { width: '100%', maxHeight: '60vh', objectFit: 'contain', background: '#fff', border: '1px solid var(--border-hair)' } }) : null
-						)
-					)
-				)
-	);
-}
-
 export function AssetCenterPage() {
-	const { projectId, moduleId, projects, currentProject, navigate, notify, bumpRevision, setConfirmModal } = useWorkspace();
+	const {
+		projectId, moduleId, currentProject, assetFromModule,
+		navigate, notify, bumpRevision, setConfirmModal
+	} = useWorkspace();
 
 	const [poolItems, setPoolItems] = React.useState([]);
 	const [globalItems, setGlobalItems] = React.useState([]);
@@ -321,52 +248,97 @@ export function AssetCenterPage() {
 	const [loading, setLoading] = React.useState(false);
 	const [busy, setBusy] = React.useState('');
 	const [previewState, setPreviewState] = React.useState(null); // { type: 'doc'|'design', kind, asset }
+	const [addOpen, setAddOpen] = React.useState(false);
+	const [jsStatus, setJsStatus] = React.useState(null);
+	const [pixsoStatus, setPixsoStatus] = React.useState(null);
 	const fileRef = React.useRef(null);
 
-	const hasModuleContext = Boolean(projectId && moduleId);
+	// 严格界定：只有从模块内部跳转到资产中心，才算模块上下文，才出现「分配到当前模块」
+	const canAssignToModule = Boolean(assetFromModule && projectId && moduleId);
 
 	const loadAssets = React.useCallback(async () => {
 		setLoading(true);
 		try {
-			const [poolRes, globalTrashRes, projTrashRes] = await Promise.all([
-				apiCall('assets.pool.list', { project: projectId || undefined }).catch(() => ({ assets: [], global: [] })),
+			const [poolRes, globalTrashRes, projTrashRes, jsRes, pxRes] = await Promise.all([
+				apiCall('assets.pool.list', { project: canAssignToModule ? projectId : undefined }).catch(() => ({ assets: [], global: [] })),
 				apiCall('assets.trashList', { scope: 'global' }).catch(() => ({ items: [] })),
-				projectId
-					? apiCall('assets.trashList', { scope: 'project', project: projectId }).catch(() => ({ items: [] }))
-					: Promise.resolve({ items: [] })
+				projectId ? apiCall('assets.trashList', { scope: 'project', project: projectId }).catch(() => ({ items: [] })) : Promise.resolve({ items: [] }),
+				apiCall('design.jsdesign.status', {}).catch(() => null),
+				apiCall('design.oauthStatus', {}).catch(() => null)
 			]);
 			setPoolItems(toArray(poolRes?.assets || poolRes?.items));
 			setGlobalItems(toArray(poolRes?.global));
 			setTrashItems([...toArray(projTrashRes?.items), ...toArray(globalTrashRes?.items)]);
+			setJsStatus(jsRes);
+			setPixsoStatus(pxRes);
 		} catch (e) {
 			notify(e.message || '加载资产库失败', 'fail');
 		} finally {
 			setLoading(false);
 		}
-	}, [projectId, notify]);
+	}, [projectId, canAssignToModule, notify]);
 
 	React.useEffect(() => { loadAssets(); }, [loadAssets]);
 
 	const openPreview = (asset) => {
 		if (isDesignAsset(asset)) {
-			setPreviewState({ type: 'design', asset });
+			const copy = toArray(asset.copies).find((c) => c.project_id) || toArray(asset.copies)[0] || {};
+			setPreviewState({ type: 'design', asset, targetProject: copy.project_id || '__pool__' });
 		} else {
 			setPreviewState({ type: 'doc', kind: isSignalAsset(asset) ? 'signals' : 'prd', asset });
 		}
 	};
 
-	const handleImportToModule = async (item) => {
-		const targetMod = moduleId || currentProject?.modules?.[0]?.id;
-		if (!projectId || !targetMod) {
-			notify('请先进入具体项目与模块后再分配', 'warn');
-			return;
+	const handleUploadDocOrSignal = async (e) => {
+		const file = e.target.files?.[0];
+		if (!file) return;
+		setBusy('uploadPool');
+		try {
+			await uploadFile(file, { scope: 'inbox' });
+			await loadAssets();
+			notify(`已上传到全局资产池：${file.name}`, 'pass');
+		} catch (err) {
+			notify(err.message, 'fail');
+		} finally {
+			setBusy('');
+			if (fileRef.current) fileRef.current.value = '';
 		}
+	};
+
+	const handleImportJsDesignPool = async () => {
+		setBusy('jsdesign');
+		try {
+			await apiCall('design.jsdesign.import', { project: '__pool__' });
+			await loadAssets();
+			notify('即时设计稿已导入全局资产池，可树状预览', 'pass');
+		} catch (e) {
+			notify(e.message, 'fail');
+		} finally {
+			setBusy('');
+		}
+	};
+
+	const handlePixsoAuth = async () => {
+		setBusy('pixso');
+		try {
+			const res = await apiCall('design.openAuthorize', {});
+			if (res?.url) window.open(res.url, '_blank', 'noopener');
+			notify('已打开 Pixso 授权页，授权后可直接在资产池/模块导入', 'info');
+		} catch (e) {
+			notify(e.message, 'fail');
+		} finally {
+			setBusy('');
+		}
+	};
+
+	const handleImportToModule = async (item) => {
+		if (!canAssignToModule) return;
 		const copy = toArray(item.copies)[0] || item;
 		setBusy(item.id || copy.path || item.path);
 		try {
 			await apiCall('assets.pool.import', {
 				project: projectId,
-				module: targetMod,
+				module: moduleId,
 				storage: copy.storage || item.storage || 'inbox',
 				source_project: copy.project_id || '',
 				path: copy.path || item.path,
@@ -374,7 +346,7 @@ export function AssetCenterPage() {
 			});
 			await loadAssets();
 			bumpRevision();
-			notify(`已分配到模块：${item.name || copy.path || item.path}`, 'pass');
+			notify(`已分配到当前模块：${item.name || copy.path || item.path}`, 'pass');
 		} catch (e) {
 			notify(e.message, 'fail');
 		} finally {
@@ -426,22 +398,6 @@ export function AssetCenterPage() {
 		}
 	};
 
-	const handleUploadGlobal = async (e) => {
-		const file = e.target.files?.[0];
-		if (!file) return;
-		setBusy('uploadGlobal');
-		try {
-			await uploadFile(file, { scope: 'global' });
-			await loadAssets();
-			notify(`已上传到全局资产：${file.name}`, 'pass');
-		} catch (err) {
-			notify(err.message, 'fail');
-		} finally {
-			setBusy('');
-			if (fileRef.current) fileRef.current.value = '';
-		}
-	};
-
 	const rawList = tab === 'pool' ? poolItems : tab === 'global' ? globalItems : trashItems;
 	const list = React.useMemo(() => {
 		const q = search.trim().toLowerCase();
@@ -463,14 +419,15 @@ export function AssetCenterPage() {
 			kind: previewState.kind,
 			assets: sameKind.length ? sameKind : [previewState.asset],
 			initialAsset: previewState.asset,
-			projectId,
+			projectId: canAssignToModule ? projectId : '',
 			onBack: () => setPreviewState(null)
 		});
 	}
 
 	if (previewState?.type === 'design') {
-		return h(DesignPreviewView, {
-			asset: previewState.asset,
+		return h(DesignTreeViewer, {
+			projectId: previewState.targetProject,
+			title: `UI 设计稿树状预览 · ${previewState.asset?.name || ''}`,
 			onBack: () => setPreviewState(null),
 			notify
 		});
@@ -485,24 +442,55 @@ export function AssetCenterPage() {
 	return h('div', null,
 		h(KpiStrip, {
 			items: [
-				{ label: '资产池条目', value: poolItems.length, delta: '跨项目文档/信号/设计稿' },
-				{ label: '全局共享资产', value: globalItems.length, delta: 'global 目录' },
-				{ label: '回收站', value: trashItems.length, delta: '可一键恢复' },
-				{ label: '浏览模式', value: hasModuleContext ? '模块上下文' : '全局浏览', delta: hasModuleContext ? (projects.find((p) => p.id === projectId)?.name || '') : '点击任意资产直接预览', tone: 'pass' }
+				{ label: '资产池条目', value: poolItems.length, delta: 'PRD · 信号矩阵 · 设计稿' },
+				{ label: '全局共享', value: globalItems.length, delta: '内置/共享资料' },
+				{ label: '回收站', value: trashItems.length, delta: '可恢复' },
+				{
+					label: '当前模式',
+					value: canAssignToModule ? '模块选用' : '全局资产库',
+					delta: canAssignToModule ? `${currentProject?.name || ''} / ${moduleId}` : '上传资料 · 接入UI · 树状预览',
+					tone: 'pass'
+				}
 			]
 		}),
 		h('main', { className: 'cts-main' },
 			h('div', { className: 'cts-section-head' },
 				h('h2', { className: 'cts-h2' }, '全局资产库'),
 				h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
-					h('input', { ref: fileRef, type: 'file', style: { display: 'none' }, onChange: handleUploadGlobal }),
-					h('button', { type: 'button', className: 'cts-btn', disabled: busy === 'uploadGlobal', onClick: () => fileRef.current?.click() },
-						busy === 'uploadGlobal' ? '上传中…' : '+ 上传全局资产'
+					h('button', { type: 'button', className: 'cts-btn primary', onClick: () => setAddOpen((v) => !v) },
+						addOpen ? '收起上传 / 接入' : '+ 上传资料 / 接入 UI'
 					),
 					h('button', { type: 'button', className: 'cts-btn', onClick: loadAssets }, '刷新'),
-					hasModuleContext ? h('button', { type: 'button', className: 'cts-btn primary', onClick: () => navigate('materials') }, '返回工位 1') : null
+					canAssignToModule ? h('button', { type: 'button', className: 'cts-btn', onClick: () => navigate('materials') }, '← 返回当前模块') : null
 				)
 			),
+
+			addOpen ? h('div', { className: 'cts-split', style: { marginBottom: 18 } },
+				h('div', { className: 'cts-panel', style: { padding: 14, display: 'flex', flexDirection: 'column', gap: 10 } },
+					h('div', { style: { fontWeight: 600 } }, '1. 上传 PRD 文档 / 信号矩阵（进入资产池）'),
+					h('div', { style: { fontSize: 12, color: 'var(--ink-secondary)' } }, '支持 .pdf / .docx / .md / .txt 与 .dbc / .xlsx / .arxml'),
+					h('input', { ref: fileRef, type: 'file', accept: '.pdf,.doc,.docx,.md,.txt,.dbc,.xlsx,.csv,.arxml', style: { display: 'none' }, onChange: handleUploadDocOrSignal }),
+					h('div', null,
+						h('button', { type: 'button', className: 'cts-btn primary sm', disabled: busy === 'uploadPool', onClick: () => fileRef.current?.click() },
+							busy === 'uploadPool' ? '上传中…' : '选择文档 / 信号文件上传'
+						)
+					)
+				),
+				h('div', { className: 'cts-panel', style: { padding: 14, display: 'flex', flexDirection: 'column', gap: 10 } },
+					h('div', { style: { fontWeight: 600 } }, '2. 接入 UI 设计稿（仅 Pixso MCP 与即时设计桥接器）'),
+					h('div', { className: 'font-mono', style: { fontSize: 11, padding: '6px 8px', background: 'var(--bg-canvas)', border: '1px solid var(--border-hair)' } },
+						'即时设计桥接地址：http://127.0.0.1:38123/cts/api/jsdesign/bridge'
+					),
+					h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
+						h('span', { className: `cts-badge ${jsStatus?.connected ? 'pass' : 'warn'}` }, `即时设计：${jsStatus?.connected ? '已连接' : '未连接'}`),
+						h('button', { type: 'button', className: 'cts-btn sm primary', disabled: busy === 'jsdesign', onClick: handleImportJsDesignPool },
+							busy === 'jsdesign' ? '导入中…' : '导入即时设计到资产池'
+						),
+						h('span', { className: `cts-badge ${pixsoStatus?.authorized ? 'pass' : 'warn'}` }, `Pixso：${pixsoStatus?.authorized ? '已授权' : '未授权'}`),
+						h('button', { type: 'button', className: 'cts-btn sm', disabled: busy === 'pixso', onClick: handlePixsoAuth }, 'Pixso 授权')
+					)
+				)
+			) : null,
 
 			h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, gap: 10, flexWrap: 'wrap' } },
 				h('div', { className: 'cts-subtabs' },
@@ -515,7 +503,7 @@ export function AssetCenterPage() {
 						h('option', { value: 'all' }, '全部类型'),
 						h('option', { value: 'prd' }, '需求文档'),
 						h('option', { value: 'signals' }, '信号/协议'),
-						h('option', { value: 'design' }, '设计稿')
+						h('option', { value: 'design' }, 'UI 设计稿')
 					) : null,
 					h('input', { className: 'cts-input', style: { width: 220 }, value: search, onChange: (e) => setSearch(e.target.value), placeholder: '搜索文件名 / 路径…' })
 				)
@@ -524,7 +512,7 @@ export function AssetCenterPage() {
 			loading ? h('div', { className: 'cts-panel', style: { padding: 16 } }, h('div', { className: 'cts-skeleton', style: { height: 120 } }))
 				: !list.length ? h(EmptyState, {
 					title: tab === 'pool' ? '资产池暂无匹配条目' : tab === 'global' ? '全局共享目录为空' : '回收站为空',
-					detail: '在任意项目上传、从 Pixso/即时设计导入，或直接点击右上角上传全局资产，都会汇总到这里。'
+					detail: '点击右上角「+ 上传资料 / 接入 UI」即可上传文档/信号或接入即时设计/Pixso。'
 				}) : h('div', { className: 'cts-table-wrap' },
 					h('table', { className: 'cts-table' },
 						h('thead', null,
@@ -569,8 +557,8 @@ export function AssetCenterPage() {
 										tab === 'trash'
 											? h('button', { type: 'button', className: 'cts-btn sm primary', disabled: busy === (item.trash || item.path), onClick: () => handleRestore(item) }, '恢复')
 											: h('div', { style: { display: 'inline-flex', gap: 6 } },
-												previewable ? h('button', { type: 'button', className: 'cts-btn sm primary', onClick: () => openPreview(item) }, '预览') : null,
-												hasModuleContext ? h('button', {
+												previewable ? h('button', { type: 'button', className: 'cts-btn sm primary', onClick: () => openPreview(item) }, isDesignAsset(item) ? '树状预览' : '预览') : null,
+												canAssignToModule ? h('button', {
 													type: 'button', className: 'cts-btn sm',
 													disabled: busy === (item.id || copy.path || item.path),
 													onClick: () => handleImportToModule(item)

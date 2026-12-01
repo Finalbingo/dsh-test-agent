@@ -23,6 +23,7 @@ export function WorkspaceProvider({ children }) {
 	const [projectId, setProjectId] = React.useState(() => localStorage.getItem('cts.nb.project') || '');
 	const [moduleId, setModuleId] = React.useState(() => localStorage.getItem('cts.nb.module') || '');
 	const [route, setRoute] = React.useState(() => localStorage.getItem('cts.nb.route') || 'projects');
+	const [assetFromModule, setAssetFromModule] = React.useState(false);
 	const [subTab, setSubTab] = React.useState('');
 	const [workbench, setWorkbench] = React.useState(null);
 	const [loadingWb, setLoadingWb] = React.useState(false);
@@ -189,11 +190,14 @@ export function WorkspaceProvider({ children }) {
 		setProjectId(nextPid);
 		setModuleId(resolvedMid);
 		setPointIdsFilter([]);
+		setAssetFromModule(false);
 		if (nextRoute) setRoute(nextRoute);
 		else if (route === 'projects' || route === 'assets') setRoute('materials');
 	}, [projects, route]);
 
-	const navigate = React.useCallback((nextRoute, nextSubTab = '') => {
+	const navigate = React.useCallback((nextRoute, nextSubTab = '', opts = {}) => {
+		if (nextRoute === 'assets') setAssetFromModule(Boolean(opts?.fromModule));
+		else if (nextRoute === 'projects') setAssetFromModule(false);
 		setRoute(nextRoute);
 		if (nextSubTab) setSubTab(nextSubTab);
 	}, []);
@@ -286,7 +290,7 @@ export function WorkspaceProvider({ children }) {
 
 	const value = {
 		projects, projectId, moduleId, currentProject, currentModule,
-		route, subTab, setSubTab, navigate, selectScope,
+		route, subTab, setSubTab, navigate, selectScope, assetFromModule, setAssetFromModule,
 		workbench, loadingWb, refreshWorkbench,
 		isReadonly, isFrozen, canEdit,
 		drawer, setDrawer,

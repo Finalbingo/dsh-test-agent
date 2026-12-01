@@ -9,7 +9,7 @@ export function RequirementsStep() {
 		openEvidence, revision, bumpRevision
 	} = useWorkspace();
 
-	const [tab, setTab] = React.useState('contracts'); // contracts | questions | facts | bindings
+	const [tab, setTab] = React.useState('contracts'); // contracts | questions | facts | features | states | bindings
 	const [ecsmData, setEcsmData] = React.useState(null);
 	const [artData, setArtData] = React.useState(null);
 	const [questions, setQuestions] = React.useState([]);
@@ -33,9 +33,9 @@ export function RequirementsStep() {
 			]);
 			setEcsmData(ecsmRes);
 			setArtData(artRes);
-			setQuestions(Array.isArray(qRes?.items) ? qRes.items : []);
-			setConflicts(Array.isArray(cRes?.items) ? cRes.items : []);
-			setBindings(Array.isArray(bRes?.items) ? bRes.items : []);
+			setQuestions(toArray(qRes?.items));
+			setConflicts(toArray(cRes?.items));
+			setBindings(toArray(bRes?.items));
 		} catch (e) {
 			notify(e.message || '加载需求数据失败', 'fail');
 		} finally {
@@ -45,9 +45,10 @@ export function RequirementsStep() {
 
 	React.useEffect(() => { loadAll(); }, [loadAll, revision]);
 
-	const contracts = ecsmData?.model?.inputs?.contracts?.items || [];
-	const facts = artData?.facts?.items || [];
-	const features = artData?.features?.items || [];
+	const contracts = toArray(ecsmData?.model?.inputs?.contracts?.items);
+	const facts = toArray(artData?.facts?.items);
+	const features = toArray(artData?.features?.items);
+	const states = toArray(artData?.states?.items);
 	const unapprovedContracts = contracts.filter((c) => c.status !== 'approved').length;
 	const pendingQuestions = questions.filter((q) => q.status !== 'answered' && q.status !== 'dismissed').length;
 	const openConflicts = conflicts.filter((c) => c.status === 'open').length;
@@ -133,13 +134,15 @@ export function RequirementsStep() {
 	const currentList = tab === 'contracts' ? contracts
 		: tab === 'questions' ? questions
 			: tab === 'facts' ? facts
-				: bindings;
+				: tab === 'features' ? features
+					: tab === 'states' ? states
+						: bindings;
 
 	return h('div', null,
 		h(KpiStrip, {
 			items: [
 				{ label: '需求合同', value: contracts.length, delta: unapprovedContracts ? `待确认 ${unapprovedContracts}` : '全部已批准', tone: unapprovedContracts ? 'warn' : 'pass' },
-				{ label: '产品事实 / 功能', value: `${facts.length} / ${features.length}`, delta: 'ECSM 底座' },
+				{ label: '事实 / 功能 / 状态机', value: `${facts.length} / ${features.length} / ${states.length}`, delta: 'ECSM 底座' },
 				{ label: '冲突 / 待澄清', value: `${openConflicts} / ${pendingQuestions}`, delta: (openConflicts + pendingQuestions) ? '建议核对' : '已清零', tone: (openConflicts + pendingQuestions) ? 'warn' : 'pass' },
 				{ label: '基线版本', value: workbench?.basis?.frozen ? `v${workbench.basis.frozen}` : '草稿', delta: workbench?.basis?.frozen ? '已冻结' : '未冻结', tone: workbench?.basis?.frozen ? 'pass' : 'muted' }
 			]
@@ -164,10 +167,12 @@ export function RequirementsStep() {
 			),
 
 			h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, gap: 10, flexWrap: 'wrap' } },
-				h('div', { className: 'cts-subtabs' },
+				h('div', { className: 'cts-subtabs', style: { flexWrap: 'wrap' } },
 					h('button', { type: 'button', className: `cts-subtab${tab === 'contracts' ? ' active' : ''}`, onClick: () => { setTab('contracts'); setSelected(null); } }, `需求合同 (${contracts.length})`),
 					h('button', { type: 'button', className: `cts-subtab${tab === 'questions' ? ' active' : ''}`, onClick: () => { setTab('questions'); setSelected(null); } }, `冲突与问题 (${questions.length})`),
-					h('button', { type: 'button', className: `cts-subtab${tab === 'facts' ? ' active' : ''}`, onClick: () => { setTab('facts'); setSelected(null); } }, `事实条目 (${facts.length})`),
+					h('button', { type: 'button', className: `cts-subtab${tab === 'facts' ? ' active' : ''}`, onClick: () => { setTab('facts'); setSelected(null); } }, `事实 (${facts.length})`),
+					h('button', { type: 'button', className: `cts-subtab${tab === 'features' ? ' active' : ''}`, onClick: () => { setTab('features'); setSelected(null); } }, `功能 (${features.length})`),
+					h('button', { type: 'button', className: `cts-subtab${tab === 'states' ? ' active' : ''}`, onClick: () => { setTab('states'); setSelected(null); } }, `状态机 (${states.length})`),
 					h('button', { type: 'button', className: `cts-subtab${tab === 'bindings' ? ' active' : ''}`, onClick: () => { setTab('bindings'); setSelected(null); } }, `信号绑定 (${bindings.length})`)
 				),
 				tab === 'bindings' ? h('button', { type: 'button', className: 'cts-btn sm', disabled: !canEdit || busy === 'suggest', onClick: handleSuggestBindings },
@@ -182,7 +187,6 @@ export function RequirementsStep() {
 					primaryLabel: '抽取需求草稿',
 					onPrimary: handleGenerateUpstream
 				}) : h('div', { className: 'cts-split' },
-					// 左表
 					h('div', { className: 'cts-table-wrap' },
 						h('table', { className: 'cts-table' },
 							h('thead', null,
@@ -194,10 +198,10 @@ export function RequirementsStep() {
 							),
 							h('tbody', null,
 								currentList.slice(0, 200).map((item, idx) => {
-									const id = item.contract_id || item.id || item.fact_id || item.binding_id || String(idx);
-									const isSel = selected && (selected.contract_id || selected.id || selected.fact_id || selected.binding_id) === id;
-									const label = item.title || item.question || item.statement || `${item.control || item.name || ''} → ${item.signal || ''}`;
-									const status = item.status || item.type || 'pending';
+									const id = item.contract_id || item.id || item.fact_id || item.feature_id || item.binding_id || String(idx);
+									const isSel = selected && (selected.contract_id || selected.id || selected.fact_id || selected.feature_id || selected.binding_id) === id;
+									const label = item.title || item.question || item.statement || item.name || `${item.control || ''} → ${item.signal || ''}`;
+									const status = item.status || item.type || (item.states ? `${toArray(item.states).length}状态` : 'pending');
 									const tone = /approved|confirmed|answered/.test(status) ? 'pass' : /open|rejected/.test(status) ? 'fail' : 'warn';
 									return h('tr', { key: id, className: isSel ? 'selected' : '', onClick: () => setSelected(item) },
 										h('td', { className: 'font-mono', style: { fontSize: 11.5 } }, id),
@@ -209,16 +213,31 @@ export function RequirementsStep() {
 						)
 					),
 
-					// 右检视器
 					h('div', { className: 'cts-inspector' },
 						h('div', { className: 'cts-panel-head' },
-							h('span', { className: 'cts-panel-title' }, selected ? (selected.contract_id || selected.id || selected.fact_id || selected.binding_id) : '条目详情')
+							h('span', { className: 'cts-panel-title' }, selected ? (selected.contract_id || selected.id || selected.fact_id || selected.feature_id || selected.binding_id) : '完整详情')
 						),
 						h('div', { className: 'cts-inspector-body' },
-							!selected ? h('div', { style: { color: 'var(--ink-secondary)', fontSize: 12.5 } }, '点击左侧任意条目查看完整内容、原文证据溯源或进行确认。')
-								: h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
-									h('div', { style: { fontSize: 13, fontWeight: 600 } }, selected.title || selected.question || selected.statement || selected.control),
+							!selected ? h('div', { style: { color: 'var(--ink-secondary)', fontSize: 12.5 } }, '点击左侧任意条目查看完整结构、状态转移、绑定信号或原文证据溯源。')
+								: h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+									h('div', { style: { fontSize: 13.5, fontWeight: 600 } }, selected.title || selected.question || selected.statement || selected.name || selected.control),
 									selected.summary || selected.detail ? h('div', { style: { fontSize: 12.5, color: 'var(--ink-secondary)', whiteSpace: 'pre-wrap' } }, selected.summary || selected.detail) : null,
+									selected.signal ? h('div', { className: 'font-mono', style: { fontSize: 12 } }, `信号：${selected.signal} · 报文：${selected.message || '—'} · 方向：${selected.direction || '—'}`) : null,
+									toArray(selected.scenarios).length ? h('div', null,
+										h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block', marginBottom: 4 } }, `场景 (${toArray(selected.scenarios).length})`),
+										toArray(selected.scenarios).map((sc, i) => h('div', { key: i, style: { fontSize: 12, padding: '4px 6px', border: '1px solid var(--border-hair)', marginBottom: 4 } },
+											typeof sc === 'string' ? sc : `${sc.title || sc.name || ''}：${sc.expected || sc.condition || ''}`
+										))
+									) : null,
+									toArray(selected.states).length ? h('div', null,
+										h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block', marginBottom: 4 } }, `状态 (${toArray(selected.states).length}) / 转移 (${toArray(selected.transitions).length})`),
+										toArray(selected.transitions).map((tr, i) => h('div', { key: i, className: 'font-mono', style: { fontSize: 11, marginBottom: 3 } },
+											`${tr.transition_id || ''} · ${tr.from} → ${tr.to} (${tr.event || tr.trigger || ''})`
+										))
+									) : null,
+									toArray(selected.fact_refs).length ? h('div', { className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)' } },
+										`关联事实：${toArray(selected.fact_refs).join(', ')}`
+									) : null,
 									toArray(selected.evidence_refs).length ? h('div', null,
 										h('div', { style: { fontSize: 11, color: 'var(--ink-secondary)', marginBottom: 6 } }, '原文证据溯源（点击查看）'),
 										h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },

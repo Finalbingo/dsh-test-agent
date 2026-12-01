@@ -3,10 +3,12 @@ import { useWorkspace, PIPELINE_STEPS, phaseToRoute } from '../store/workspace.j
 export function TopBar() {
 	const {
 		projects, projectId, moduleId, currentProject,
-		route, navigate, selectScope, workbench,
+		route, navigate, selectScope, workbench, assetFromModule,
 		isReadonly, isFrozen, drawer, setDrawer,
 		liveRun, jobs
 	} = useWorkspace();
+
+	const inModuleContext = Boolean(projectId) && route !== 'projects' && (route !== 'assets' || assetFromModule);
 
 	const activePhaseRoute = workbench?.phase ? phaseToRoute(workbench.phase) : '';
 	const blockers = workbench?.blockers || [];
@@ -40,7 +42,7 @@ export function TopBar() {
 					h('div', { className: 'cts-brand-mark' }, h('div', { className: 'cts-brand-mark-inner' })),
 					h('span', { className: 'cts-brand-title' }, 'CTS 工作台')
 				),
-				h('div', { className: 'cts-scope-group' },
+				inModuleContext ? h('div', { className: 'cts-scope-group' },
 					h('select', {
 						className: 'cts-scope-select',
 						value: projectId,
@@ -62,13 +64,13 @@ export function TopBar() {
 					},
 						modules.map((m) => h('option', { key: m.id, value: m.id }, m.name || m.id))
 					) : null
-				),
-				isReadonly ? h('span', { className: 'cts-badge warn' }, '只读基准') : null,
-				isFrozen ? h('span', { className: 'cts-badge pass' }, '已冻结交付') : null
+				) : null,
+				inModuleContext && isReadonly ? h('span', { className: 'cts-badge warn' }, '只读基准') : null,
+				inModuleContext && isFrozen ? h('span', { className: 'cts-badge pass' }, '已冻结交付') : null
 			),
 
-			// 中间：4 步线性工位导航（选定项目后出现）
-			projectId ? h('nav', { className: 'cts-steps', 'aria-label': '测试流水线' },
+			// 中间：4 步线性工位导航（仅模块上下文中出现）
+			inModuleContext ? h('nav', { className: 'cts-steps', 'aria-label': '测试流水线' },
 				PIPELINE_STEPS.map((step) => {
 					const active = route === step.key;
 					const stale = hasStaleInStep(step.key);
@@ -92,9 +94,9 @@ export function TopBar() {
 				h('button', {
 					type: 'button',
 					className: `cts-btn sm${route === 'assets' ? ' primary' : ''}`,
-					onClick: () => navigate('assets')
+					onClick: () => navigate('assets', '', { fromModule: false })
 				}, '资产库'),
-				projectId ? h('button', {
+				inModuleContext ? h('button', {
 					type: 'button',
 					className: `cts-btn sm joined${drawer === 'jobs' ? ' primary' : ''}`,
 					onClick: () => setDrawer(drawer === 'jobs' ? null : 'jobs')
