@@ -3303,7 +3303,7 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 				props.tab === 'outline' ? h(OutlinePanel, props) : props.tab === 'conflicts' ? h(ConflictPanel, { ...props, contracts: props.ecsmModel?.model?.inputs?.contracts?.items || [], onSaved: props.refreshAll }) : h(ArtifactPanel, props));
 		}
 
-		function ArtifactPanel({ artifacts, tab, setTab, onOpen, moduleId, refreshAll, generate, genBusy, phase, lintState, onClear, selected, setSelected, onCheckedChange, reviewState, onSave, onRegenerate, onDelete, onApprove, onBatchReview, onHumanSignoff, reviewerName, onReviewerChange, itemBusy, bindings, bindingBusy, onSuggestBindings, onConfirmBinding, onManualBinding, issuesState, questions, onAnswerQuestion, onDismissQuestion, onDismissAll, agentsDoc, agentBusy, onRunAgent, mode, onExportEcsm, onReloadEcsm, onLoadVersion, ecsmModel, modelSection, setModelSection, contractTarget, projectId, onImages, onImpact, onJump, onRepair, onSaveContract, onApproveContracts, locked, projectQuality, onQuickQualityChange, onOpenIncrementalImpact }) {
+		function ArtifactPanel({ artifacts, tab, setTab, onOpen, moduleId, refreshAll, generate, genBusy, phase, lintState, onClear, selected, setSelected, onCheckedChange, reviewState, onSave, onRegenerate, onDelete, onApprove, onBatchReview, onHumanSignoff, reviewerName, onReviewerChange, itemBusy, bindings, bindingBusy, onSuggestBindings, onConfirmBinding, onManualBinding, issuesState, questions, onAnswerQuestion, onDismissQuestion, onDismissAll, agentsDoc, agentBusy, onRunAgent, mode, onExportEcsm, onReloadEcsm, onLoadVersion, ecsmModel, modelSection, setModelSection, contractTarget, projectId, onImages, onImpact, onJump, onRepair, onSaveContract, onApproveContracts, locked, projectQuality, onQuickQualityChange, onOpenIncrementalImpact, onEnqueueJob, pointIdsFilter, onPointIdsFilterChange }) {
 			const [query, setQuery] = React.useState('');
 			const [filter, setFilter] = React.useState('');
 			const [bucketFilter, setBucketFilter] = React.useState('');
@@ -3320,6 +3320,7 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 			React.useEffect(() => { onCheckedChange?.(checked); }, [checked]);
 			const batchable = tab === 'points' || tab === 'cases';
 			const toggleChecked = (id) => setChecked((current) => current.includes(id) ? current.filter((entry) => entry !== id) : [...current, id]);
+			const generatedPointIds = React.useMemo(() => new Set((artifacts.cases?.items || []).map((c) => c.point_id).filter(Boolean)), [artifacts.cases?.items]);
 			const gaps = artifacts.delivery?.gaps || {};
 			const pointQuality = artifacts.pointQuality || {};
 
@@ -3415,6 +3416,7 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 					const b = triageById[item[idField]]?.bucket || '';
 					if (b !== bucketFilter) return false;
 				}
+				if (tab === 'cases' && Array.isArray(pointIdsFilter) && pointIdsFilter.length > 0 && !pointIdsFilter.includes(item.point_id)) return false;
 				return !search || [item[idField], item.feature_id, item.title, item.name, item.statement, item.requirement]
 					.some((value) => String(value || '').toLowerCase().includes(search));
 			});
@@ -3591,6 +3593,7 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 					: `快速事实轨生成 · 依据当前产品事实（${counts.facts} 条）`) : null,
 				tab === 'cases' ? h('div', { className: 'cts-summary-strip' },
 					h('span', { className: `cts-pill ${approvedCount === items.length && items.length > 0 ? 'ok' : 'info'}` }, `已批准 ${approvedCount}/${items.length}`),
+					Array.isArray(pointIdsFilter) && pointIdsFilter.length > 0 ? h('button', { type: 'button', className: 'cts-pill warn', onClick: () => onPointIdsFilterChange?.([]) }, `仅看试跑关联 ${pointIdsFilter.length} 点 ×`) : null,
 					artifacts.delivery?.missingCases > 0 ? h('span', { className: 'cts-pill warn' }, `待生成 ${artifacts.delivery.missingCases} 点`) : null,
 					droppedPoints.length > 0 ? h('span', { className: 'cts-pill err' }, `门禁退回 ${droppedPoints.length} 点`) : null,
 					Object.keys(gaps).length > 0 ? h('span', { className: 'cts-pill warn' }, `待补图 ${Object.keys(gaps).length}`) : null,
@@ -3636,7 +3639,17 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 				batchable && items.length && triageCounts ? h('div', { className: 'cts-summary-strip', style: { flexWrap: 'wrap', gap: 6 } },
 					[['', `全部 ${triageCounts.total}`], ['yellow', `🟡 需人工重点审 ${triageCounts.yellow}`], ['green', `🟢 绿灯常规 ${triageCounts.green}`], ['red', `🔴 待修复 ${triageCounts.red}`], ['approved', `✓ 已批准 ${triageCounts.approved}`]].map(([k, lbl]) =>
 						h('button', { key: k || 'all', type: 'button', className: `cts-pill${bucketFilter === k ? ' info' : ''}`, onClick: () => { setBucketFilter(k); setPage(0); } }, lbl)),
-					h('div', { className: 'cts-modes', style: { marginLeft: 'auto' } },
+					h('div', { className: 'cts-modes', style: { marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 } },
+						tab === 'points' ? h('button', {
+							type: 'button',
+							className: 'cts-btn',
+							style: { padding: '2px 8px', fontSize: 11.5 },
+							onClick: () => {
+								const ungen = filtered.filter((p) => !generatedPointIds.has(p.point_id)).slice(0, 20).map((p) => p.point_id);
+								const picks = ungen.length ? ungen : filtered.slice(0, 20).map((p) => p.point_id);
+								setChecked(picks);
+							}
+						}, '☑ 选前 20 条未生成项') : null,
 						h('button', { type: 'button', className: `cts-mode${groupView ? ' on' : ''}`, onClick: () => setGroupView(true) }, '按功能分组'),
 						h('button', { type: 'button', className: `cts-mode${!groupView ? ' on' : ''}`, onClick: () => setGroupView(false) }, '平铺列表'))) : null,
 				batchable && items.length ? h('div', { className: 'cts-filter', style: { flexWrap: 'wrap', alignItems: 'center' } },
@@ -3645,7 +3658,19 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 							? [...new Set([...checked, ...pageIds])]
 							: checked.filter((id) => !pageIds.includes(id))) }), ' 全选本页') : null,
 					checked.length > 0 ? h(React.Fragment, null,
-						h('span', { className: 'cts-hint' }, `已选 ${checked.length}`),
+						h('span', { className: 'cts-badge ok' }, `已选 ${checked.length} 项`),
+						h('button', { className: 'cts-btn', onClick: () => setChecked([]) }, '清空'),
+						tab === 'points' && !locked ? h(React.Fragment, null,
+							h('button', {
+								className: 'cts-btn primary',
+								disabled: Boolean(genBusy),
+								onClick: () => generate('cases', false, undefined, checked, artifacts.points?.source_ecsm_version ? undefined : 'facts', true, { auto_approve_selected: true, pilot_focus_ids: checked })
+							}, `⚡ 试跑用例 (${checked.length})`),
+							onEnqueueJob ? h('button', {
+								className: 'cts-btn',
+								disabled: Boolean(genBusy),
+								onClick: () => onEnqueueJob('cases', { point_ids: checked, redo_selected: true, auto_approve_selected: true, source_mode: artifacts.points?.source_ecsm_version ? undefined : 'facts' })
+							}, '+ 后台排队跑') : null) : null,
 						h('button', { className: 'cts-btn', disabled: itemBusy || locked, onClick: () => runBatch('approved', 'selected') }, '签收选中'),
 						h('button', { className: 'cts-btn', disabled: itemBusy || locked, onClick: () => runBatch('rejected', 'selected') }, '退回选中')) : null,
 					onReviewerChange ? h('input', { className: 'cts-input cts-input-sm', style: { width: 110 }, value: reviewerName || '', placeholder: '评审人署名', 'aria-label': '评审人署名', onChange: (event) => onReviewerChange(event.target.value) }) : null,
@@ -3667,12 +3692,26 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 							? groupedFeatures.map((grp) => {
 								const gKey = grp.feature_id || '__none__';
 								const isOpen = Boolean(expandedGroups[gKey]);
+								const grpIds = grp.items.map((it) => it[idField]);
+								const allGrpChecked = grpIds.length > 0 && grpIds.every((id) => checked.includes(id));
+								const someGrpChecked = !allGrpChecked && grpIds.some((id) => checked.includes(id));
 								const signableCount = grp.items.filter((it) => it.review_status !== 'approved' && triageById[it[idField]]?.bucket !== 'red').length;
 								return h('div', { key: gKey, style: { border: '1px solid var(--dsw-alias-border-l1)', borderRadius: 8, background: 'var(--dsw-alias-bg-layer-1)', marginBottom: 8, overflow: 'hidden' } },
 									h('div', {
 										style: { display: 'flex', alignItems: 'center', gap: 8, padding: '8px 12px', cursor: 'pointer', background: 'var(--dsw-alias-bg-base)', flexWrap: 'wrap' },
 										onClick: () => setExpandedGroups((prev) => ({ ...prev, [gKey]: !prev[gKey] }))
 									},
+										h('input', {
+											type: 'checkbox',
+											checked: allGrpChecked,
+											ref: (el) => { if (el) el.indeterminate = someGrpChecked; },
+											'aria-label': `勾选分组 ${grp.label}`,
+											onClick: (e) => e.stopPropagation(),
+											onChange: (e) => {
+												if (e.target.checked) setChecked((prev) => [...new Set([...prev, ...grpIds])]);
+												else setChecked((prev) => prev.filter((id) => !grpIds.includes(id)));
+											}
+										}),
 										h('strong', { style: { fontSize: 13 } }, `${isOpen ? '▾' : '▸'} ${grp.label}`),
 										h('span', { className: 'cts-hint' }, `${grp.items.length} 条`),
 										grp.green ? h('span', { className: 'cts-pill ok' }, `🟢 ${grp.green}`) : null,
@@ -5184,9 +5223,18 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 			const [jobsList, setJobsList] = React.useState([]);
 			const [jobsBusy, setJobsBusy] = React.useState(false);
 			const [steerInputs, setSteerInputs] = React.useState({});
+			const [activeRunId, setActiveRunId] = React.useState('');
+			const [steerDraft, setSteerDraft] = React.useState('');
+			const [steerHistory, setSteerHistory] = React.useState([]);
+			const [pointIdsFilter, setPointIdsFilter] = React.useState([]);
 			const [skillsOpen, setSkillsOpen] = React.useState(false);
+			const [skillsTab, setSkillsTab] = React.useState('list');
 			const [skillsList, setSkillsList] = React.useState([]);
+			const [matchedSkills, setMatchedSkills] = React.useState([]);
 			const [skillJsonDraft, setSkillJsonDraft] = React.useState('');
+			const [skillTestRes, setSkillTestRes] = React.useState(null);
+			const [skillTestDirty, setSkillTestDirty] = React.useState(true);
+			const [skillRollbackVer, setSkillRollbackVer] = React.useState({});
 			const [skillsBusy, setSkillsBusy] = React.useState(false);
 			const [boardsOpen, setBoardsOpen] = React.useState(false);
 			const [boardsList, setBoardsList] = React.useState([]);
@@ -5260,6 +5308,18 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 				catch (err) { notify(err.message, 'error'); }
 				finally { setJobsBusy(false); }
 			};
+			const cancelBgJob = async (jobId) => {
+				setJobsBusy(true);
+				try { await post('jobs.cancel', { project: projectId, job_id: jobId }); await refreshJobs(); }
+				catch (err) { notify(err.message, 'error'); }
+				finally { setJobsBusy(false); }
+			};
+			const retryFailedBgJob = async (jobId) => {
+				setJobsBusy(true);
+				try { await post('jobs.retryFailed', { project: projectId, job_id: jobId }); await refreshJobs(); notify('已提交仅重跑失败项任务', 'success'); }
+				catch (err) { notify(err.message, 'error'); }
+				finally { setJobsBusy(false); }
+			};
 			const steerBgJob = async (jobId) => {
 				const note = String(steerInputs[jobId] || '').trim();
 				if (!note) return;
@@ -5272,11 +5332,52 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 				} catch (err) { notify(err.message, 'error'); }
 				finally { setJobsBusy(false); }
 			};
+			const steerLiveRun = async () => {
+				const clean = steerDraft.trim();
+				if (!clean || !activeRunId) return;
+				try {
+					await post('generate.steer', { project: projectId, run_id: activeRunId, note: clean });
+					setSteerDraft('');
+					setSteerHistory((prev) => [...prev, { text: clean, appliedBatch: 0 }]);
+					notify('已注入纠偏指令，下一批立即生效', 'success');
+				} catch (err) { notify(err.message, 'error'); }
+			};
+			const pauseLiveRun = async () => {
+				if (!activeRunId) return;
+				try {
+					await post('generate.pause', { project: projectId, run_id: activeRunId });
+					notify('已请求暂停，当前批收尾后将安全保留进度', 'info');
+				} catch (err) { notify(err.message, 'error'); }
+			};
 			const refreshDomainSkills = async () => {
 				setSkillsBusy(true);
 				try {
-					const s = await request('domainSkills.list', {});
+					const [s, m] = await Promise.all([
+						request('domainSkills.list', {}),
+						projectId ? post('domainSkills.previewMatch', { project: projectId }).catch(() => ({ matched: [] })) : Promise.resolve({ matched: [] })
+					]);
 					setSkillsList(s.skills || []);
+					setMatchedSkills(m.matched || []);
+				} catch (err) { notify(err.message, 'error'); }
+				finally { setSkillsBusy(false); }
+			};
+			const testSkillPkg = async () => {
+				setSkillsBusy(true);
+				try {
+					const parsed = JSON.parse(skillJsonDraft);
+					const res = await request('domainSkills.test', { project: projectId || undefined, skill: parsed });
+					setSkillTestRes(res);
+					setSkillTestDirty(false);
+					notify(res.ok ? `样例自测通过（共 ${res.checked} 条）` : `样例自测未通过（${res.errors?.length || 0} 处问题）`, res.ok ? 'success' : 'warning');
+				} catch (err) { notify(err.message, 'error'); }
+				finally { setSkillsBusy(false); }
+			};
+			const toggleSkillPkg = async (id, status, grayProjects) => {
+				setSkillsBusy(true);
+				try {
+					await request('domainSkills.toggle', { id, status, gray_projects: grayProjects });
+					await refreshDomainSkills();
+					notify('技能包发布状态已更新', 'success');
 				} catch (err) { notify(err.message, 'error'); }
 				finally { setSkillsBusy(false); }
 			};
@@ -5286,20 +5387,30 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 					const parsed = JSON.parse(skillJsonDraft);
 					await request('domainSkills.import', { project: projectId || undefined, skill: parsed });
 					setSkillJsonDraft('');
+					setSkillTestRes(null);
+					setSkillTestDirty(true);
+					setSkillsTab('list');
 					await refreshDomainSkills();
-					notify('领域技能包导入成功', 'success');
+					notify('领域技能包自测通过并已发布上架', 'success');
 				} catch (err) { notify(err.message, 'error'); }
 				finally { setSkillsBusy(false); }
 			};
-			const rollbackSkillPkg = async (id) => {
+			const rollbackSkillPkg = async (id, targetVersion = '') => {
 				setSkillsBusy(true);
 				try {
-					await request('domainSkills.rollback', { id });
+					await request('domainSkills.rollback', { id, target_version: targetVersion || undefined });
 					await refreshDomainSkills();
 					notify(`已回滚技能包 ${id}`, 'success');
 				} catch (err) { notify(err.message, 'error'); }
 				finally { setSkillsBusy(false); }
 			};
+			React.useEffect(() => {
+				if (!jobsOpen || !projectId) return;
+				const hasActive = jobsList.some((j) => ['running', 'queued', 'pausing', 'cancelling'].includes(j.status));
+				if (!hasActive) return;
+				const t = setInterval(() => { void refreshJobs(); }, 2500);
+				return () => clearInterval(t);
+			}, [jobsOpen, projectId, jobsList]);
 			const refreshDesignBoards = async () => {
 				if (!projectId) return;
 				setBoardsBusy(true);
@@ -6187,6 +6298,8 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 				const controller = new AbortController();
 				genAbortRef.current = controller;
 				setGenProgress(null);
+				setActiveRunId('');
+				setSteerHistory([]);
 				const payload = {
 					project: projectId,
 					module: moduleId,
@@ -6206,6 +6319,10 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 				};
 				try {
 					await streamSse('cts/api/generate', payload, (event, data) => {
+						if (event === 'run.start' && data?.run_id) setActiveRunId(data.run_id);
+						if (event === 'steer.applied') {
+							setSteerHistory((prev) => prev.map((it, idx) => idx < data.count && !it.appliedBatch ? { ...it, appliedBatch: data.batch } : it));
+						}
 						if (event === 'run.end') result = data;
 						if (event === 'phase') {
 							setPhase(data.label || '');
@@ -6248,8 +6365,13 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 				} finally {
 					genAbortRef.current = null;
 					setGenProgress(null);
+					setActiveRunId('');
 				}
 				if (failure || !result) throw new Error(failure || '生成连接已断开，请重试');
+				if (Array.isArray(extra?.pilot_focus_ids) && extra.pilot_focus_ids.length && kind === 'cases') {
+					setPointIdsFilter(extra.pilot_focus_ids);
+					setTab('cases');
+				}
 				if (result.count === 0 && kind === 'contracts') notify('没有新增合同，请检查所选功能的有效证据或已有合同。', 'warning');
 				if (result.count === 0 && kind !== 'contracts') throw new Error('没有生成可用条目，请检查输入资料后重试');
 				if (kind === 'contracts' && result.incomplete > 0) {
@@ -6778,8 +6900,13 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 					h('button', { className: 'cts-btn primary', disabled: busyScope,
 						onClick: () => { setNewProjectName(''); setNewModuleName('默认模块'); setNewProjectOpen(true); } }, '+ 新建项目'),
 					h('button', { className: 'cts-btn', onClick: openCenter }, '设置'),
-					h('button', { className: 'cts-btn', onClick: () => { setSkillsOpen(true); refreshDomainSkills(); } }, '技能包'),
-					projectId ? h('button', { className: 'cts-btn', onClick: () => { setJobsOpen(true); refreshJobs(); } }, '后台任务') : null,
+					h('button', { className: 'cts-btn', onClick: () => { setSkillsOpen(true); refreshDomainSkills(); } }, matchedSkills.length ? `技能包 (命中 ${matchedSkills.length})` : '技能包'),
+					projectId ? (() => {
+						const runCnt = jobsList.filter((j) => j.status === 'running' || j.status === 'pausing').length;
+						const qCnt = jobsList.filter((j) => j.status === 'queued').length;
+						const lbl = runCnt || qCnt ? `后台任务 (${runCnt} 运行 / ${qCnt} 排队)` : '后台任务';
+						return h('button', { className: `cts-btn${runCnt ? ' primary' : ''}`, onClick: () => { setJobsOpen(true); refreshJobs(); } }, lbl);
+					})() : null,
 					h('div', { className: 'cts-modes' },
 						h('button', { className: `cts-mode${view === 'home' ? ' on' : ''}`, onClick: () => openView('home') }, '工作台'),
 						h('button', { className: `cts-mode${view === 'center' ? ' on' : ''}`, onClick: () => { setAssetEntry({ project: '', module: '', scope: projects.length ? 'project' : 'global' }); openView('center'); } }, '资产中心')),
@@ -6820,54 +6947,117 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 					h('div', { className: 'cts-status' },
 						h('span', { className: `cts-dot${status === 'running' || genBusy ? ' on' : ''}${notice?.tone === 'error' ? ' err' : ''}` }),
 						h('span', null, !moduleId ? '先选择模块' : view === 'module-assets' ? '先添加资产' : busyScope ? '处理中' : packages.current ? `交付 v${packages.current.version}` : ecsmModel?.current ? `模型 v${ecsmModel.current.version}` : '工作草稿'))) : null,
-				jobsOpen ? h('dialog', { ref: jobsDialog, className: 'cts-modal', onClose: () => setJobsOpen(false), style: { width: 'min(640px, 94vw)' } },
+				jobsOpen ? h('dialog', { ref: jobsDialog, className: 'cts-modal', onClose: () => setJobsOpen(false), style: { width: 'min(720px, 95vw)' } },
 					h('div', { className: 'cts-modal-wrap' },
 						h('div', { className: 'cts-modal-head' },
-							h('div', null, h('h3', null, '后台任务队列'), h('p', { className: 'cts-modal-sub' }, '长任务可随时暂停、写纠偏意见并续跑')),
+							h('div', null, h('h3', null, '后台任务队列（FIFO 排队 · 断点续跑 · 中途纠偏）'), h('p', { className: 'cts-modal-sub' }, '同一项目串行排队执行；运行中可随时暂停、发送下一批纠偏指令，或仅重跑失败分片')),
 							h('button', { type: 'button', className: 'cts-modal-x', 'aria-label': '关闭', onClick: () => setJobsOpen(false) }, '×')),
 						h('div', { className: 'cts-modal-body' },
-							h('div', { className: 'cts-row', style: { gap: 8, marginBottom: 10 } },
-								h('button', { className: 'cts-btn primary', disabled: jobsBusy || !moduleId, onClick: () => enqueueBgJob('cases', { source_mode: 'facts' }) }, '+ 后台生成用例'),
+							h('div', { className: 'cts-row', style: { gap: 8, marginBottom: 10, flexWrap: 'wrap' } },
+								h('button', { className: 'cts-btn', disabled: jobsBusy || !moduleId, onClick: () => enqueueBgJob('points', { source_mode: 'facts' }) }, '+ 排队生成测试点'),
+								h('button', { className: 'cts-btn primary', disabled: jobsBusy || !moduleId, onClick: () => enqueueBgJob('cases', { source_mode: 'facts' }) }, '+ 排队生成用例'),
+								h('button', { className: 'cts-btn', disabled: jobsBusy || !moduleId, onClick: () => enqueueBgJob('cases', { source_mode: 'facts', only_failed: true }) }, '+ 仅补跑失败用例'),
 								h('button', { className: 'cts-btn', disabled: jobsBusy, onClick: refreshJobs }, '刷新')),
-							jobsList.length === 0 ? h('p', { className: 'cts-hint' }, '暂无后台任务') : jobsList.slice(0, 12).map((job) =>
-								h('div', { key: job.job_id, className: 'cts-item', style: { marginBottom: 8 } },
-									h('div', { className: 'cts-row', style: { justifyContent: 'space-between' } },
-										h('strong', null, `${job.kind} · ${job.status}`),
-										h('span', { className: 'cts-hint' }, job.progress || job.job_id)),
-									h('div', { className: 'cts-row', style: { gap: 6, marginTop: 6 } },
+							jobsList.length === 0 ? h('p', { className: 'cts-hint' }, '暂无后台任务') : jobsList.slice().reverse().slice(0, 15).map((job) => {
+								const prog = job.progress && typeof job.progress === 'object' ? job.progress : null;
+								const progText = prog ? `${prog.batchDone || 0}/${prog.batchTotal || '?'} 批 · 已产出 ${prog.produced || 0}${prog.failedCount ? ` · 失败 ${prog.failedCount}` : ''} · ${prog.label || ''}` : (job.progress || job.job_id);
+								const stTone = job.status === 'completed' ? 'ok' : job.status === 'failed' || job.status === 'cancelled' ? 'err' : job.status === 'running' ? 'info' : 'warn';
+								return h('div', { key: job.job_id, className: 'cts-item', style: { marginBottom: 8 } },
+									h('div', { className: 'cts-row', style: { justifyContent: 'space-between', gap: 8 } },
+										h('div', { className: 'cts-row', style: { gap: 6 } },
+											h('strong', null, `${job.kind} · ${job.module_id || ''}`),
+											h('span', { className: `cts-pill ${stTone}` }, job.status)),
+										h('span', { className: 'cts-hint' }, progText)),
+									prog && prog.batchTotal > 0 ? h('progress', { className: 'cts-progress', style: { width: '100%', marginTop: 4 }, value: prog.batchDone || 0, max: prog.batchTotal }) : null,
+									(job.steering_notes || []).length > 0 ? h('div', { className: 'cts-hint', style: { marginTop: 4 } }, `已发纠偏 (${job.steering_notes.length})：${job.steering_notes.map((n) => n.text).join('；')}`) : null,
+									h('div', { className: 'cts-row', style: { gap: 6, marginTop: 6, flexWrap: 'wrap' } },
 										job.status === 'running' ? h('button', { className: 'cts-btn', disabled: jobsBusy, onClick: () => pauseBgJob(job.job_id) }, '暂停') : null,
-										job.status === 'paused' || job.status === 'failed' ? h('button', { className: 'cts-btn primary', disabled: jobsBusy, onClick: () => resumeBgJob(job.job_id) }, '续跑') : null,
-										h('input', {
-											className: 'cts-input cts-input-sm',
-											style: { flex: 1 },
-											value: steerInputs[job.job_id] || '',
-											placeholder: '输入中途纠偏指令（下一批生效）',
-											onChange: (e) => setSteerInputs((prev) => ({ ...prev, [job.job_id]: e.target.value }))
-										}),
-										h('button', { className: 'cts-btn', disabled: jobsBusy, onClick: () => steerBgJob(job.job_id) }, '发送纠偏'))))))) : null,
-				skillsOpen ? h('dialog', { ref: skillsDialog, className: 'cts-modal', onClose: () => setSkillsOpen(false), style: { width: 'min(640px, 94vw)' } },
+										['queued', 'running', 'paused'].includes(job.status) ? h('button', { className: 'cts-btn danger', disabled: jobsBusy, onClick: () => cancelBgJob(job.job_id) }, '取消') : null,
+										job.status === 'paused' || job.status === 'failed' ? h('button', { className: 'cts-btn primary', disabled: jobsBusy, onClick: () => resumeBgJob(job.job_id) }, '▶ 从断点续跑') : null,
+										(job.status === 'failed' || (job.status === 'completed' && prog?.failedCount > 0)) ? h('button', { className: 'cts-btn', disabled: jobsBusy, onClick: () => retryFailedBgJob(job.job_id) }, '↻ 仅重跑失败项') : null,
+										['queued', 'running', 'pausing'].includes(job.status) ? h(React.Fragment, null,
+											h('input', {
+												className: 'cts-input cts-input-sm',
+												style: { flex: 1, minWidth: 160 },
+												value: steerInputs[job.job_id] || '',
+												placeholder: '输入中途纠偏指令（下一批生效）',
+												onChange: (e) => setSteerInputs((prev) => ({ ...prev, [job.job_id]: e.target.value }))
+											}),
+											h('button', { className: 'cts-btn', disabled: jobsBusy, onClick: () => steerBgJob(job.job_id) }, '发送纠偏')) : null));
+							})))) : null,
+				skillsOpen ? h('dialog', { ref: skillsDialog, className: 'cts-modal', onClose: () => setSkillsOpen(false), style: { width: 'min(820px, 95vw)' } },
 					h('div', { className: 'cts-modal-wrap' },
 						h('div', { className: 'cts-modal-head' },
-							h('div', null, h('h3', null, '领域技能包'), h('p', { className: 'cts-modal-sub' }, '管理并校验跨车型/跨模块复用规则包')),
+							h('div', null, h('h3', null, '领域技能包治理中心'), h('p', { className: 'cts-modal-sub' }, '平台与业务解耦：支持样例自测门禁、灰度项目启用与多版本回滚')),
 							h('button', { type: 'button', className: 'cts-modal-x', 'aria-label': '关闭', onClick: () => setSkillsOpen(false) }, '×')),
 						h('div', { className: 'cts-modal-body' },
-							skillsList.length === 0 ? h('p', { className: 'cts-hint' }, '暂无已安装技能包') : skillsList.map((sk) =>
-								h('div', { key: sk.id, className: 'cts-item', style: { marginBottom: 8 } },
-									h('div', { className: 'cts-row', style: { justifyContent: 'space-between' } },
-										h('strong', null, `${sk.name || sk.id} (v${sk.version || 1})`),
-										h('button', { className: 'cts-btn', disabled: skillsBusy, onClick: () => rollbackSkillPkg(sk.id) }, '回滚上一版')),
-									sk.keywords?.length ? h('p', { className: 'cts-hint' }, `关键词：${sk.keywords.join('、')}`) : null)),
-							h('textarea', {
-								className: 'cts-textarea',
-								rows: 4,
-								style: { width: '100%', marginTop: 8 },
-								value: skillJsonDraft,
-								placeholder: '粘贴领域技能包 JSON 导入…',
-								onChange: (e) => setSkillJsonDraft(e.target.value)
-							}),
-							h('div', { className: 'cts-row', style: { gap: 8, marginTop: 8 } },
-								h('button', { className: 'cts-btn primary', disabled: skillsBusy || !skillJsonDraft.trim(), onClick: importSkillPkg }, '校验并导入'),
-								h('button', { className: 'cts-btn', disabled: skillsBusy, onClick: refreshDomainSkills }, '刷新列表'))))) : null,
+							h('div', { className: 'cts-row', style: { justifyContent: 'space-between', marginBottom: 10 } },
+								h('div', { className: 'cts-modes' },
+									h('button', { type: 'button', className: `cts-mode${skillsTab === 'list' ? ' on' : ''}`, onClick: () => setSkillsTab('list') }, `已安装技能包 (${skillsList.length})`),
+									h('button', { type: 'button', className: `cts-mode${skillsTab === 'import' ? ' on' : ''}`, onClick: () => setSkillsTab('import') }, '+ 导入 / 样例自测')),
+								h('button', { className: 'cts-btn', disabled: skillsBusy, onClick: refreshDomainSkills }, '刷新列表')),
+							skillsTab === 'list' ? (
+								skillsList.length === 0 ? h('p', { className: 'cts-hint' }, '暂无已安装技能包，可切换到「+ 导入 / 样例自测」新增。') : skillsList.map((sk) => {
+									const isMatched = matchedSkills.some((m) => m.id === sk.id);
+									const st = sk.status || 'active';
+									const stBadge = st === 'disabled' ? 'err' : st === 'gray' ? 'warn' : 'ok';
+									const stText = st === 'disabled' ? '已停用' : st === 'gray' ? `灰度 (${(sk.gray_projects || []).length} 项目)` : '全量生效';
+									const hist = sk.history || [];
+									return h('div', { key: sk.id, className: 'cts-item', style: { marginBottom: 8 } },
+										h('div', { className: 'cts-row', style: { justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 } },
+											h('div', { className: 'cts-row', style: { gap: 6, flexWrap: 'wrap' } },
+												h('strong', null, `${sk.title || sk.id} v${sk.version || '1.0.0'}`),
+												h('span', { className: `cts-pill ${stBadge}` }, stText),
+												isMatched ? h('span', { className: 'cts-pill info' }, '本模块命中') : null,
+												sk.owner ? h('span', { className: 'cts-hint' }, `责任人：${sk.owner}`) : null),
+											h('div', { className: 'cts-row', style: { gap: 6, flexWrap: 'wrap' } },
+												st !== 'active' ? h('button', { className: 'cts-btn', disabled: skillsBusy, onClick: () => toggleSkillPkg(sk.id, 'active', sk.gray_projects) }, '全量启用') : null,
+												projectId && st !== 'gray' ? h('button', { className: 'cts-btn', disabled: skillsBusy, onClick: () => toggleSkillPkg(sk.id, 'gray', [...new Set([...(sk.gray_projects || []), projectId])]) }, '仅当前项目灰度') : null,
+												st !== 'disabled' ? h('button', { className: 'cts-btn', disabled: skillsBusy, onClick: () => toggleSkillPkg(sk.id, 'disabled', sk.gray_projects) }, '停用') : null,
+												hist.length > 0 ? h(React.Fragment, null,
+													h('select', {
+														className: 'cts-select',
+														style: { padding: '2px 6px', fontSize: 11.5 },
+														value: skillRollbackVer[sk.id] || hist[0]?.version || '',
+														onChange: (e) => setSkillRollbackVer((prev) => ({ ...prev, [sk.id]: e.target.value }))
+													}, hist.map((hv) => h('option', { key: hv.version, value: hv.version }, `v${hv.version} (${hv.owner || ''})`))),
+													h('button', { className: 'cts-btn', disabled: skillsBusy, onClick: () => rollbackSkillPkg(sk.id, skillRollbackVer[sk.id] || hist[0]?.version) }, '回滚')) : null)),
+										(sk.match_patterns || []).length ? h('div', { className: 'cts-hint', style: { marginTop: 4 } }, `匹配词：${sk.match_patterns.join('、')} · 规则 ${(sk.rules || []).length} 条 · 验收样例 ${(sk.examples || []).length} 条`) : null);
+								})
+							) : h(React.Fragment, null,
+								h('div', { className: 'cts-row', style: { gap: 8, marginBottom: 8, flexWrap: 'wrap' } },
+									h('label', { className: 'cts-btn', style: { cursor: 'pointer', margin: 0 } }, '选择本地 .json 文件',
+										h('input', { type: 'file', accept: '.json,application/json', style: { display: 'none' }, onChange: async (e) => {
+											const f = e.target.files?.[0]; e.target.value = '';
+											if (!f) return;
+											setSkillJsonDraft(await f.text());
+											setSkillTestDirty(true); setSkillTestRes(null);
+										} })),
+									h('button', {
+										type: 'button', className: 'cts-btn',
+										onClick: () => {
+											setSkillJsonDraft(JSON.stringify({
+												id: 'sample-indicator', version: '1.0.0', owner: '测试团队', title: '指示灯通用判据',
+												status: 'gray', gray_projects: projectId ? [projectId] : [],
+												match_patterns: ['指示灯'], rules: ['预期必须写明具体 CAN 信号名与点亮状态'],
+												examples: [{ kind: 'positive', case: { title: '正常点亮', steps: ['注入信号触发指示灯'], expected: '指示灯点亮' } }]
+											}, null, 2));
+											setSkillTestDirty(true); setSkillTestRes(null);
+										}
+									}, '填入标准模板')),
+								h('textarea', {
+									className: 'cts-textarea', rows: 9, style: { width: '100%', fontFamily: 'var(--cts-font-mono)', fontSize: 12 },
+									value: skillJsonDraft,
+									placeholder: '粘贴或导入领域技能包 JSON…',
+									onChange: (e) => { setSkillJsonDraft(e.target.value); setSkillTestDirty(true); }
+								}),
+								h('div', { className: 'cts-row', style: { gap: 8, marginTop: 8 } },
+									h('button', { className: 'cts-btn', disabled: skillsBusy || !skillJsonDraft.trim(), onClick: testSkillPkg }, '🧪 先跑样例自测（含当前项目 DBC）'),
+									h('button', { className: 'cts-btn primary', disabled: skillsBusy || !skillJsonDraft.trim() || skillTestDirty || !skillTestRes?.ok, onClick: importSkillPkg }, '✓ 自测通过并发布上架')),
+								skillTestRes ? h('div', { style: { marginTop: 10 } },
+									(skillTestRes.exampleResults || []).map((ex) => h('div', { key: ex.index, className: 'cts-finding' },
+										`${ex.ok ? '✅' : '❌'} 样例 #${ex.index + 1}（${ex.kind === 'negative' ? '反例' : '正例'}）：${ex.message}`)),
+									...(skillTestRes.errors || []).map((err, i) => h('div', { key: `e-${i}`, className: 'cts-lint' }, err))) : null)))) : null,
 				boardsOpen ? h('dialog', { ref: boardsDialog, className: 'cts-modal', onClose: () => setBoardsOpen(false), style: { width: 'min(720px, 95vw)' } },
 					h('div', { className: 'cts-modal-wrap' },
 						h('div', { className: 'cts-modal-head' },
@@ -7086,10 +7276,24 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 				notice ? h('div', { className: 'cts-notice', 'data-tone': notice.tone, role: 'status' },
 					h('span', null, notice.text),
 					h('button', { className: 'cts-notice-close', 'aria-label': '关闭提示', onClick: () => setNotice(null) }, '×')) : null,
-				genBusy ? h('div', { className: 'cts-progress-strip', role: 'status' },
-					genProgress ? h('progress', { className: 'cts-progress', value: genProgress.step, max: genProgress.total }) : null,
-					h('span', null, genProgress ? `${genProgress.step}/${genProgress.total} · ${genProgress.label}` : (phase || '正在执行生成任务…')),
-					h('button', { className: 'cts-btn danger', style: { marginLeft: 'auto', padding: '3px 10px', fontSize: 11.5 }, onClick: cancelGenerate }, '取消任务')) : null,
+				genBusy ? h('div', { className: 'cts-progress-strip', role: 'status', style: { flexDirection: 'column', alignItems: 'stretch', gap: 6 } },
+					h('div', { className: 'cts-row', style: { gap: 8, alignItems: 'center' } },
+						genProgress ? h('progress', { className: 'cts-progress', value: genProgress.step, max: genProgress.total }) : null,
+						h('span', null, genProgress ? `${genProgress.step}/${genProgress.total} · ${genProgress.label}` : (phase || '正在执行生成任务…')),
+						h('div', { className: 'cts-row', style: { marginLeft: 'auto', gap: 6 } },
+							activeRunId ? h('button', { type: 'button', className: 'cts-btn', style: { padding: '3px 10px', fontSize: 11.5 }, onClick: pauseLiveRun }, '⏸ 暂停本批') : null,
+							h('button', { type: 'button', className: 'cts-btn danger', style: { padding: '3px 10px', fontSize: 11.5 }, onClick: cancelGenerate }, '取消任务'))),
+					activeRunId ? h('div', { className: 'cts-row', style: { gap: 6, flexWrap: 'wrap' } },
+						h('input', {
+							className: 'cts-input cts-input-sm',
+							style: { flex: 1, minWidth: 220 },
+							value: steerDraft,
+							placeholder: '中途纠偏指令（下一批立即生效，Enter 发送）…',
+							onChange: (e) => setSteerDraft(e.target.value),
+							onKeyDown: (e) => { if (e.key === 'Enter' && steerDraft.trim()) void steerLiveRun(); }
+						}),
+						h('button', { type: 'button', className: 'cts-btn primary', style: { padding: '3px 10px', fontSize: 11.5 }, disabled: !steerDraft.trim(), onClick: steerLiveRun }, '✦ 发送纠偏'),
+						steerHistory.map((sh, idx) => h('span', { key: idx, className: `cts-pill ${sh.appliedBatch ? 'ok' : 'warn'}` }, `${sh.appliedBatch ? `✓ 第${sh.appliedBatch}批已生效` : '⏳ 下一批生效'}：${sh.text.slice(0, 20)}`))) : null) : null,
 				h(ConfirmDialog, { modal: confirmModal, onClose: closeConfirm }),
 				impactRun ? h('dialog', { ref: impactRunDialog, className: 'cts-confirm-dialog', style: { width: 'min(640px, 94vw)' }, onClose: () => setImpactRun(null) },
 					h('h3', null, '需求变更增量影响分析'),
@@ -7333,7 +7537,10 @@ button.cts-pill.active { background:var(--dsw-alias-brand-primary); border-color
 						itemBusy,
 						projectQuality: currentProject?.quality || null,
 						onQuickQualityChange: updateQuickQuality,
-						onOpenIncrementalImpact: openIncrementalImpact
+						onOpenIncrementalImpact: openIncrementalImpact,
+						onEnqueueJob: enqueueBgJob,
+						pointIdsFilter,
+						onPointIdsFilterChange: setPointIdsFilter
 					})
 				))),
 				chatOpen && projectId ? (() => {

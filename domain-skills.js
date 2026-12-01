@@ -22,10 +22,12 @@ export function validateDomainSkill(pkg, { dbc = null } = {}) {
 	if (!Array.isArray(pkg.examples) || pkg.examples.length === 0) errors.push('examples 至少包含一条验收样例');
 
 	let checked = 0;
+	const exampleResults = [];
 	for (let i = 0; i < (pkg.examples || []).length; i += 1) {
 		const ex = pkg.examples[i];
 		if (!ex || typeof ex !== 'object' || !ex.case) {
 			errors.push(`examples[${i}] 缺少 case 对象`);
+			exampleResults.push({ index: i, kind: ex?.kind || 'positive', ok: false, triggeredCodes: [], expectErrorCode: ex?.expect_error_code || '', message: '缺少 case 对象' });
 			continue;
 		}
 		checked += 1;
@@ -40,15 +42,25 @@ export function validateDomainSkill(pkg, { dbc = null } = {}) {
 		];
 		if (ex.kind === 'negative') {
 			if (allCodes.length === 0) {
-				errors.push(`反例 examples[${i}] 未触发任何硬门禁错误`);
+				const message = `反例 examples[${i}] 未触发任何硬门禁错误`;
+				errors.push(message);
+				exampleResults.push({ index: i, kind: 'negative', ok: false, triggeredCodes: [], expectErrorCode: ex.expect_error_code || '', message });
 			} else if (ex.expect_error_code && !allCodes.includes(ex.expect_error_code)) {
-				errors.push(`反例 examples[${i}] 未命中期望错误码 ${ex.expect_error_code}（实际：${allCodes.join('、')}）`);
+				const message = `反例 examples[${i}] 未命中期望错误码 ${ex.expect_error_code}（实际：${allCodes.join('、')}）`;
+				errors.push(message);
+				exampleResults.push({ index: i, kind: 'negative', ok: false, triggeredCodes: allCodes, expectErrorCode: ex.expect_error_code, message });
+			} else {
+				exampleResults.push({ index: i, kind: 'negative', ok: true, triggeredCodes: allCodes, expectErrorCode: ex.expect_error_code || '', message: `命中预期拦截：${allCodes.join('、')}` });
 			}
 		} else if (allCodes.length > 0) {
-			errors.push(`正例 examples[${i}] 未通过自检：${allCodes.join('、')}`);
+			const message = `正例 examples[${i}] 未通过自检：${allCodes.join('、')}`;
+			errors.push(message);
+			exampleResults.push({ index: i, kind: 'positive', ok: false, triggeredCodes: allCodes, expectErrorCode: '', message });
+		} else {
+			exampleResults.push({ index: i, kind: 'positive', ok: true, triggeredCodes: [], expectErrorCode: '', message: '正例通过结构与信号校验' });
 		}
 	}
-	return { ok: errors.length === 0, errors, checked };
+	return { ok: errors.length === 0, errors, checked, exampleResults };
 }
 
 export function listDomainSkills(dataRoot) {
@@ -60,16 +72,20 @@ export function listDomainSkills(dataRoot) {
 		.map((name) => {
 			try {
 				const raw = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'));
+				const history = Array.isArray(raw.history) ? raw.history : (raw.previous ? [{ version: raw.previous.version, owner: raw.previous.owner, updatedAt: raw.previous.updatedAt }] : []);
 				return {
 					id: raw.id,
 					version: raw.version,
 					owner: raw.owner,
 					title: raw.title,
+					status: raw.status || 'active',
+					gray_projects: Array.isArray(raw.gray_projects) ? raw.gray_projects : [],
 					match_patterns: raw.match_patterns || [],
 					rules: raw.rules || [],
 					examples: raw.examples || [],
 					updatedAt: raw.updatedAt || null,
-					canRollback: Boolean(raw.previous)
+					history: history.map((h) => ({ version: h.version, owner: h.owner, updatedAt: h.updatedAt || null })),
+					canRollback: Boolean(raw.previous || history.length)
 				};
 			} catch {
 				return null;
@@ -101,38 +117,73 @@ export function importDomainSkill(dataRoot, pkg, options = {}) {
 	if (fs.existsSync(file)) {
 		existing = JSON.parse(fs.readFileSync(file, 'utf8'));
 	}
-	const previous = existing ? { ...existing, previous: undefined } : undefined;
+	const previous = existing ? { ...existing, previous: undefined, history: undefined } : undefined;
+	const priorHistory = existing
+		? [{ version: existing.version, owner: existing.owner, updatedAt: existing.updatedAt || null, snapshot: previous }, ...(Array.isArray(existing.history) ? existing.history : [])].slice(0, 10)
+		: [];
+	const allowedStatus = ['active', 'gray', 'disabled'].includes(pkg.status) ? pkg.status : 'active';
 	const saved = {
 		id: pkg.id,
 		version: String(pkg.version).trim(),
 		owner: String(pkg.owner).trim(),
 		title: String(pkg.title).trim(),
+		status: allowedStatus,
+		gray_projects: Array.isArray(pkg.gray_projects) ? pkg.gray_projects.map((p) => String(p || '').trim()).filter(Boolean) : [],
 		match_patterns: Array.isArray(pkg.match_patterns) ? pkg.match_patterns.map((p) => String(p || '').trim()).filter(Boolean) : [],
 		rules: pkg.rules.map((r) => String(r || '').trim()).filter(Boolean),
 		examples: pkg.examples,
 		updatedAt: new Date().toISOString(),
-		...(previous ? { previous } : {})
+		...(previous ? { previous } : {}),
+		...(priorHistory.length ? { history: priorHistory } : {})
 	};
 	writeAtomic(file, saved);
 	return { skill: saved, validation: check };
 }
 
-export function rollbackDomainSkill(dataRoot, id) {
+export function toggleDomainSkill(dataRoot, id, { status, gray_projects } = {}) {
 	if (!ID_RE.test(String(id || ''))) throw new Error('无效的业务 Skill ID');
 	const file = skillPath(dataRoot, id);
 	if (!fs.existsSync(file)) throw new Error(`业务 Skill 不存在：${id}`);
 	const current = JSON.parse(fs.readFileSync(file, 'utf8'));
-	if (!current.previous) throw new Error(`业务 Skill ${id} 没有可回滚的上一版本`);
-	const restored = { ...current.previous, previous: { ...current, previous: undefined }, updatedAt: new Date().toISOString() };
+	const nextStatus = ['active', 'gray', 'disabled'].includes(status) ? status : (current.status || 'active');
+	const nextGray = Array.isArray(gray_projects)
+		? gray_projects.map((p) => String(p || '').trim()).filter(Boolean)
+		: (Array.isArray(current.gray_projects) ? current.gray_projects : []);
+	const updated = { ...current, status: nextStatus, gray_projects: nextGray, updatedAt: new Date().toISOString() };
+	writeAtomic(file, updated);
+	return updated;
+}
+
+export function rollbackDomainSkill(dataRoot, id, targetVersion = '') {
+	if (!ID_RE.test(String(id || ''))) throw new Error('无效的业务 Skill ID');
+	const file = skillPath(dataRoot, id);
+	if (!fs.existsSync(file)) throw new Error(`业务 Skill 不存在：${id}`);
+	const current = JSON.parse(fs.readFileSync(file, 'utf8'));
+	const history = Array.isArray(current.history) ? current.history : [];
+	let targetSnap = null;
+	if (targetVersion) {
+		const hit = history.find((h) => String(h.version) === String(targetVersion));
+		if (!hit?.snapshot) throw new Error(`未找到目标版本：${targetVersion}`);
+		targetSnap = hit.snapshot;
+	} else {
+		targetSnap = current.previous || history[0]?.snapshot || null;
+	}
+	if (!targetSnap) throw new Error(`业务 Skill ${id} 没有可回滚的上一版本`);
+	const currentSnap = { ...current, previous: undefined, history: undefined };
+	const nextHistory = [{ version: current.version, owner: current.owner, updatedAt: current.updatedAt || null, snapshot: currentSnap }, ...history.filter((h) => h.version !== targetSnap.version)].slice(0, 10);
+	const restored = { ...targetSnap, previous: currentSnap, history: nextHistory, updatedAt: new Date().toISOString() };
 	writeAtomic(file, restored);
 	return restored;
 }
 
-export function matchDomainSkills(dataRoot, corpusText = '') {
+export function matchDomainSkills(dataRoot, corpusText = '', { projectId = '' } = {}) {
 	const text = String(corpusText || '');
 	if (!text.trim()) return [];
-	return listDomainSkills(dataRoot).filter((item) =>
-		(item.match_patterns || []).some((pat) => {
+	return listDomainSkills(dataRoot).filter((item) => {
+		const status = item.status || 'active';
+		if (status === 'disabled') return false;
+		if (status === 'gray' && (!projectId || !(item.gray_projects || []).includes(projectId))) return false;
+		return (item.match_patterns || []).some((pat) => {
 			if (!pat) return false;
 			if (pat.startsWith('/') && pat.lastIndexOf('/') > 0) {
 				const last = pat.lastIndexOf('/');
@@ -143,8 +194,8 @@ export function matchDomainSkills(dataRoot, corpusText = '') {
 				}
 			}
 			return text.toLowerCase().includes(pat.toLowerCase());
-		})
-	);
+		});
+	});
 }
 
 export function formatDomainSkillPrompt(matched = []) {

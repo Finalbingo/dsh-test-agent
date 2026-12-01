@@ -151,7 +151,7 @@ import { listEntries, readText } from './parsers/zip.js';
 import { exportDelivery } from './delivery-export.js';
 import { contractBasis, editContract, contractPoints } from './contracts.js';
 import { skill, compose, enterSkillScope, listSkills, updateSkill, skillDigests } from './skills.js';
-import { listDomainSkills, importDomainSkill, rollbackDomainSkill, matchDomainSkills, formatDomainSkillPrompt } from './domain-skills.js';
+import { listDomainSkills, importDomainSkill, rollbackDomainSkill, toggleDomainSkill, validateDomainSkill, matchDomainSkills, formatDomainSkillPrompt } from './domain-skills.js';
 import { acquire as acquireLock } from './lock.js';
 import { parseXlsx, extractSignalMatrix } from './parsers/xlsx.js';
 import { parsePdf } from './parsers/pdf.js';
@@ -164,7 +164,7 @@ import { derive as deriveQuestions, load as loadQuestions, save as saveQuestions
 import { startRun, recordBatch, finishRun, loadRun, listRuns, pendingPoints } from './case-runs.js';
 import { parseDbc, auditCases, auditQuotes, locateSignal, directionOf, suggestSignals } from './signal-audit.js';
 import { auditMutationSensitivity } from './mutation-audit.js';
-import { enqueueJob, listJobs, getJob, pauseJob, resumeJob, steerJob, isJobPauseRequested, getJobSteeringNotes } from './job-runner.js';
+import { enqueueJob, listJobs, getJob, pauseJob, cancelJob, resumeJob, steerJob, isJobPauseRequested, getJobSteeringNotes } from './job-runner.js';
 import { caseContentDigest as caseDigest, REVIEW_FIELDS, loadReviews, recordReview, recordReviews, approvalGate, applyReviewExport, firstReviewStats, PASS, validateReceipts, loadReviewPages, saveReviewPage, reviewConfigKey, classifyApprovalBuckets } from './quality-gate.js';
 import { applyAuthority, applyCaseIds, attachReviewCard, buildGaps, buildRestore, normalizeCaseStructure, structureCase, enrichSignals, boundaryTargets, boundaryPrompt, buildCells, matrixPrompt, familyCoverage, digestOf, assignUnassigned, factPrompt, factTask, pointPrompt, casePrompt, caseVariant, parseJson, mergeFacts, mergePoints, checkPointQuality, mergeCases, mergeCasesDetailed, keepPointReviews, lint, isPointCopy, load as loadArtifact, save as saveArtifact, archive as archiveArtifact, exportCases, EXPORT_TEMPLATES, CASE_COLUMN_KEYS, applyPatch, removeItem, markReview, coverage, reviewPrompt, featurePrompt, mergeFeatures, attachFeatures, decorateCases, buildClosedLoopCoveragePlan, closedLoopForBatch, evaluateClosedLoopCoverage, closedLoopSupplementPrompt, buildExhaustiveExpansionHints, resolvePointFeedbackAttribution, enrichPrepareFeedbackReadback } from './artifacts.js';
 
@@ -2769,6 +2769,7 @@ export function apply(ctx, config) {
 			summary: coverageReport.stats, statusCounts: coverageReport.statusCounts, casesVersion };
 	}
 
+	const activeGenRuns = new Map();
 	const runGenerate = async (req, res) => {
 		const rejection = ctx.connection?.requestRejection?.(req);
 		if (rejection !== undefined) {
@@ -2806,7 +2807,23 @@ export function apply(ctx, config) {
 		res.setHeader('cache-control', 'no-cache, no-transform');
 		res.setHeader('connection', 'keep-alive');
 		res.setHeader('x-accel-buffering', 'no');
-		const runId = `G-${Date.now().toString(36)}`;
+		const runId = body._job_id ? String(body._job_id) : `G-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 4)}`;
+		activeGenRuns.set(runId, { steering_notes: [], pauseRequested: false, lastSteerNotified: 0 });
+		const isRunPaused = () => Boolean(activeGenRuns.get(runId)?.pauseRequested || (body._job_id && isJobPauseRequested(String(body._job_id))));
+		const currentSteerNotes = () => {
+			const mem = activeGenRuns.get(runId)?.steering_notes || [];
+			const jobNotes = body._job_id ? getJobSteeringNotes(root, projectId, String(body._job_id)) : [];
+			return mem.length >= jobNotes.length ? mem : jobNotes;
+		};
+		const formatSteerAndNotify = (batchIndex) => {
+			const notes = currentSteerNotes();
+			const state = activeGenRuns.get(runId);
+			if (state && notes.length > state.lastSteerNotified) {
+				state.lastSteerNotified = notes.length;
+				send('steer.applied', { batch: batchIndex, count: notes.length, latest: notes.at(-1)?.text || '' });
+			}
+			return notes.length ? '【用户中途纠偏指令（最高优先级，从本批起严格执行）】\n' + notes.map((n) => `- ${n.text}`).join('\n') : '';
+		};
 		const role = authorRole(kind);
 		const instructions = ROLE_INSTRUCTIONS[role] + ' 输出以本阶段明确给出的任务和 JSON 格式为准。\n\n';
 		const author = (model, prompt, maxTokens) => collect(model, instructions
@@ -2830,6 +2847,7 @@ export function apply(ctx, config) {
 			assertWritable(projectId);
 			const projectInfo = await findProject(config, projectId);
 			if (!projectInfo) throw new Error(`项目不存在：${projectId}`);
+			send('run.start', { kind, run_id: runId });
 			const fastTrackFacts = body.source_mode === 'facts';
 			const frozen = !fastTrackFacts && body.draft === false && ['points', 'cases'].includes(kind) ? await requireFrozenModel(projectId) : null;
 			const outline = frozen ? await loadArtifact(root, projectId, 'outline') : null;
@@ -3090,10 +3108,13 @@ export function apply(ctx, config) {
 					send('phase', { step: index + 1, total: batches.length, label: `抽取产品事实 ${index + 1}/${batches.length}` });
 					const history = historyFor(batch);
 					const batchContext = contextForBatch(batch);
+					const steerPrompt = formatSteerAndNotify(index + 1);
+					const baseTask = factTask(batch, projectInfo.name, history, batchContext);
+					const taskWithSteer = steerPrompt ? `${baseTask}\n\n${steerPrompt}` : baseTask;
 					const rawText = (config?.factsWorker === true || forceWorker) ? await runWorker({
 						model,
 						system: instructions + skill(STAGE_SKILLS.facts),
-						task: factTask(batch, projectInfo.name, history, batchContext),
+						task: taskWithSteer,
 						tools: ['evidence.search', 'evidence.read', 'signal.lookup', 'design.search', 'design.node', 'history.search'],
 						maxRounds: 3,
 						maxTokens: Number(config?.factsWorkerTokens) || 8000,
@@ -3107,12 +3128,12 @@ export function apply(ctx, config) {
 							if (name === 'signal.lookup' || name.startsWith('design.')) return runTool({ projectId, name, args });
 							throw new Error(`未知工具：${name}`);
 						}
-					}) : await author(model, compose('cts-facts', factTask(batch, projectInfo.name, history, batchContext)));
+					}) : await author(model, compose('cts-facts', taskWithSteer));
 					const parsedFacts = parseJson(rawText);
 					if (!parsedFacts) send('debug', { step: index + 1, rawLen: rawText.length, head: rawText.slice(0, 300), tail: rawText.slice(-200) });
 					return parsedFacts;
 				}, {
-					shouldStop: () => aborted,
+					shouldStop: () => aborted || isRunPaused(),
 					onResult: (parsedFacts) => {
 						const added = mergeFacts(items, parsedFacts, ids, { designEvidenceIds: rawDesignEvidenceIds });
 						const base = items.length;
@@ -3364,15 +3385,16 @@ export function apply(ctx, config) {
 					const batchCl = closedLoopForBatch(rawBatch, closedLoopPlan, facts.items);
 					const batch = batchCl.batchFacts;
 					const machines = machinesFor(batch);
-					const skillPrompt = formatDomainSkillPrompt(matchDomainSkills(root, batch.map((f) => f.statement || '').join('\n')));
-					const rawText = await author(model, [pointPrompt(batch, projectInfo.name, machines, pointContextFor(batch, batchCl.cells)), skillPrompt].filter(Boolean).join('\n\n'), 12000);
+					const skillPrompt = formatDomainSkillPrompt(matchDomainSkills(root, batch.map((f) => f.statement || '').join('\n'), { projectId }));
+					const steerPrompt = formatSteerAndNotify(index + 1);
+					const rawText = await author(model, [pointPrompt(batch, projectInfo.name, machines, pointContextFor(batch, batchCl.cells)), skillPrompt, steerPrompt].filter(Boolean).join('\n\n'), 12000);
 					return {
 						parsed: parseJson(rawText),
 						allowedFactIds: batchCl.allowedFactIds,
 						transitionIds: new Set(machines.flatMap((machine) => machine.transitions.map((transition) => transition.transition_id)))
 					};
 				}, {
-					shouldStop: () => aborted,
+					shouldStop: () => aborted || isRunPaused(),
 					onResult: ({ parsed, allowedFactIds, transitionIds }) => {
 						const added = mergePoints(items, parsed, allowedFactIds, { requireEvidence: true, transitionIds });
 						const base = items.length;
@@ -3484,6 +3506,22 @@ export function apply(ctx, config) {
 					throw new Error('请选择同一已批准测试点中明确写出的单条触发路径');
 				}
 				variant = { point_id: requested.point_id, case_role: 'path-' + (position + 1), action: requested.action };
+			}
+			if (body.auto_approve_selected === true && Array.isArray(body.point_ids) && body.point_ids.length) {
+				let touched = false;
+				const nextPts = points.items.map((pt) => {
+					if (scopedIds?.has(pt.point_id) && pt.review_status !== 'approved') {
+						touched = true;
+						return { ...pt, review_status: 'approved' };
+					}
+					return pt;
+				});
+				if (touched) {
+					const savedPts = await saveArtifact(root, projectId, 'points', { ...points, items: nextPts });
+					points.items = savedPts.items;
+					points.version = savedPts.version;
+					points.digest = savedPts.digest;
+				}
 			}
 			if (frozen && (points.source_ecsm_digest !== frozen.digest || inScope.some((item) => item.review_status !== 'approved'))) {
 				throw new Error('请先按当前冻结模型生成并批准测试点');
@@ -3824,9 +3862,8 @@ export function apply(ctx, config) {
 					const writingPointMap = new Map(writingPoints.map((point) => [point.point_id, point]));
 					const prompt = casePrompt(writingPoints, projectInfo.name, hints);
 					const environment = outline?.items[0]?.environment;
-					const skillPrompt = formatDomainSkillPrompt(matchDomainSkills(root, writingPoints.map((p) => `${p.requirement || ''} ${p.action || ''} ${p.expected || ''}`).join('\n')));
-					const steerNotes = body._job_id ? getJobSteeringNotes(root, projectId, String(body._job_id)) : [];
-					const steerPrompt = steerNotes.length ? '【用户中途纠偏指令（最高优先级）】\n' + steerNotes.map((n) => `- ${n.text}`).join('\n') : '';
+					const skillPrompt = formatDomainSkillPrompt(matchDomainSkills(root, writingPoints.map((p) => `${p.requirement || ''} ${p.action || ''} ${p.expected || ''}`).join('\n'), { projectId }));
+					const steerPrompt = formatSteerAndNotify(index + 1);
 					const caseInput = [
 						prompt,
 						environment ? '本轮环境可观察范围：' + environment + '\n区分可验证项与受限项。' : '',
@@ -3937,10 +3974,10 @@ export function apply(ctx, config) {
 					return { batchPoints, rawAdded: [], rawDrops: [], hints, visualsByPoint, error: error instanceof Error ? error.message : String(error) };
 				}
 			}, {
-				shouldStop: () => aborted || Boolean(stopped) || (body._job_id && isJobPauseRequested(String(body._job_id))),
+				shouldStop: () => aborted || Boolean(stopped) || isRunPaused(),
 				onResult: async ({ batchPoints, rawAdded, rawDrops, hints, visualsByPoint, error }, index) => {
 					if (stopped) return;
-					if (body._job_id && isJobPauseRequested(String(body._job_id))) {
+					if (isRunPaused()) {
 						stopped = '任务已暂停';
 						return;
 					}
@@ -4067,6 +4104,7 @@ export function apply(ctx, config) {
 		} catch (error) {
 			send('error', { code: error.code || 'GENERATE_FAILED', message: error instanceof Error ? error.message : String(error) });
 		} finally {
+			activeGenRuns.delete(runId);
 			clearInterval(heartbeat);
 			res.end();
 		}
@@ -8939,8 +8977,58 @@ export function apply(ctx, config) {
 					sendJson(res, 200, { ok: true, state: item });
 					return;
 				}
+				case 'generate.steer': {
+					const runId = String(body.run_id || '');
+					const clean = String(body.note || '').trim();
+					if (!runId || !clean) throw new Error('需要 run_id 与纠偏指令 note');
+					const runState = activeGenRuns.get(runId);
+					if (runState) {
+						runState.steering_notes.push({ text: clean, at: new Date().toISOString() });
+						sendJson(res, 200, { ok: true, state: { run_id: runId, notes: runState.steering_notes } });
+						return;
+					}
+					const job = body.project ? steerJob(root, body.project, runId, clean) : null;
+					sendJson(res, 200, { ok: true, state: { run_id: runId, notes: job?.steering_notes || [] } });
+					return;
+				}
+				case 'generate.pause': {
+					const runId = String(body.run_id || '');
+					const runState = activeGenRuns.get(runId);
+					if (runState) runState.pauseRequested = true;
+					if (body.project && getJob(root, body.project, runId)) {
+						pauseJob(root, body.project, runId);
+					}
+					sendJson(res, 200, { ok: true, state: { run_id: runId, paused: true } });
+					return;
+				}
 				case 'domainSkills.list': {
 					sendJson(res, 200, { ok: true, state: { skills: listDomainSkills(root) } });
+					return;
+				}
+				case 'domainSkills.test': {
+					let dbc = null;
+					if (typeof body.project === 'string' && body.project) {
+						const info = await findProject(config, body.project);
+						const dbcRel = info?.quality?.sources?.dbc || declaredSource('dbc');
+						if (dbcRel) {
+							const dbcFile = path.join(root, 'projects', body.project, dbcRel);
+							if (fsSync.existsSync(dbcFile)) dbc = parseDbc(dbcFile);
+						}
+					}
+					const validation = validateDomainSkill(body.skill, { dbc });
+					sendJson(res, 200, { ok: true, state: validation });
+					return;
+				}
+				case 'domainSkills.toggle': {
+					const updated = toggleDomainSkill(root, body.id, { status: body.status, gray_projects: body.gray_projects });
+					sendJson(res, 200, { ok: true, state: { skill: updated } });
+					return;
+				}
+				case 'domainSkills.previewMatch': {
+					const factsDoc = body.project ? await loadArtifact(root, body.project, 'facts').catch(() => ({ items: [] })) : { items: [] };
+					const corpus = (factsDoc.items || []).map((f) => f.statement || '').join('\n');
+					const matched = matchDomainSkills(root, corpus, { projectId: String(body.project || '') });
+					sendJson(res, 200, { ok: true, state: { matched } });
 					return;
 				}
 				case 'domainSkills.import': {
@@ -8958,18 +9046,29 @@ export function apply(ctx, config) {
 					return;
 				}
 				case 'domainSkills.rollback': {
-					const restored = rollbackDomainSkill(root, body.id);
+					const restored = rollbackDomainSkill(root, body.id, String(body.target_version || ''));
 					sendJson(res, 200, { ok: true, state: { skill: restored } });
 					return;
 				}
 				case 'jobs.enqueue': {
-					const job = enqueueJob(root, body.project, { module: currentModule(), kind: body.kind || 'cases', params: body.params || {} }, async (currentJob, ctrl) => {
-						const payload = { project: body.project, module: currentModule(), kind: currentJob.kind, draft: body.draft ?? false, replace: body.replace ?? false, _job_id: currentJob.job_id, ...(currentJob.params || {}) };
+					const makeJobExecutor = (modId) => async (currentJob, ctrl) => {
+						const payload = { project: body.project, module: modId, kind: currentJob.kind, draft: body.draft ?? false, replace: body.replace ?? false, _job_id: currentJob.job_id, ...(currentJob.params || {}) };
+						let prog = { label: '准备中…', batchDone: 0, batchTotal: 0, produced: 0, failedCount: 0 };
 						const events = await callInternalStream(runGenerate, payload, { ...req.headers }, (ev, d) => {
-							if (ev === 'phase' && d?.label) ctrl.updateProgress(d.label);
+							if (ev === 'phase' && d?.label) {
+								prog = { ...prog, label: d.label, batchDone: d.step || prog.batchDone, batchTotal: d.total || prog.batchTotal };
+								ctrl.updateProgress(prog);
+							} else if (ev === 'artifact.updated' && typeof d?.count === 'number') {
+								prog = { ...prog, produced: d.count };
+								ctrl.updateProgress(prog);
+							} else if (ev === 'batch.failed') {
+								prog = { ...prog, failedCount: prog.failedCount + (Array.isArray(d?.point_ids) ? d.point_ids.length : 1) };
+								ctrl.updateProgress(prog);
+							}
 						});
 						return events.findLast((e) => e.event === 'run.end')?.data || null;
-					});
+					};
+					const job = enqueueJob(root, body.project, { module: currentModule(), kind: body.kind || 'cases', params: body.params || {} }, makeJobExecutor(currentModule()));
 					sendJson(res, 200, { ok: true, state: { job } });
 					return;
 				}
@@ -8982,18 +9081,42 @@ export function apply(ctx, config) {
 					sendJson(res, 200, { ok: true, state: { job: pauseJob(root, body.project, String(body.job_id || '')) } });
 					return;
 				}
-				case 'jobs.steer': {
-					sendJson(res, 200, { ok: true, state: { job: steerJob(root, body.project, String(body.job_id || ''), body.note) } });
+				case 'jobs.cancel': {
+					sendJson(res, 200, { ok: true, state: { job: cancelJob(root, body.project, String(body.job_id || '')) } });
 					return;
 				}
-				case 'jobs.resume': {
-					const job = resumeJob(root, body.project, String(body.job_id || ''), async (currentJob, ctrl) => {
+				case 'jobs.steer': {
+					const jobId = String(body.job_id || '');
+					const job = steerJob(root, body.project, jobId, body.note);
+					const runState = activeGenRuns.get(jobId);
+					if (runState) runState.steering_notes = job.steering_notes || [];
+					sendJson(res, 200, { ok: true, state: { job } });
+					return;
+				}
+				case 'jobs.resume':
+				case 'jobs.retryFailed': {
+					const orig = getJob(root, body.project, String(body.job_id || ''));
+					if (!orig) throw new Error('任务不存在');
+					const makeResumeExecutor = async (currentJob, ctrl) => {
 						const payload = { project: body.project, module: currentJob.module_id, kind: currentJob.kind, draft: false, replace: false, only_failed: true, _job_id: currentJob.job_id, ...(currentJob.params || {}) };
+						let prog = { label: '从断点续跑中…', batchDone: 0, batchTotal: 0, produced: 0, failedCount: 0 };
 						const events = await callInternalStream(runGenerate, payload, { ...req.headers }, (ev, d) => {
-							if (ev === 'phase' && d?.label) ctrl.updateProgress(d.label);
+							if (ev === 'phase' && d?.label) {
+								prog = { ...prog, label: d.label, batchDone: d.step || prog.batchDone, batchTotal: d.total || prog.batchTotal };
+								ctrl.updateProgress(prog);
+							} else if (ev === 'artifact.updated' && typeof d?.count === 'number') {
+								prog = { ...prog, produced: d.count };
+								ctrl.updateProgress(prog);
+							} else if (ev === 'batch.failed') {
+								prog = { ...prog, failedCount: prog.failedCount + (Array.isArray(d?.point_ids) ? d.point_ids.length : 1) };
+								ctrl.updateProgress(prog);
+							}
 						});
 						return events.findLast((e) => e.event === 'run.end')?.data || null;
-					});
+					};
+					const job = body.action === 'jobs.retryFailed' && orig.status === 'completed'
+						? enqueueJob(root, body.project, { module: orig.module_id, kind: orig.kind, params: { ...(orig.params || {}), only_failed: true } }, makeResumeExecutor)
+						: resumeJob(root, body.project, String(body.job_id || ''), makeResumeExecutor);
 					sendJson(res, 200, { ok: true, state: { job } });
 					return;
 				}
