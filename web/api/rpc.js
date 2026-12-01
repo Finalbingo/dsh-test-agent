@@ -1,0 +1,67 @@
+export function normalizeApiError(err, status = 0) {
+	const msg = err instanceof Error ? err.message : String(err || '请求失败');
+	return {
+		message: msg,
+		status,
+		isLockConflict: /另一个操作写入|请稍后再试/.test(msg),
+		isFrozenError: /已冻结|只读|frozen|readonly/i.test(msg),
+		retryable: status >= 500 || /另一个操作写入|network|fetch/i.test(msg)
+	};
+}
+
+export async function apiCall(action, payload = {}, opts = {}) {
+	const res = await fetch('/cts/api', {
+		method: 'POST',
+		headers: { 'content-type': 'application/json' },
+		body: JSON.stringify({ action, ...payload }),
+		signal: opts.signal
+	});
+	let data = {};
+	try {
+		data = await res.json();
+	} catch {
+		data = {};
+	}
+	if (!res.ok || data.ok === false) {
+		const normalized = normalizeApiError(data.error || `请求失败 (${res.status})`, res.status);
+		const error = new Error(normalized.message);
+		Object.assign(error, normalized);
+		throw error;
+	}
+	return data.state !== undefined ? data.state : data;
+}
+
+export async function uploadFile(file, fields = {}) {
+	const form = new FormData();
+	for (const [k, v] of Object.entries(fields)) {
+		if (v !== undefined && v !== null && v !== '') form.append(k, String(v));
+	}
+	form.append('file', file);
+	const res = await fetch('/cts/api/upload', { method: 'POST', body: form });
+	let data = {};
+	try {
+		data = await res.json();
+	} catch {
+		data = {};
+	}
+	if (!res.ok || data.ok === false) {
+		throw new Error(data.error || `上传失败 (${res.status})`);
+	}
+	return data.state !== undefined ? data.state : data;
+}
+
+export function fileUrl(params = {}) {
+	const qs = new URLSearchParams();
+	for (const [k, v] of Object.entries(params)) {
+		if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
+	}
+	return `/cts/api/file?${qs.toString()}`;
+}
+
+export function downloadUrl(params = {}) {
+	const qs = new URLSearchParams();
+	for (const [k, v] of Object.entries(params)) {
+		if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
+	}
+	return `/cts/api/download?${qs.toString()}`;
+}

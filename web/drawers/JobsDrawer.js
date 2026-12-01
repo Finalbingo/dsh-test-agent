@@ -1,0 +1,127 @@
+import { apiCall } from '../api/rpc.js';
+import { useWorkspace } from '../store/workspace.js';
+import { SideDrawer } from '../components/ui.js';
+
+export function JobsDrawer() {
+	const {
+		projectId, drawer, setDrawer, liveRun, steerLiveRun, pauseLiveRun,
+		jobs, refreshJobs, refreshWorkbench, bumpRevision, notify
+	} = useWorkspace();
+
+	const open = drawer === 'jobs';
+	const [steerDraft, setSteerDraft] = React.useState('');
+	const [jobSteerMap, setJobSteerMap] = React.useState({});
+	const [busy, setBusy] = React.useState('');
+
+	React.useEffect(() => {
+		if (open && projectId) refreshJobs(projectId);
+	}, [open, projectId, refreshJobs]);
+
+	const handleSteerLive = async () => {
+		if (!steerDraft.trim()) return;
+		setBusy('steerLive');
+		try {
+			await steerLiveRun(steerDraft);
+			setSteerDraft('');
+		} catch (e) {
+			notify(e.message, 'fail');
+		} finally {
+			setBusy('');
+		}
+	};
+
+	const handleJobAction = async (jobId, action, extra = {}) => {
+		setBusy(`${action}-${jobId}`);
+		try {
+			await apiCall(action, { project: projectId, job_id: jobId, ...extra });
+			await refreshJobs(projectId);
+			await refreshWorkbench();
+			bumpRevision();
+			notify('任务操作已执行', 'pass');
+		} catch (e) {
+			notify(e.message, 'fail');
+		} finally {
+			setBusy('');
+		}
+	};
+
+	return h(SideDrawer, {
+		open,
+		title: '后台任务与实时纠偏',
+		subtitle: '前台 SSE 实时流 · 单项目 FIFO 持久化队列',
+		onClose: () => setDrawer(null)
+	},
+		h('div', { style: { display: 'flex', flexDirection: 'column', gap: 16 } },
+			// 前台实时生成监控
+			liveRun ? h('div', { className: 'cts-panel', style: { padding: 14 } },
+				h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
+					h('span', { style: { fontWeight: 600 } }, liveRun.label),
+					h('span', { className: `cts-badge ${liveRun.running ? 'accent' : liveRun.error ? 'fail' : 'pass'}` },
+						liveRun.running ? '运行中' : liveRun.error ? '已中断' : '已完成'
+					)
+				),
+				h('div', { className: 'font-mono tnum', style: { fontSize: 11.5, color: 'var(--ink-secondary)', marginBottom: 10 } },
+					`批次 ${liveRun.batch}${liveRun.total ? `/${liveRun.total}` : ''} · 已产出 ${liveRun.produced} 条`
+				),
+				liveRun.steerStatus ? h('div', { className: 'cts-badge pass', style: { marginBottom: 10 } }, `纠偏状态：${liveRun.steerStatus}`) : null,
+				liveRun.running ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+					h('div', { style: { display: 'flex', gap: 6 } },
+						h('input', {
+							className: 'cts-input',
+							value: steerDraft,
+							onChange: (e) => setSteerDraft(e.target.value),
+							placeholder: '中途插话纠偏（下一批立即生效）…'
+						}),
+						h('button', { type: 'button', className: 'cts-btn primary sm', disabled: !steerDraft.trim() || busy === 'steerLive', onClick: handleSteerLive }, '发送纠偏')
+					),
+					h('button', { type: 'button', className: 'cts-btn sm danger', onClick: pauseLiveRun }, '⏸ 安全暂停本批')
+				) : null
+			) : null,
+
+			// 后台 FIFO 队列
+			h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
+				h('span', { className: 'cts-panel-title' }, `后台队列 (${jobs.length})`),
+				h('button', { type: 'button', className: 'cts-btn sm', onClick: () => refreshJobs(projectId) }, '刷新')
+			),
+			!jobs.length ? h('div', { style: { color: 'var(--ink-secondary)', fontSize: 12.5 } }, '当前项目暂无后台排队任务。')
+				: jobs.slice().reverse().map((job) => {
+					const prog = job.progress;
+					const failedCount = prog?.failedCount ?? job.result?.failed_ids?.length ?? 0;
+					return h('div', { key: job.job_id, className: 'cts-panel', style: { padding: 12, display: 'flex', flexDirection: 'column', gap: 8 } },
+						h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
+							h('span', { className: 'font-mono', style: { fontSize: 12, fontWeight: 600 } }, `${job.job_id} · ${job.kind}`),
+							h('span', { className: `cts-badge ${job.status === 'completed' ? 'pass' : job.status === 'failed' ? 'fail' : job.status === 'running' ? 'accent' : 'warn'}` }, job.status)
+						),
+						prog ? h('div', { className: 'font-mono tnum', style: { fontSize: 11.5, color: 'var(--ink-secondary)' } },
+							`${prog.label || ''} · 批次 ${prog.batchDone || 0}/${prog.batchTotal || '?'} · 产出 ${prog.produced || 0}${failedCount ? ` · 失败 ${failedCount}` : ''}`
+						) : null,
+						job.error ? h('div', { style: { fontSize: 12, color: 'var(--state-fail)' } }, job.error) : null,
+						h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+							job.status === 'running' ? h('button', { type: 'button', className: 'cts-btn sm', onClick: () => handleJobAction(job.job_id, 'jobs.pause') }, '暂停') : null,
+							['queued', 'running', 'paused'].includes(job.status) ? h('button', { type: 'button', className: 'cts-btn sm danger', onClick: () => handleJobAction(job.job_id, 'jobs.cancel') }, '取消') : null,
+							job.status === 'paused' ? h('button', { type: 'button', className: 'cts-btn sm primary', onClick: () => handleJobAction(job.job_id, 'jobs.resume') }, '▶ 从断点续跑') : null,
+							(failedCount > 0 || job.status === 'failed') ? h('button', { type: 'button', className: 'cts-btn sm primary', onClick: () => handleJobAction(job.job_id, 'jobs.retryFailed') }, '↻ 仅重跑失败项') : null
+						),
+						job.status === 'running' ? h('div', { style: { display: 'flex', gap: 6 } },
+							h('input', {
+								className: 'cts-input',
+								value: jobSteerMap[job.job_id] || '',
+								onChange: (e) => setJobSteerMap((prev) => ({ ...prev, [job.job_id]: e.target.value })),
+								placeholder: '向该后台任务发送纠偏指令…'
+							}),
+							h('button', {
+								type: 'button',
+								className: 'cts-btn sm',
+								onClick: async () => {
+									const note = (jobSteerMap[job.job_id] || '').trim();
+									if (!note) return;
+									await handleJobAction(job.job_id, 'jobs.steer', { note });
+									setJobSteerMap((prev) => ({ ...prev, [job.job_id]: '' }));
+								}
+							}, '纠偏')
+						) : null
+					);
+				})
+		)
+	);
+}
