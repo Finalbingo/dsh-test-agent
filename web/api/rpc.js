@@ -69,7 +69,13 @@ export async function uploadFile(file, fields = {}) {
 
 export function fileUrl(params = {}) {
 	const qs = new URLSearchParams();
-	for (const [k, v] of Object.entries(params)) {
+	const next = { ...params };
+	if (next.project === '__pool__') {
+		delete next.project;
+		const rel = String(next.path || '').replace(/^\/+/, '');
+		next.path = rel.startsWith('__pool__/') ? rel : `__pool__/${rel}`;
+	}
+	for (const [k, v] of Object.entries(next)) {
 		if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
 	}
 	return `/cts/api/file?${qs.toString()}`;

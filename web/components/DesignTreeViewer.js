@@ -113,7 +113,7 @@ export function DesignTreeViewer({ projectId, moduleId = '', title = 'UI 设计�
 	const handleRenderAll = async () => {
 		setRenderAllBusy(true);
 		try {
-			await apiCall('design.renderAll', { project: projectId, module: moduleId || undefined });
+			await apiCall('design.cachePreviews', { project: projectId, module: moduleId || undefined });
 			notify?.('已触发全量画板补图任务', 'pass');
 			if (sel) await renderNodeImage(sel.source, sel.id);
 		} catch (e) {

@@ -78,7 +78,13 @@ async function uploadFile(file, fields = {}) {
 
 function fileUrl(params = {}) {
 	const qs = new URLSearchParams();
-	for (const [k, v] of Object.entries(params)) {
+	const next = { ...params };
+	if (next.project === '__pool__') {
+		delete next.project;
+		const rel = String(next.path || '').replace(/^\/+/, '');
+		next.path = rel.startsWith('__pool__/') ? rel : `__pool__/${rel}`;
+	}
+	for (const [k, v] of Object.entries(next)) {
 		if (v !== undefined && v !== null && v !== '') qs.set(k, String(v));
 	}
 	return `/cts/api/file?${qs.toString()}`;
@@ -896,7 +902,7 @@ function DesignTreeViewer({ projectId, moduleId = '', title = 'UI 设计稿树�
 	const handleRenderAll = async () => {
 		setRenderAllBusy(true);
 		try {
-			await apiCall('design.renderAll', { project: projectId, module: moduleId || undefined });
+			await apiCall('design.cachePreviews', { project: projectId, module: moduleId || undefined });
 			notify?.('已触发全量画板补图任务', 'pass');
 			if (sel) await renderNodeImage(sel.source, sel.id);
 		} catch (e) {
@@ -1368,7 +1374,7 @@ function MaterialsStep() {
 	const handleRenderMissing = async () => {
 		setBusy('render');
 		try {
-			await apiCall('design.renderAll', { project: projectId, module: moduleId });
+			await apiCall('design.cachePreviews', { project: projectId, module: moduleId });
 			await loadAll();
 			notify('已触发缺失画板补图渲染', 'pass');
 		} catch (e) {

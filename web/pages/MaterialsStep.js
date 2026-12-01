@@ -107,7 +107,7 @@ export function MaterialsStep() {
 	const handleRenderMissing = async () => {
 		setBusy('render');
 		try {
-			await apiCall('design.renderAll', { project: projectId, module: moduleId });
+			await apiCall('design.cachePreviews', { project: projectId, module: moduleId });
 			await loadAll();
 			notify('已触发缺失画板补图渲染', 'pass');
 		} catch (e) {
