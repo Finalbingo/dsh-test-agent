@@ -2345,11 +2345,11 @@ function RequirementsStep() {
 			h('div', { className: 'cts-section-head' },
 				h('h2', { className: 'cts-h2' }, '需求核对与基线冻结'),
 				h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
-					facts.length > 0 ? h('button', { type: 'button', className: 'cts-btn', disabled: !canEdit, onClick: () => handleGenerateStage('states', '推导状态机', 'states') },
-						states.length ? '重推状态机' : '推导状态机'
-					) : null,
 					facts.length > 0 ? h('button', { type: 'button', className: 'cts-btn', disabled: !canEdit || busy === 'suggest', onClick: handleSuggestBindings },
 						busy === 'suggest' ? '匹配中…' : '建议信号绑定'
+					) : null,
+					facts.length > 0 ? h('button', { type: 'button', className: 'cts-btn', disabled: !canEdit, onClick: () => handleGenerateStage('states', '推导状态机', 'states') },
+						states.length ? '重推状态机' : '推导状态机'
 					) : null,
 					features.length > 0 && contracts.length > 0 ? h('button', {
 						type: 'button', className: 'cts-btn',
@@ -2366,13 +2366,15 @@ function RequirementsStep() {
 			),
 
 			h('div', { className: 'cts-panel', style: { padding: '8px 14px', marginBottom: 14, display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', fontSize: 12 } },
-				h('span', { className: `cts-badge ${facts.length ? 'pass' : 'warn'}` }, `① 事实 (${facts.length})`),
+				h('span', { className: `cts-badge ${facts.length ? 'pass' : 'warn'}`, style: { cursor: 'pointer' }, onClick: () => setTab('facts') }, `① 事实 (${facts.length})`),
 				h('span', { style: { color: 'var(--ink-secondary)' } }, '→'),
-				h('span', { className: `cts-badge ${features.length ? 'pass' : 'warn'}` }, `② 功能 (${features.length})`),
+				h('span', { className: `cts-badge ${features.length ? 'pass' : 'warn'}`, style: { cursor: 'pointer' }, onClick: () => setTab('features') }, `② 功能 (${features.length})`),
 				h('span', { style: { color: 'var(--ink-secondary)' } }, '→'),
-				h('span', { className: `cts-badge ${states.length ? 'pass' : ''}` }, `③ 状态机 (${states.length})`),
+				h('span', { className: `cts-badge ${bindings.length ? 'pass' : ''}`, style: { cursor: 'pointer' }, onClick: () => setTab('bindings') }, `③ 信号绑定 (${bindings.length})`),
 				h('span', { style: { color: 'var(--ink-secondary)' } }, '→'),
-				h('span', { className: `cts-badge ${contracts.length && !unapprovedContracts ? 'pass' : 'warn'}` }, `④ 合同 (${contracts.length})`),
+				h('span', { className: `cts-badge ${states.length ? 'pass' : ''}`, style: { cursor: 'pointer' }, onClick: () => setTab('states') }, `④ 状态机 (${states.length})`),
+				h('span', { style: { color: 'var(--ink-secondary)' } }, '→'),
+				h('span', { className: `cts-badge ${contracts.length && !unapprovedContracts ? 'pass' : 'warn'}`, style: { cursor: 'pointer' }, onClick: () => setTab('contracts') }, `⑤ 合同 (${contracts.length})`),
 				h('span', { style: { marginLeft: 'auto', display: 'inline-flex', gap: 6 } },
 					facts.length > 0 ? h('button', { type: 'button', className: 'cts-btn sm', disabled: !canEdit, onClick: () => handleGenerateStage('facts', '重抽产品事实', 'facts') }, '重抽事实') : null,
 					facts.length > 0 ? h('button', { type: 'button', className: 'cts-btn sm', disabled: !canEdit, onClick: () => handleGenerateStage('features', '重归纳功能点', 'features') }, '重归纳功能') : null,
@@ -2386,8 +2388,8 @@ function RequirementsStep() {
 					h('button', { type: 'button', className: `cts-subtab${tab === 'questions' ? ' active' : ''}`, onClick: () => { setTab('questions'); setSelected(null); } }, `冲突与问题 (${issueAndQuestions.length})`),
 					h('button', { type: 'button', className: `cts-subtab${tab === 'facts' ? ' active' : ''}`, onClick: () => { setTab('facts'); setSelected(null); } }, `事实 (${facts.length})`),
 					h('button', { type: 'button', className: `cts-subtab${tab === 'features' ? ' active' : ''}`, onClick: () => { setTab('features'); setSelected(null); } }, `功能 (${features.length})`),
-					h('button', { type: 'button', className: `cts-subtab${tab === 'states' ? ' active' : ''}`, onClick: () => { setTab('states'); setSelected(null); } }, `状态机 (${states.length})`),
-					h('button', { type: 'button', className: `cts-subtab${tab === 'bindings' ? ' active' : ''}`, onClick: () => { setTab('bindings'); setSelected(null); } }, `信号绑定 (${bindings.length})`)
+					h('button', { type: 'button', className: `cts-subtab${tab === 'bindings' ? ' active' : ''}`, onClick: () => { setTab('bindings'); setSelected(null); } }, `信号绑定 (${bindings.length})`),
+					h('button', { type: 'button', className: `cts-subtab${tab === 'states' ? ' active' : ''}`, onClick: () => { setTab('states'); setSelected(null); } }, `状态机 (${states.length})`)
 				),
 				h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
 					tab === 'contracts' ? h('select', { className: 'cts-select', style: { width: 170 }, value: contractFilter, onChange: (e) => setContractFilter(e.target.value) },
@@ -2488,7 +2490,7 @@ function RequirementsStep() {
 		// === web/pages/TestingStep.js ===
 function TestingStep() {
 	const {
-		projectId, moduleId, canEdit,
+		projectId, moduleId, workbench, canEdit,
 		subTab, setSubTab, refreshWorkbench, startGenerate,
 		navigate, notify, openEvidence, pointIdsFilter, setPointIdsFilter,
 		refreshJobs, setDrawer, revision, bumpRevision
@@ -2496,6 +2498,8 @@ function TestingStep() {
 
 	const tab = ['outline', 'points', 'cases'].includes(subTab) ? subTab : 'cases';
 	const [art, setArt] = React.useState(null);
+	const [outlineView, setOutlineView] = React.useState(null);
+	const [outlineBudget, setOutlineBudget] = React.useState(200);
 	const [loading, setLoading] = React.useState(false);
 	const [busy, setBusy] = React.useState('');
 	const [search, setSearch] = React.useState('');
@@ -2521,8 +2525,15 @@ function TestingStep() {
 		if (!projectId) return;
 		setLoading(true);
 		try {
-			const res = await apiCall('artifacts.load', { project: projectId, module: moduleId });
+			const [res, ovRes] = await Promise.all([
+				apiCall('artifacts.load', { project: projectId, module: moduleId }),
+				apiCall('outline.view', { project: projectId, module: moduleId }).catch(() => null)
+			]);
 			setArt(res);
+			setOutlineView(ovRes);
+			if (ovRes?.outline?.budget != null) {
+				setOutlineBudget(Number(ovRes.outline.budget) || 200);
+			}
 			setActiveItem((prev) => {
 				if (!prev) return null;
 				const id = prev.case_id || prev.point_id;
@@ -2541,7 +2552,9 @@ function TestingStep() {
 
 	const points = art?.points?.items || [];
 	const cases = art?.cases?.items || [];
-	const outline = art?.outline?.items?.[0] || null;
+	const outline = outlineView?.outline || art?.outline?.items?.[0] || null;
+	const eligibleFeatures = toArray(outlineView?.features);
+	const outlineFeatureNames = outline?.feature_names || {};
 	const failedPoints = art?.delivery?.failedPoints || [];
 	const scopedGaps = art?.delivery?.scopedGaps || {};
 	const triageCases = art?.triage?.cases || {};
@@ -2623,15 +2636,23 @@ function TestingStep() {
 		setBusy('outline');
 		try {
 			const [viewRes, wbRes] = await Promise.all([
-				apiCall('outline.view', { project: projectId, module: moduleId }).catch(() => ({ version: 0 })),
+				apiCall('outline.view', { project: projectId, module: moduleId }).catch(() => ({ version: 0, features: [] })),
 				apiCall('workbench.state', { project: projectId, module: moduleId }).catch(() => null)
 			]);
-			const modelDigest = wbRes?.basis?.model_digest || '';
+			const scope = toArray(viewRes?.features).map((f) => f.id).filter(Boolean);
+			if (!scope.length) {
+				notify('当前冻结基线中暂无已批准需求合同的功能点，请先在需求核对中批准合同并冻结基线', 'warn', 6000);
+				return;
+			}
+			const modelDigest = viewRes?.model_digest || wbRes?.basis?.model_digest || '';
+			const budget = Math.max(0, Math.min(10000, Math.trunc(Number(outlineBudget) || 200)));
 			await apiCall('outline.save', {
 				project: projectId,
 				module: moduleId,
 				version: viewRes?.version ?? 0,
-				model_digest: modelDigest
+				model_digest: modelDigest,
+				scope,
+				budget
 			});
 			await loadAll();
 			await refreshWorkbench();
@@ -2654,7 +2675,7 @@ function TestingStep() {
 				project: projectId,
 				module: moduleId,
 				version: viewRes?.version ?? 0,
-				model_digest: wbRes?.basis?.model_digest || '',
+				model_digest: viewRes?.model_digest || wbRes?.basis?.model_digest || '',
 				reviewer: '测试工程师'
 			});
 			await loadAll();
@@ -2849,10 +2870,20 @@ function TestingStep() {
 		return points.filter((p) => `${p.point_id} ${p.requirement || ''} ${p.title || ''} ${p.condition || ''} ${p.action || ''} ${p.expected || ''}`.toLowerCase().includes(q));
 	}, [points, search]);
 
+	const filteredOutlineItems = React.useMemo(() => {
+		const items = toArray(outline?.items);
+		const q = search.trim().toLowerCase();
+		if (!q) return items;
+		return items.filter((row) => {
+			const fname = outlineFeatureNames[row.feature_id] || '';
+			return `${row.scenario_id || ''} ${row.feature_id || ''} ${fname} ${row.requirement || ''} ${row.condition || ''} ${row.action || ''} ${row.expected || ''} ${toArray(row.rule_ids).join(' ')}`.toLowerCase().includes(q);
+		});
+	}, [outline, outlineFeatureNames, search]);
+
 	const gapsCount = Object.keys(scopedGaps).length;
 	const redIds = new Set(toArray(triageCases.red));
 	const yellowIds = new Set(toArray(triageCases.yellow));
-	const activeList = tab === 'points' ? filteredPoints : filteredCases;
+	const activeList = tab === 'outline' ? filteredOutlineItems : tab === 'points' ? filteredPoints : filteredCases;
 	const testPageSize = 80;
 	const testTotalPages = Math.max(1, Math.ceil(activeList.length / testPageSize));
 	const testSafePage = Math.min(page, testTotalPages);
@@ -3112,30 +3143,75 @@ function TestingStep() {
 			),
 
 			tab === 'outline' ? h('div', { className: 'cts-panel', style: { padding: 16 } },
-				!outline ? h(EmptyState, {
-					title: '尚未生成测试大纲',
-					detail: '请先在需求核对中冻结需求基线，再生成测试大纲。',
-					primaryLabel: busy === 'outline' ? '生成中…' : '生成测试大纲',
-					onPrimary: handleBuildOutline
-				}) : h('div', null,
+				!outline ? h('div', null,
+					h('div', { style: { display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 8, marginBottom: 10, fontSize: 12 } },
+						h('label', { style: { color: 'var(--ink-secondary)' } }, '组合预算 (0-10000)'),
+						h('input', {
+							type: 'number', min: 0, max: 10000, className: 'cts-input font-mono tnum',
+							style: { width: 100 }, value: outlineBudget,
+							onChange: (e) => setOutlineBudget(e.target.value)
+						})
+					),
+					h(EmptyState, {
+						title: '尚未生成测试大纲',
+						detail: workbench?.basis?.frozen
+							? `ECSM v${workbench.basis.frozen} 已冻结，共 ${eligibleFeatures.length} 个已批准合同功能点可纳入大纲。`
+							: '请先在需求核对中冻结需求基线，再生成测试大纲。',
+						primaryLabel: busy === 'outline' ? '生成中…' : '生成测试大纲',
+						onPrimary: handleBuildOutline
+					})
+				) : h('div', null,
 					h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 8, flexWrap: 'wrap' } },
-						h('span', { className: 'cts-badge accent' }, `状态：${outline.status}`),
-						h('div', { style: { display: 'flex', gap: 8 } },
+						h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+							h('span', { className: `cts-badge ${outline.status === 'approved' ? 'pass' : 'accent'}` }, `状态：${outline.status === 'approved' ? '已批准' : '草稿'}`),
+							h('span', { className: 'cts-badge font-mono tnum' }, `纳入功能 ${toArray(outline.scope).length || eligibleFeatures.length} · 场景 ${toArray(outline.items).length}`)
+						),
+						h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+							h('label', { style: { fontSize: 12, color: 'var(--ink-secondary)' } }, '预算'),
+							h('input', {
+								type: 'number', min: 0, max: 10000, className: 'cts-input font-mono tnum',
+								style: { width: 88 }, value: outlineBudget,
+								onChange: (e) => setOutlineBudget(e.target.value)
+							}),
 							h('button', { type: 'button', className: 'cts-btn sm', disabled: !canEdit || busy === 'outline', onClick: handleBuildOutline }, '基于最新基线刷新大纲'),
 							outline.status !== 'approved' ? h('button', { type: 'button', className: 'cts-btn primary sm', disabled: !canEdit || busy === 'outline', onClick: handleApproveOutline }, '批准大纲并进入测试点') : null
 						)
 					),
 					h('div', { className: 'cts-table-wrap' },
 						h('table', { className: 'cts-table' },
-							h('thead', null, h('tr', null, h('th', null, '功能模块'), h('th', null, '覆盖维度 / 摘要'))),
+							h('thead', null, h('tr', null,
+								h('th', { style: { width: 110 } }, '场景编号'),
+								h('th', { style: { width: 180 } }, '所属功能'),
+								h('th', null, '测试需求 · 条件 / 动作 / 预期'),
+								h('th', { style: { width: 130 } }, '规则')
+							)),
 							h('tbody', null,
-								toArray(outline.items).map((row, idx) => h('tr', { key: idx },
-									h('td', { style: { fontWeight: 500 } }, row.feature || row.name || row.title),
-									h('td', { style: { color: 'var(--ink-secondary)' } }, toTextLines(row.dimensions || row.points).join(' · ') || row.summary || '—')
+								pagedActiveList.map((row, idx) => h('tr', { key: row.scenario_id || idx },
+									h('td', { className: 'font-mono', style: { fontSize: 11.5 } }, row.scenario_id || `S-${idx + 1}`),
+									h('td', { style: { fontWeight: 500 } },
+										h('div', null, outlineFeatureNames[row.feature_id] || row.feature_id || '—'),
+										row.feature_id && outlineFeatureNames[row.feature_id] ? h('div', { className: 'font-mono', style: { fontSize: 10.5, color: 'var(--ink-secondary)' } }, row.feature_id) : null
+									),
+									h('td', null,
+										h('div', { style: { fontWeight: 500, marginBottom: 3 } }, row.requirement || row.title || '—'),
+										h('div', { style: { fontSize: 11.5, color: 'var(--ink-secondary)' } },
+											[row.condition && `前置：${row.condition}`, row.action && `动作：${row.action}`, row.expected && `预期：${row.expected}`].filter(Boolean).join(' ｜ ') || '—'
+										)
+									),
+									h('td', { className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)' } }, toArray(row.rule_ids).join(', ') || '—')
 								))
 							)
 						)
-					)
+					),
+					testTotalPages > 1 ? h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 12, marginTop: 10 } },
+						h('span', { className: 'font-mono tnum', style: { color: 'var(--ink-secondary)' } },
+							`第 ${testSafePage}/${testTotalPages} 页 · 共 ${filteredOutlineItems.length} 条`
+						),
+						h('div', { style: { display: 'flex', gap: 6 } },
+							h('button', { type: 'button', className: 'cts-btn sm', disabled: testSafePage <= 1, onClick: () => setPage((p) => Math.max(1, p - 1)) }, '上一页'),
+							h('button', { type: 'button', className: 'cts-btn sm', disabled: testSafePage >= testTotalPages, onClick: () => setPage((p) => Math.min(testTotalPages, p + 1)) }, '下一页')
+						)
+					) : null
 				)
 			) : null,
 
