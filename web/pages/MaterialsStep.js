@@ -234,12 +234,12 @@ export function MaterialsStep() {
 										),
 										h('td', null,
 											h('div', { className: 'font-mono', style: { fontSize: 12 } }, row.path),
-											row.exclusion ? h('div', { style: { fontSize: 11, color: 'var(--state-warn)', marginTop: 2 } }, row.exclusion) : null
+											row.selected && row.exclusion ? h('div', { style: { fontSize: 11, color: 'var(--state-warn)', marginTop: 2 } }, row.exclusion) : null
 										),
 										h('td', null,
 											row.selected
-												? h('span', { className: 'cts-badge pass' }, '本轮生效')
-												: h('span', { className: 'cts-badge' }, '未启用')
+												? h('span', { className: 'cts-badge pass' }, '已选入本模块（已打标）')
+												: h('span', { className: 'cts-badge' }, '未选入（Agent 不读取）')
 										)
 									))
 								)

@@ -7014,8 +7014,17 @@ export function apply(ctx, config) {
 							|| new Set(body.items.map((item) => item.path)).size !== body.items.length) throw new Error('请选择有效的资料及用途');
 						const mode = body.mode === 'selected' || body.mode === 'all' ? body.mode
 							: (body.items.length ? 'selected' : 'all');
-						state = await withModule(body.module ? resolveModule(await findProject(config, body.project), body.module) : currentModule(), () =>
+						const targetMod = body.module ? resolveModule(await findProject(config, body.project), body.module) : currentModule();
+						const targetInfo = await findProject(config, body.project);
+						state = await withModule(targetMod, () =>
 							saveArtifact(root, body.project, 'source-scope', { ...doc, meta: { ...(doc.meta || {}), mode }, items: body.items.map(({ path, role }) => ({ path, role })) }));
+						if (targetInfo) {
+							for (const item of body.items) {
+								if (!String(item.path || '').startsWith('design/')) {
+									await updateProjectAssetTag(targetInfo, item.path, targetMod, 'add').catch(() => {});
+								}
+							}
+						}
 					}
 					const resolved = await resolveMaterials(body.project, body.module).catch(() => null);
 					sendJson(res, 200, { ok: true, state: { ...state, sources, materials: resolved?.rows || [], counts: resolved?.counts || null,
