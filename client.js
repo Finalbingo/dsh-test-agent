@@ -1774,9 +1774,9 @@ function RequirementsStep() {
 			]);
 			setEcsmData(ecsmRes);
 			setArtData(artRes);
-			setQuestions(toArray(qRes?.items));
+			setQuestions(toArray(qRes?.document?.items || qRes?.items));
 			setConflicts(toArray(cRes?.items));
-			setBindings(toArray(bRes?.items));
+			setBindings(toArray(bRes?.document?.items || bRes?.items));
 			setSelected((prev) => {
 				if (!prev) return null;
 				if (prev.contract_id) {
@@ -1792,7 +1792,11 @@ function RequirementsStep() {
 	}, [projectId, moduleId, notify]);
 
 	React.useEffect(() => { loadAll(); }, [loadAll, revision]);
-	React.useEffect(() => { setPage(1); }, [tab, contractFilter, search]);
+	React.useEffect(() => {
+		setPage(1);
+		setSelected(null);
+		setEditingContractId('');
+	}, [tab, contractFilter, search]);
 
 	const contracts = toArray(ecsmData?.model?.inputs?.contracts?.items);
 	const facts = toArray(artData?.facts?.items);
@@ -1843,6 +1847,8 @@ function RequirementsStep() {
 			await loadAll();
 			await refreshWorkbench();
 			if (blockedList.length) {
+				setSelected(null);
+				setEditingContractId('');
 				setContractFilter('incomplete');
 				setTab('contracts');
 				notify(`已批准 ${approvedCount} 条合规合同；另有 ${blockedList.length} 条因缺必填项未批准，已自动筛选展示`, 'warn', 6500);
