@@ -22,10 +22,16 @@ export function ProjectsHome() {
 
 	const handleCreateProject = async (e) => {
 		e.preventDefault();
-		if (!name.trim()) return;
+		const trimmed = name.trim();
+		if (!trimmed) return;
+		const dup = projects.find((p) => String(p.name || '').trim() === trimmed);
+		if (dup) {
+			notify(`已存在同名项目「${trimmed}」，可直接点击进入，避免重复创建`, 'warn');
+			return;
+		}
 		setBusy(true);
 		try {
-			const res = await apiCall('project.create', { name: name.trim(), module: modName.trim() || '主模块' });
+			const res = await apiCall('project.create', { name: trimmed, module: modName.trim() || '主模块' });
 			await loadProjects();
 			setName('');
 			setCreating(false);

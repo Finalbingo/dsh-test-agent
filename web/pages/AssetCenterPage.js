@@ -43,6 +43,7 @@ function AssetPreviewView({ kind, assets, initialAsset, projectId, onBack }) {
 	const [sheetPage, setSheetPage] = React.useState(1);
 	const [loading, setLoading] = React.useState(false);
 	const [err, setErr] = React.useState('');
+	const [pdfErr, setPdfErr] = React.useState(false);
 	const [data, setData] = React.useState(null);
 
 	const activeAsset = assets.find((a) => (a.id || a.path) === activeId) || assets[0] || null;
@@ -65,6 +66,7 @@ function AssetPreviewView({ kind, assets, initialAsset, projectId, onBack }) {
 	React.useEffect(() => {
 		setContentQuery('');
 		setPdfView('native');
+		setPdfErr(false);
 		setMatrixMode('matrix');
 		setActiveSheet('');
 		setSheetPage(1);
@@ -98,8 +100,19 @@ function AssetPreviewView({ kind, assets, initialAsset, projectId, onBack }) {
 		if (!data) return h('div', { className: 'cts-empty' }, '请在左侧选择一个文件');
 
 		if (data.kind === 'pdf' && pdfView === 'native' && data.fileUrl) {
-			return h('div', { className: 'cts-panel', style: { height: '72vh' } },
-				h('iframe', { src: data.fileUrl, title: data.name || 'PDF 预览', style: { width: '100%', height: '100%', border: 0 } })
+			return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+				pdfErr ? h('div', { className: 'cts-badge warn', style: { justifyContent: 'space-between', padding: '8px 10px' } },
+					h('span', null, '内置 PDF 查看器加载受限，可切到「结构化阅读」或新窗口打开。'),
+					h('button', { type: 'button', className: 'cts-btn sm primary', onClick: () => setPdfView('text') }, '切到结构化阅读')
+				) : null,
+				h('div', { className: 'cts-panel', style: { height: '72vh' } },
+					h('iframe', {
+						src: data.fileUrl,
+						title: data.name || 'PDF 预览',
+						style: { width: '100%', height: '100%', border: 0 },
+						onError: () => setPdfErr(true)
+					})
+				)
 			);
 		}
 		if (data.kind === 'markdown') {
@@ -186,9 +199,12 @@ function AssetPreviewView({ kind, assets, initialAsset, projectId, onBack }) {
 				data?.bytes ? h('span', { className: 'cts-badge' }, fmtSize(data.bytes)) : null
 			),
 			h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
-				data?.kind === 'pdf' ? h('div', { className: 'cts-subtabs' },
-					h('button', { type: 'button', className: `cts-subtab${pdfView === 'native' ? ' active' : ''}`, onClick: () => setPdfView('native') }, '原版 PDF'),
-					h('button', { type: 'button', className: `cts-subtab${pdfView === 'text' ? ' active' : ''}`, onClick: () => setPdfView('text') }, '结构化阅读')
+				data?.kind === 'pdf' ? h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
+					h('div', { className: 'cts-subtabs' },
+						h('button', { type: 'button', className: `cts-subtab${pdfView === 'native' ? ' active' : ''}`, onClick: () => setPdfView('native') }, '原版 PDF'),
+						h('button', { type: 'button', className: `cts-subtab${pdfView === 'text' ? ' active' : ''}`, onClick: () => setPdfView('text') }, `结构化阅读 (${toArray(data?.blocks).length}段)`)
+					),
+					data?.fileUrl ? h('a', { className: 'cts-btn sm', href: data.fileUrl, target: '_blank', rel: 'noopener' }, '新窗口打开') : null
 				) : null,
 				kind === 'signals' && data?.ext === '.xlsx' && toArray(data?.sheetNames).length > 0 && (data?.kind === 'matrix' || data?.hasMatrix) ? h('div', { className: 'cts-subtabs' },
 					h('button', { type: 'button', className: `cts-subtab${data?.kind === 'matrix' ? ' active' : ''}`, onClick: () => setMatrixMode('matrix') }, '结构化信号'),
@@ -283,7 +299,8 @@ export function AssetCenterPage() {
 	const openPreview = (asset) => {
 		if (isDesignAsset(asset)) {
 			const copy = toArray(asset.copies).find((c) => c.project_id) || toArray(asset.copies)[0] || {};
-			setPreviewState({ type: 'design', asset, targetProject: copy.project_id || '__pool__' });
+			const sourceId = String(copy.path || asset.path || '').replace(/^design\//, '');
+			setPreviewState({ type: 'design', asset, targetProject: copy.project_id || '__pool__', sourceId });
 		} else {
 			setPreviewState({ type: 'doc', kind: isSignalAsset(asset) ? 'signals' : 'prd', asset });
 		}
@@ -440,6 +457,8 @@ export function AssetCenterPage() {
 	if (previewState?.type === 'design') {
 		return h(DesignTreeViewer, {
 			projectId: previewState.targetProject,
+			sourceId: previewState.sourceId || '',
+			sourceName: previewState.asset?.name || '',
 			title: `UI 设计稿树状预览 · ${previewState.asset?.name || ''}`,
 			onBack: () => setPreviewState(null),
 			notify

@@ -222,6 +222,7 @@ function WorkspaceProvider({ children }) {
 	const isReadonly = Boolean(currentProject?.readonly);
 	const isFrozen = workbench?.state === 'frozen';
 	const canEdit = Boolean(currentProject && currentModule && !isReadonly && !isFrozen);
+	const inModuleContext = Boolean(projectId) && route !== 'projects' && (route !== 'assets' || assetFromModule);
 
 	const loadProjects = React.useCallback(async () => {
 		try {
@@ -449,7 +450,7 @@ function WorkspaceProvider({ children }) {
 
 	const value = {
 		projects, projectId, moduleId, currentProject, currentModule,
-		route, subTab, setSubTab, navigate, selectScope, assetFromModule, setAssetFromModule,
+		route, subTab, setSubTab, navigate, selectScope, assetFromModule, setAssetFromModule, inModuleContext,
 		workbench, loadingWb, refreshWorkbench,
 		isReadonly, isFrozen, canEdit,
 		drawer, setDrawer,
@@ -475,12 +476,10 @@ function useWorkspace() {
 function TopBar() {
 	const {
 		projects, projectId, moduleId, currentProject,
-		route, navigate, selectScope, workbench, assetFromModule,
+		route, navigate, selectScope, workbench, inModuleContext,
 		isReadonly, isFrozen, drawer, setDrawer,
 		liveRun, jobs
 	} = useWorkspace();
-
-	const inModuleContext = Boolean(projectId) && route !== 'projects' && (route !== 'assets' || assetFromModule);
 
 	const activePhaseRoute = workbench?.phase ? phaseToRoute(workbench.phase) : '';
 	const blockers = workbench?.blockers || [];
@@ -784,19 +783,19 @@ function EmptyState({ title, detail, primaryLabel, onPrimary, secondaryLabel, on
 }
 
 function StatusFooter() {
-	const { workbench, currentProject, currentModule, matchedSkillsCount } = useWorkspace();
+	const { workbench, currentProject, currentModule, matchedSkillsCount, inModuleContext, route } = useWorkspace();
 	const basis = workbench?.basis;
 	return h('footer', { className: 'cts-footer' },
 		h('div', { className: 'cts-footer-inner' },
 			h('span', null,
-				currentProject
+				inModuleContext && currentProject
 					? `CTS Ledger · ${currentProject.name} / ${currentModule?.name || ''} · ECSM ${basis?.frozen ? `v${basis.frozen}` : '草稿'}`
-					: 'CTS Workbench · Northbeam Edition'
+					: `CTS Workbench · ${route === 'assets' ? '全局资产库' : '项目总览'}`
 			),
 			h('span', { className: 'tnum' },
-				basis
+				inModuleContext && basis
 					? `命中领域技能 ${matchedSkillsCount} 个 · 证据 ${basis.evidence_items ?? 0} · 测试点 ${basis.points ?? 0} · 用例 ${basis.cases ?? 0}`
-					: '等待选择项目'
+					: '全局上下文'
 			)
 		)
 	);
@@ -814,8 +813,10 @@ const NODE_ICONS = {
 	MASK: '▨'
 };
 
-function DesignTreeViewer({ projectId, moduleId = '', title = 'UI 设计稿树状预览', onBack, notify }) {
+function DesignTreeViewer({ projectId, moduleId = '', sourceId = '', sourceName = '', title = 'UI 设计稿树状预览', onBack, notify }) {
+	const { setConfirmModal } = useWorkspace();
 	const [sources, setSources] = React.useState([]);
+	const [showAllSources, setShowAllSources] = React.useState(!sourceId);
 	const [loading, setLoading] = React.useState(true);
 	const [openSources, setOpenSources] = React.useState({});
 	const [openNodes, setOpenNodes] = React.useState({});
@@ -932,20 +933,37 @@ function DesignTreeViewer({ projectId, moduleId = '', title = 'UI 设计稿树�
 		return () => observer.disconnect();
 	}, [selImageFile, hasLayerBounds]);
 
-	const handleRenderAll = async () => {
-		setRenderAllBusy(true);
-		try {
-			const payload = projectId === '__pool__'
-				? { scope: 'pool' }
-				: { project: projectId, module: moduleId || undefined };
-			await apiCall('design.cachePreviews', payload);
-			notify?.('已触发全量画板补图任务', 'pass');
-			if (sel && previewId) await renderNodeImage(sel.source, previewId);
-		} catch (e) {
-			notify?.(e.message || '补图失败', 'fail');
-		} finally {
-			setRenderAllBusy(false);
-		}
+	const visibleSources = React.useMemo(() => {
+		if (showAllSources || (!sourceId && !sourceName)) return sources;
+		const exact = sources.filter((s) => s.id === sourceId || (sourceName && s.name === sourceName));
+		return exact.length ? exact : sources;
+	}, [sources, showAllSources, sourceId, sourceName]);
+
+	const visibleSourceIds = React.useMemo(() => new Set(visibleSources.map((s) => s.id)), [visibleSources]);
+
+	const handleRenderAll = () => {
+		const targetDesc = projectId === '__pool__' ? '全局资产池' : `项目 ${projectId}`;
+		const scopeDesc = visibleSources.map((s) => `${s.name || s.id}（${toArray(s.pages).length} 页）`).join('、') || '当前全部设计稿';
+		setConfirmModal({
+			title: '确认补齐画板截图',
+			message: `将在「${targetDesc}」范围触发画板截图缓存，涉及设计稿：${scopeDesc}。是否继续？`,
+			confirmLabel: '开始补图',
+			onConfirm: async () => {
+				setRenderAllBusy(true);
+				try {
+					const payload = projectId === '__pool__'
+						? { scope: 'pool' }
+						: { project: projectId, module: moduleId || undefined };
+					await apiCall('design.cachePreviews', payload);
+					notify?.('已触发画板补图任务', 'pass');
+					if (sel && previewId) await renderNodeImage(sel.source, previewId);
+				} catch (e) {
+					notify?.(e.message || '补图失败', 'fail');
+				} finally {
+					setRenderAllBusy(false);
+				}
+			}
+		});
 	};
 
 	const handleSearch = async () => {
@@ -957,7 +975,8 @@ function DesignTreeViewer({ projectId, moduleId = '', title = 'UI 设计稿树�
 				query: searchQuery.trim(),
 				limit: 30
 			});
-			setSearchHits(toArray(res?.results));
+			const all = toArray(res?.results);
+			setSearchHits(showAllSources ? all : all.filter((hit) => !hit.logical_file_id || visibleSourceIds.has(hit.logical_file_id)));
 		} catch (e) {
 			notify?.(e.message, 'warn');
 		}
@@ -1087,7 +1106,11 @@ function DesignTreeViewer({ projectId, moduleId = '', title = 'UI 设计稿树�
 		h('div', { className: 'cts-section-head' },
 			h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
 				onBack ? h('button', { type: 'button', className: 'cts-btn', onClick: onBack }, '← 返回') : null,
-				h('h2', { className: 'cts-h2' }, title)
+				h('h2', { className: 'cts-h2' }, title),
+				sourceId && sources.length > 1 ? h('button', {
+					type: 'button', className: 'cts-btn sm',
+					onClick: () => setShowAllSources((v) => !v)
+				}, showAllSources ? '仅看当前设计稿' : `显示全部 ${sources.length} 份`) : null
 			),
 			h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
 				h('input', {
@@ -1124,12 +1147,12 @@ function DesignTreeViewer({ projectId, moduleId = '', title = 'UI 设计稿树�
 		) : null,
 
 		loading ? h('div', { className: 'cts-panel', style: { padding: 16 } }, h('div', { className: 'cts-skeleton', style: { height: 260 } }))
-			: !sources.length ? h(EmptyState, {
+			: !visibleSources.length ? h(EmptyState, {
 				title: '暂无已索引的设计稿',
 				detail: '请通过即时设计桥接器或 Pixso MCP 导入设计稿后再查看图层树。'
 			}) : h('div', { className: 'cts-split' },
 				h('div', { className: 'cts-panel', style: { maxHeight: '74vh', overflowY: 'auto' } },
-					sources.map((src) => {
+					visibleSources.map((src) => {
 						const srcOpen = Boolean(openSources[src.id]);
 						const prov = src.provider === 'jsdesign' ? '即时设计' : 'Pixso';
 						return h('div', { key: src.id, style: { borderBottom: '1px solid var(--border-hair)' } },
@@ -1219,10 +1242,16 @@ function ProjectsHome() {
 
 	const handleCreateProject = async (e) => {
 		e.preventDefault();
-		if (!name.trim()) return;
+		const trimmed = name.trim();
+		if (!trimmed) return;
+		const dup = projects.find((p) => String(p.name || '').trim() === trimmed);
+		if (dup) {
+			notify(`已存在同名项目「${trimmed}」，可直接点击进入，避免重复创建`, 'warn');
+			return;
+		}
 		setBusy(true);
 		try {
-			const res = await apiCall('project.create', { name: name.trim(), module: modName.trim() || '主模块' });
+			const res = await apiCall('project.create', { name: trimmed, module: modName.trim() || '主模块' });
 			await loadProjects();
 			setName('');
 			setCreating(false);
@@ -2968,6 +2997,7 @@ function AssetPreviewView({ kind, assets, initialAsset, projectId, onBack }) {
 	const [sheetPage, setSheetPage] = React.useState(1);
 	const [loading, setLoading] = React.useState(false);
 	const [err, setErr] = React.useState('');
+	const [pdfErr, setPdfErr] = React.useState(false);
 	const [data, setData] = React.useState(null);
 
 	const activeAsset = assets.find((a) => (a.id || a.path) === activeId) || assets[0] || null;
@@ -2990,6 +3020,7 @@ function AssetPreviewView({ kind, assets, initialAsset, projectId, onBack }) {
 	React.useEffect(() => {
 		setContentQuery('');
 		setPdfView('native');
+		setPdfErr(false);
 		setMatrixMode('matrix');
 		setActiveSheet('');
 		setSheetPage(1);
@@ -3023,8 +3054,19 @@ function AssetPreviewView({ kind, assets, initialAsset, projectId, onBack }) {
 		if (!data) return h('div', { className: 'cts-empty' }, '请在左侧选择一个文件');
 
 		if (data.kind === 'pdf' && pdfView === 'native' && data.fileUrl) {
-			return h('div', { className: 'cts-panel', style: { height: '72vh' } },
-				h('iframe', { src: data.fileUrl, title: data.name || 'PDF 预览', style: { width: '100%', height: '100%', border: 0 } })
+			return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+				pdfErr ? h('div', { className: 'cts-badge warn', style: { justifyContent: 'space-between', padding: '8px 10px' } },
+					h('span', null, '内置 PDF 查看器加载受限，可切到「结构化阅读」或新窗口打开。'),
+					h('button', { type: 'button', className: 'cts-btn sm primary', onClick: () => setPdfView('text') }, '切到结构化阅读')
+				) : null,
+				h('div', { className: 'cts-panel', style: { height: '72vh' } },
+					h('iframe', {
+						src: data.fileUrl,
+						title: data.name || 'PDF 预览',
+						style: { width: '100%', height: '100%', border: 0 },
+						onError: () => setPdfErr(true)
+					})
+				)
 			);
 		}
 		if (data.kind === 'markdown') {
@@ -3111,9 +3153,12 @@ function AssetPreviewView({ kind, assets, initialAsset, projectId, onBack }) {
 				data?.bytes ? h('span', { className: 'cts-badge' }, fmtSize(data.bytes)) : null
 			),
 			h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
-				data?.kind === 'pdf' ? h('div', { className: 'cts-subtabs' },
-					h('button', { type: 'button', className: `cts-subtab${pdfView === 'native' ? ' active' : ''}`, onClick: () => setPdfView('native') }, '原版 PDF'),
-					h('button', { type: 'button', className: `cts-subtab${pdfView === 'text' ? ' active' : ''}`, onClick: () => setPdfView('text') }, '结构化阅读')
+				data?.kind === 'pdf' ? h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
+					h('div', { className: 'cts-subtabs' },
+						h('button', { type: 'button', className: `cts-subtab${pdfView === 'native' ? ' active' : ''}`, onClick: () => setPdfView('native') }, '原版 PDF'),
+						h('button', { type: 'button', className: `cts-subtab${pdfView === 'text' ? ' active' : ''}`, onClick: () => setPdfView('text') }, `结构化阅读 (${toArray(data?.blocks).length}段)`)
+					),
+					data?.fileUrl ? h('a', { className: 'cts-btn sm', href: data.fileUrl, target: '_blank', rel: 'noopener' }, '新窗口打开') : null
 				) : null,
 				kind === 'signals' && data?.ext === '.xlsx' && toArray(data?.sheetNames).length > 0 && (data?.kind === 'matrix' || data?.hasMatrix) ? h('div', { className: 'cts-subtabs' },
 					h('button', { type: 'button', className: `cts-subtab${data?.kind === 'matrix' ? ' active' : ''}`, onClick: () => setMatrixMode('matrix') }, '结构化信号'),
@@ -3208,7 +3253,8 @@ function AssetCenterPage() {
 	const openPreview = (asset) => {
 		if (isDesignAsset(asset)) {
 			const copy = toArray(asset.copies).find((c) => c.project_id) || toArray(asset.copies)[0] || {};
-			setPreviewState({ type: 'design', asset, targetProject: copy.project_id || '__pool__' });
+			const sourceId = String(copy.path || asset.path || '').replace(/^design\//, '');
+			setPreviewState({ type: 'design', asset, targetProject: copy.project_id || '__pool__', sourceId });
 		} else {
 			setPreviewState({ type: 'doc', kind: isSignalAsset(asset) ? 'signals' : 'prd', asset });
 		}
@@ -3365,6 +3411,8 @@ function AssetCenterPage() {
 	if (previewState?.type === 'design') {
 		return h(DesignTreeViewer, {
 			projectId: previewState.targetProject,
+			sourceId: previewState.sourceId || '',
+			sourceName: previewState.asset?.name || '',
 			title: `UI 设计稿树状预览 · ${previewState.asset?.name || ''}`,
 			onBack: () => setPreviewState(null),
 			notify

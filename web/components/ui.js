@@ -3,12 +3,10 @@ import { useWorkspace, PIPELINE_STEPS, phaseToRoute } from '../store/workspace.j
 export function TopBar() {
 	const {
 		projects, projectId, moduleId, currentProject,
-		route, navigate, selectScope, workbench, assetFromModule,
+		route, navigate, selectScope, workbench, inModuleContext,
 		isReadonly, isFrozen, drawer, setDrawer,
 		liveRun, jobs
 	} = useWorkspace();
-
-	const inModuleContext = Boolean(projectId) && route !== 'projects' && (route !== 'assets' || assetFromModule);
 
 	const activePhaseRoute = workbench?.phase ? phaseToRoute(workbench.phase) : '';
 	const blockers = workbench?.blockers || [];
@@ -312,19 +310,19 @@ export function EmptyState({ title, detail, primaryLabel, onPrimary, secondaryLa
 }
 
 export function StatusFooter() {
-	const { workbench, currentProject, currentModule, matchedSkillsCount } = useWorkspace();
+	const { workbench, currentProject, currentModule, matchedSkillsCount, inModuleContext, route } = useWorkspace();
 	const basis = workbench?.basis;
 	return h('footer', { className: 'cts-footer' },
 		h('div', { className: 'cts-footer-inner' },
 			h('span', null,
-				currentProject
+				inModuleContext && currentProject
 					? `CTS Ledger · ${currentProject.name} / ${currentModule?.name || ''} · ECSM ${basis?.frozen ? `v${basis.frozen}` : '草稿'}`
-					: 'CTS Workbench · Northbeam Edition'
+					: `CTS Workbench · ${route === 'assets' ? '全局资产库' : '项目总览'}`
 			),
 			h('span', { className: 'tnum' },
-				basis
+				inModuleContext && basis
 					? `命中领域技能 ${matchedSkillsCount} 个 · 证据 ${basis.evidence_items ?? 0} · 测试点 ${basis.points ?? 0} · 用例 ${basis.cases ?? 0}`
-					: '等待选择项目'
+					: '全局上下文'
 			)
 		)
 	);

@@ -75,6 +75,7 @@ export function WorkspaceProvider({ children }) {
 	const isReadonly = Boolean(currentProject?.readonly);
 	const isFrozen = workbench?.state === 'frozen';
 	const canEdit = Boolean(currentProject && currentModule && !isReadonly && !isFrozen);
+	const inModuleContext = Boolean(projectId) && route !== 'projects' && (route !== 'assets' || assetFromModule);
 
 	const loadProjects = React.useCallback(async () => {
 		try {
@@ -302,7 +303,7 @@ export function WorkspaceProvider({ children }) {
 
 	const value = {
 		projects, projectId, moduleId, currentProject, currentModule,
-		route, subTab, setSubTab, navigate, selectScope, assetFromModule, setAssetFromModule,
+		route, subTab, setSubTab, navigate, selectScope, assetFromModule, setAssetFromModule, inModuleContext,
 		workbench, loadingWb, refreshWorkbench,
 		isReadonly, isFrozen, canEdit,
 		drawer, setDrawer,

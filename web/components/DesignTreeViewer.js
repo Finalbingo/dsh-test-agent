@@ -1,4 +1,5 @@
 import { apiCall, fileUrl, toArray } from '../api/rpc.js';
+import { useWorkspace } from '../store/workspace.js';
 import { EmptyState } from './ui.js';
 
 const NODE_ICONS = {
@@ -12,8 +13,10 @@ const NODE_ICONS = {
 	MASK: '▨'
 };
 
-export function DesignTreeViewer({ projectId, moduleId = '', title = 'UI 设计稿树状预览', onBack, notify }) {
+export function DesignTreeViewer({ projectId, moduleId = '', sourceId = '', sourceName = '', title = 'UI 设计稿树状预览', onBack, notify }) {
+	const { setConfirmModal } = useWorkspace();
 	const [sources, setSources] = React.useState([]);
+	const [showAllSources, setShowAllSources] = React.useState(!sourceId);
 	const [loading, setLoading] = React.useState(true);
 	const [openSources, setOpenSources] = React.useState({});
 	const [openNodes, setOpenNodes] = React.useState({});
@@ -130,20 +133,37 @@ export function DesignTreeViewer({ projectId, moduleId = '', title = 'UI 设计�
 		return () => observer.disconnect();
 	}, [selImageFile, hasLayerBounds]);
 
-	const handleRenderAll = async () => {
-		setRenderAllBusy(true);
-		try {
-			const payload = projectId === '__pool__'
-				? { scope: 'pool' }
-				: { project: projectId, module: moduleId || undefined };
-			await apiCall('design.cachePreviews', payload);
-			notify?.('已触发全量画板补图任务', 'pass');
-			if (sel && previewId) await renderNodeImage(sel.source, previewId);
-		} catch (e) {
-			notify?.(e.message || '补图失败', 'fail');
-		} finally {
-			setRenderAllBusy(false);
-		}
+	const visibleSources = React.useMemo(() => {
+		if (showAllSources || (!sourceId && !sourceName)) return sources;
+		const exact = sources.filter((s) => s.id === sourceId || (sourceName && s.name === sourceName));
+		return exact.length ? exact : sources;
+	}, [sources, showAllSources, sourceId, sourceName]);
+
+	const visibleSourceIds = React.useMemo(() => new Set(visibleSources.map((s) => s.id)), [visibleSources]);
+
+	const handleRenderAll = () => {
+		const targetDesc = projectId === '__pool__' ? '全局资产池' : `项目 ${projectId}`;
+		const scopeDesc = visibleSources.map((s) => `${s.name || s.id}（${toArray(s.pages).length} 页）`).join('、') || '当前全部设计稿';
+		setConfirmModal({
+			title: '确认补齐画板截图',
+			message: `将在「${targetDesc}」范围触发画板截图缓存，涉及设计稿：${scopeDesc}。是否继续？`,
+			confirmLabel: '开始补图',
+			onConfirm: async () => {
+				setRenderAllBusy(true);
+				try {
+					const payload = projectId === '__pool__'
+						? { scope: 'pool' }
+						: { project: projectId, module: moduleId || undefined };
+					await apiCall('design.cachePreviews', payload);
+					notify?.('已触发画板补图任务', 'pass');
+					if (sel && previewId) await renderNodeImage(sel.source, previewId);
+				} catch (e) {
+					notify?.(e.message || '补图失败', 'fail');
+				} finally {
+					setRenderAllBusy(false);
+				}
+			}
+		});
 	};
 
 	const handleSearch = async () => {
@@ -155,7 +175,8 @@ export function DesignTreeViewer({ projectId, moduleId = '', title = 'UI 设计�
 				query: searchQuery.trim(),
 				limit: 30
 			});
-			setSearchHits(toArray(res?.results));
+			const all = toArray(res?.results);
+			setSearchHits(showAllSources ? all : all.filter((hit) => !hit.logical_file_id || visibleSourceIds.has(hit.logical_file_id)));
 		} catch (e) {
 			notify?.(e.message, 'warn');
 		}
@@ -285,7 +306,11 @@ export function DesignTreeViewer({ projectId, moduleId = '', title = 'UI 设计�
 		h('div', { className: 'cts-section-head' },
 			h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
 				onBack ? h('button', { type: 'button', className: 'cts-btn', onClick: onBack }, '← 返回') : null,
-				h('h2', { className: 'cts-h2' }, title)
+				h('h2', { className: 'cts-h2' }, title),
+				sourceId && sources.length > 1 ? h('button', {
+					type: 'button', className: 'cts-btn sm',
+					onClick: () => setShowAllSources((v) => !v)
+				}, showAllSources ? '仅看当前设计稿' : `显示全部 ${sources.length} 份`) : null
 			),
 			h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
 				h('input', {
@@ -322,12 +347,12 @@ export function DesignTreeViewer({ projectId, moduleId = '', title = 'UI 设计�
 		) : null,
 
 		loading ? h('div', { className: 'cts-panel', style: { padding: 16 } }, h('div', { className: 'cts-skeleton', style: { height: 260 } }))
-			: !sources.length ? h(EmptyState, {
+			: !visibleSources.length ? h(EmptyState, {
 				title: '暂无已索引的设计稿',
 				detail: '请通过即时设计桥接器或 Pixso MCP 导入设计稿后再查看图层树。'
 			}) : h('div', { className: 'cts-split' },
 				h('div', { className: 'cts-panel', style: { maxHeight: '74vh', overflowY: 'auto' } },
-					sources.map((src) => {
+					visibleSources.map((src) => {
 						const srcOpen = Boolean(openSources[src.id]);
 						const prov = src.provider === 'jsdesign' ? '即时设计' : 'Pixso';
 						return h('div', { key: src.id, style: { borderBottom: '1px solid var(--border-hair)' } },
