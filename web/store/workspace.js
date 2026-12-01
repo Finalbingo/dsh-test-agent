@@ -233,6 +233,8 @@ export function WorkspaceProvider({ children }) {
 			error: ''
 		});
 		let finalResult = null;
+		let sawTerminal = false;
+		let producedCount = 0;
 		try {
 			await streamSse('/cts/api/generate', {
 				project: projectId,
@@ -240,7 +242,7 @@ export function WorkspaceProvider({ children }) {
 				...params
 			}, (event, data) => {
 				if (event === 'run.start') {
-					setLiveRun((prev) => prev ? { ...prev, runId: data.run_id || '' } : prev);
+					setLiveRun((prev) => prev ? { ...prev, runId: data.run_id || data.runId || '' } : prev);
 				} else if (event === 'phase') {
 					setLiveRun((prev) => prev ? {
 						...prev,
@@ -249,11 +251,13 @@ export function WorkspaceProvider({ children }) {
 						label: data.label || prev.label
 					} : prev);
 				} else if (event === 'artifact.updated') {
+					if (typeof data.count === 'number') producedCount = data.count;
 					setLiveRun((prev) => prev ? {
 						...prev,
 						produced: typeof data.count === 'number' ? data.count : prev.produced
 					} : prev);
 				} else if (event === 'progress') {
+					if (typeof data.produced === 'number') producedCount = data.produced;
 					setLiveRun((prev) => prev ? {
 						...prev,
 						batch: data.batch ?? prev.batch,
@@ -264,11 +268,15 @@ export function WorkspaceProvider({ children }) {
 				} else if (event === 'steer.applied') {
 					setLiveRun((prev) => prev ? { ...prev, steerStatus: `第 ${data.batch || prev.batch || '?'} 批已生效` } : prev);
 				} else if (event === 'done' || event === 'run.end') {
+					sawTerminal = true;
 					finalResult = data;
 				} else if (event === 'error') {
 					throw new Error(data.message || data.error || '生成失败');
 				}
 			}, ctrl.signal);
+			if (!sawTerminal && producedCount === 0) {
+				throw new Error('生成未返回任何有效结果，请检查前置条件或后端日志');
+			}
 			setLiveRun((prev) => prev ? { ...prev, running: false } : null);
 			await refreshWorkbench(projectId, moduleId);
 			bumpRevision();

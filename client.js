@@ -136,11 +136,15 @@ async function streamSse(url, payload, onEvent, signal) {
 				else if (line.startsWith('data:')) data += line.slice(5).trim();
 			}
 			if (data !== '') {
+				let parsed;
+				let valid = false;
 				try {
-					onEvent(event, JSON.parse(data));
+					parsed = JSON.parse(data);
+					valid = true;
 				} catch {
-					// 忽略单帧解析异常，避免中断流
+					// 仅忽略畸形 JSON 帧，绝不吞掉业务事件抛出的异常
 				}
+				if (valid) onEvent(event, parsed);
 			}
 			idx = buffer.indexOf('\n\n');
 		}
@@ -380,6 +384,8 @@ function WorkspaceProvider({ children }) {
 			error: ''
 		});
 		let finalResult = null;
+		let sawTerminal = false;
+		let producedCount = 0;
 		try {
 			await streamSse('/cts/api/generate', {
 				project: projectId,
@@ -387,7 +393,7 @@ function WorkspaceProvider({ children }) {
 				...params
 			}, (event, data) => {
 				if (event === 'run.start') {
-					setLiveRun((prev) => prev ? { ...prev, runId: data.run_id || '' } : prev);
+					setLiveRun((prev) => prev ? { ...prev, runId: data.run_id || data.runId || '' } : prev);
 				} else if (event === 'phase') {
 					setLiveRun((prev) => prev ? {
 						...prev,
@@ -396,11 +402,13 @@ function WorkspaceProvider({ children }) {
 						label: data.label || prev.label
 					} : prev);
 				} else if (event === 'artifact.updated') {
+					if (typeof data.count === 'number') producedCount = data.count;
 					setLiveRun((prev) => prev ? {
 						...prev,
 						produced: typeof data.count === 'number' ? data.count : prev.produced
 					} : prev);
 				} else if (event === 'progress') {
+					if (typeof data.produced === 'number') producedCount = data.produced;
 					setLiveRun((prev) => prev ? {
 						...prev,
 						batch: data.batch ?? prev.batch,
@@ -411,11 +419,15 @@ function WorkspaceProvider({ children }) {
 				} else if (event === 'steer.applied') {
 					setLiveRun((prev) => prev ? { ...prev, steerStatus: `第 ${data.batch || prev.batch || '?'} 批已生效` } : prev);
 				} else if (event === 'done' || event === 'run.end') {
+					sawTerminal = true;
 					finalResult = data;
 				} else if (event === 'error') {
 					throw new Error(data.message || data.error || '生成失败');
 				}
 			}, ctrl.signal);
+			if (!sawTerminal && producedCount === 0) {
+				throw new Error('生成未返回任何有效结果，请检查前置条件或后端日志');
+			}
 			setLiveRun((prev) => prev ? { ...prev, running: false } : null);
 			await refreshWorkbench(projectId, moduleId);
 			bumpRevision();
@@ -1761,7 +1773,16 @@ function RequirementsStep() {
 	const openConflicts = conflicts.filter((c) => c.status === 'open').length;
 
 	const handleGenerateStage = (kind, label, nextTab) => {
-		startGenerate({ kind }, {
+		const payload = { kind };
+		if (kind === 'contracts') {
+			const featureIds = features.map((f) => f.feature_id).filter(Boolean);
+			if (!featureIds.length) {
+				notify('请先归纳功能点再生成需求合同', 'warn');
+				return;
+			}
+			payload.feature_ids = featureIds;
+		}
+		startGenerate(payload, {
 			label,
 			onDone: () => {
 				if (nextTab) setTab(nextTab);
@@ -2199,10 +2220,44 @@ function TestingStep() {
 		}
 	};
 
+	const handleBuildOutline = async () => {
+		setBusy('outline');
+		try {
+			const [viewRes, wbRes] = await Promise.all([
+				apiCall('outline.view', { project: projectId, module: moduleId }).catch(() => ({ version: 0 })),
+				apiCall('workbench.state', { project: projectId, module: moduleId }).catch(() => null)
+			]);
+			const modelDigest = wbRes?.basis?.model_digest || '';
+			await apiCall('outline.save', {
+				project: projectId,
+				module: moduleId,
+				version: viewRes?.version ?? 0,
+				model_digest: modelDigest
+			});
+			await loadAll();
+			await refreshWorkbench();
+			notify('测试大纲已生成，请核对后批准', 'pass');
+		} catch (e) {
+			notify(e.message, 'fail');
+		} finally {
+			setBusy('');
+		}
+	};
+
 	const handleApproveOutline = async () => {
 		setBusy('outline');
 		try {
-			await apiCall('outline.approve', { project: projectId, module: moduleId });
+			const [viewRes, wbRes] = await Promise.all([
+				apiCall('outline.view', { project: projectId, module: moduleId }),
+				apiCall('workbench.state', { project: projectId, module: moduleId })
+			]);
+			await apiCall('outline.approve', {
+				project: projectId,
+				module: moduleId,
+				version: viewRes?.version ?? 0,
+				model_digest: wbRes?.basis?.model_digest || '',
+				reviewer: '测试工程师'
+			});
 			await loadAll();
 			await refreshWorkbench();
 			notify('测试大纲已批准，可生成测试点', 'pass');
@@ -2656,12 +2711,15 @@ function TestingStep() {
 				!outline ? h(EmptyState, {
 					title: '尚未生成测试大纲',
 					detail: '请先在需求核对中冻结需求基线，再生成测试大纲。',
-					primaryLabel: '生成测试大纲',
-					onPrimary: () => startGenerate({ kind: 'outline' }, { label: '生成测试大纲', onDone: loadAll })
+					primaryLabel: busy === 'outline' ? '生成中…' : '生成测试大纲',
+					onPrimary: handleBuildOutline
 				}) : h('div', null,
-					h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 } },
+					h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 8, flexWrap: 'wrap' } },
 						h('span', { className: 'cts-badge accent' }, `状态：${outline.status}`),
-						outline.status !== 'approved' ? h('button', { type: 'button', className: 'cts-btn primary sm', disabled: !canEdit || busy === 'outline', onClick: handleApproveOutline }, '批准大纲并进入测试点') : null
+						h('div', { style: { display: 'flex', gap: 8 } },
+							h('button', { type: 'button', className: 'cts-btn sm', disabled: !canEdit || busy === 'outline', onClick: handleBuildOutline }, '基于最新基线刷新大纲'),
+							outline.status !== 'approved' ? h('button', { type: 'button', className: 'cts-btn primary sm', disabled: !canEdit || busy === 'outline', onClick: handleApproveOutline }, '批准大纲并进入测试点') : null
+						)
 					),
 					h('div', { className: 'cts-table-wrap' },
 						h('table', { className: 'cts-table' },

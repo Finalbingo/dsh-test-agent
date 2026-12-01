@@ -79,4 +79,28 @@ assert.equal(registered[1].meta.label(), '测试 Agent');
 const tree = registered[0].comp();
 assert.ok(tree && tree.type, 'main 插槽组件应可正常渲染虚拟节点');
 
+// 回归校验：SSE 回调抛出的业务 error 绝不能被 JSON 解析 try/catch 吞掉
+const { streamSse } = await import('../web/api/sse.js');
+const origFetch = globalThis.fetch;
+try {
+	const enc = new TextEncoder();
+	globalThis.fetch = async () => ({
+		ok: true,
+		body: new ReadableStream({
+			start(c) {
+				c.enqueue(enc.encode('event: error\ndata: {"message":"请选择要整理的功能"}\n\n'));
+				c.close();
+			}
+		})
+	});
+	await assert.rejects(
+		() => streamSse('/cts/api/generate', {}, (ev, data) => {
+			if (ev === 'error') throw new Error(data.message);
+		}),
+		/请选择要整理的功能/
+	);
+} finally {
+	globalThis.fetch = origFetch;
+}
+
 console.log('test-client-build: all assertions passed');

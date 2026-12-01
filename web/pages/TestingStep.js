@@ -133,10 +133,44 @@ export function TestingStep() {
 		}
 	};
 
+	const handleBuildOutline = async () => {
+		setBusy('outline');
+		try {
+			const [viewRes, wbRes] = await Promise.all([
+				apiCall('outline.view', { project: projectId, module: moduleId }).catch(() => ({ version: 0 })),
+				apiCall('workbench.state', { project: projectId, module: moduleId }).catch(() => null)
+			]);
+			const modelDigest = wbRes?.basis?.model_digest || '';
+			await apiCall('outline.save', {
+				project: projectId,
+				module: moduleId,
+				version: viewRes?.version ?? 0,
+				model_digest: modelDigest
+			});
+			await loadAll();
+			await refreshWorkbench();
+			notify('测试大纲已生成，请核对后批准', 'pass');
+		} catch (e) {
+			notify(e.message, 'fail');
+		} finally {
+			setBusy('');
+		}
+	};
+
 	const handleApproveOutline = async () => {
 		setBusy('outline');
 		try {
-			await apiCall('outline.approve', { project: projectId, module: moduleId });
+			const [viewRes, wbRes] = await Promise.all([
+				apiCall('outline.view', { project: projectId, module: moduleId }),
+				apiCall('workbench.state', { project: projectId, module: moduleId })
+			]);
+			await apiCall('outline.approve', {
+				project: projectId,
+				module: moduleId,
+				version: viewRes?.version ?? 0,
+				model_digest: wbRes?.basis?.model_digest || '',
+				reviewer: '测试工程师'
+			});
 			await loadAll();
 			await refreshWorkbench();
 			notify('测试大纲已批准，可生成测试点', 'pass');
@@ -590,12 +624,15 @@ export function TestingStep() {
 				!outline ? h(EmptyState, {
 					title: '尚未生成测试大纲',
 					detail: '请先在需求核对中冻结需求基线，再生成测试大纲。',
-					primaryLabel: '生成测试大纲',
-					onPrimary: () => startGenerate({ kind: 'outline' }, { label: '生成测试大纲', onDone: loadAll })
+					primaryLabel: busy === 'outline' ? '生成中…' : '生成测试大纲',
+					onPrimary: handleBuildOutline
 				}) : h('div', null,
-					h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 } },
+					h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 8, flexWrap: 'wrap' } },
 						h('span', { className: 'cts-badge accent' }, `状态：${outline.status}`),
-						outline.status !== 'approved' ? h('button', { type: 'button', className: 'cts-btn primary sm', disabled: !canEdit || busy === 'outline', onClick: handleApproveOutline }, '批准大纲并进入测试点') : null
+						h('div', { style: { display: 'flex', gap: 8 } },
+							h('button', { type: 'button', className: 'cts-btn sm', disabled: !canEdit || busy === 'outline', onClick: handleBuildOutline }, '基于最新基线刷新大纲'),
+							outline.status !== 'approved' ? h('button', { type: 'button', className: 'cts-btn primary sm', disabled: !canEdit || busy === 'outline', onClick: handleApproveOutline }, '批准大纲并进入测试点') : null
+						)
 					),
 					h('div', { className: 'cts-table-wrap' },
 						h('table', { className: 'cts-table' },

@@ -54,7 +54,16 @@ export function RequirementsStep() {
 	const openConflicts = conflicts.filter((c) => c.status === 'open').length;
 
 	const handleGenerateStage = (kind, label, nextTab) => {
-		startGenerate({ kind }, {
+		const payload = { kind };
+		if (kind === 'contracts') {
+			const featureIds = features.map((f) => f.feature_id).filter(Boolean);
+			if (!featureIds.length) {
+				notify('请先归纳功能点再生成需求合同', 'warn');
+				return;
+			}
+			payload.feature_ids = featureIds;
+		}
+		startGenerate(payload, {
 			label,
 			onDone: () => {
 				if (nextTab) setTab(nextTab);

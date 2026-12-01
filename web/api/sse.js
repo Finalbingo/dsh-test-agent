@@ -33,11 +33,15 @@ export async function streamSse(url, payload, onEvent, signal) {
 				else if (line.startsWith('data:')) data += line.slice(5).trim();
 			}
 			if (data !== '') {
+				let parsed;
+				let valid = false;
 				try {
-					onEvent(event, JSON.parse(data));
+					parsed = JSON.parse(data);
+					valid = true;
 				} catch {
-					// 忽略单帧解析异常，避免中断流
+					// 仅忽略畸形 JSON 帧，绝不吞掉业务事件抛出的异常
 				}
+				if (valid) onEvent(event, parsed);
 			}
 			idx = buffer.indexOf('\n\n');
 		}
