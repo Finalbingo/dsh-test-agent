@@ -11,9 +11,9 @@ export const PIPELINE_STEPS = [
 ];
 
 export function phaseToRoute(phase) {
-	if (!phase || phase === 'materials' || phase === 'evidence') return 'materials';
-	if (['upstream', 'contracts', 'contract_review', 'freeze'].includes(phase)) return 'requirements';
-	if (['outline', 'points', 'cases'].includes(phase)) return 'testing';
+	if (!phase || ['materials', 'evidence', 'module', 'center'].includes(phase)) return 'materials';
+	if (['ecsm', 'model', 'upstream', 'facts', 'features', 'states', 'bindings', 'contracts', 'contract_review', 'freeze'].includes(phase)) return 'requirements';
+	if (['design', 'outline', 'points', 'cases'].includes(phase)) return 'testing';
 	if (phase === 'delivery') return 'delivery';
 	return 'materials';
 }
