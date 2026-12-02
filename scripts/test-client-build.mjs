@@ -103,4 +103,19 @@ try {
 	globalThis.fetch = origFetch;
 }
 
+// 回归校验：已落盘 expected 为数组的历史用例不会导致 lint() 崩溃，applyPatch 统一存为字符串
+const { lint, applyPatch } = await import('../artifacts.js');
+const arrayCase = {
+	case_id: 'C-0007',
+	point_id: 'T-0007',
+	steps: ['S1. 打开页面并触发告警'],
+	expected: ['显示红色告警图标', '持续 3s'],
+	basis: 'F-0001'
+};
+const lintErrors = lint([arrayCase], new Set(['T-0007']), new Set(['F-0001']));
+assert.ok(!lintErrors.some((e) => e.code === 'EXPECTED_EMPTY' || e.code === 'LINT_ITEM_ERROR'), 'array expected should not crash lint');
+const patchedDoc = { items: [{ ...arrayCase }] };
+const patched = applyPatch(patchedDoc, 'C-0007', { expected: ['第一行', '第二行'] }, 'cases');
+assert.equal(patched.expected, '第一行\n第二行');
+
 console.log('test-client-build: all assertions passed');

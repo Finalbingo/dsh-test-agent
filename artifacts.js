@@ -559,6 +559,7 @@ const signalName = () => new RegExp(`(?:${signalPrefixes().map((p) => p.replace(
 const MESSAGE_REF = /\(0x[0-9A-Fa-f]+(?:\/\d+)?\)|0x[0-9A-Fa-f]+/;
 
 const stripAnchor = (value) => String(value ?? '').replace(/^S\d+(?:[-.]\d+)*\.?\s*/, '').replace(/^\d+[.、)]\s*/, '').trim();
+const expectedText = (value) => (Array.isArray(value) ? value.map((v) => String(v ?? '').trim()).filter(Boolean).join('\n') : String(value ?? '').trim());
 
 /** A single step copied from the point's action is not an expanded case. */
 export function isPointCopy(item, point) {
@@ -566,7 +567,7 @@ export function isPointCopy(item, point) {
 	const steps = item.steps || [];
 	return steps.length === 1
 		&& stripAnchor(steps[0]) === stripAnchor(point.action)
-		&& stripAnchor(item.expected) === stripAnchor(point.expected);
+		&& stripAnchor(expectedText(item.expected)) === stripAnchor(expectedText(point.expected));
 }
 
 export function lint(cases, pointIds, factIds, pointById = null) {
@@ -575,17 +576,19 @@ export function lint(cases, pointIds, factIds, pointById = null) {
 	for (const item of cases) idCount.set(item.case_id, (idCount.get(item.case_id) || 0) + 1);
 	cases.forEach((item, index) => {
 		const at = `cases[${index}]`;
-		if (idCount.get(item.case_id) > 1) errors.push({ at, code: 'DUPLICATE_CASE_ID', message: `用例编号重复：${item.case_id}`, severity: 'error' });
-		if (!pointIds.has(item.point_id)) errors.push({ at, code: 'POINT_MISSING', message: `来源测试点不存在：${item.point_id}`, severity: 'error' });
-		if (!item.expected || item.expected.trim() === '') {
-			// 全部延期时不能说「缺少预期结果」就算完：要列出延期了哪些义务，否则看不出测试义务去哪了。
-			const deferred = (item.deferred_items || []).map((entry) => `${entry.object}：${entry.unresolved || entry.target}`).filter(Boolean);
-			errors.push({
-				at, code: deferred.length ? 'ALL_ASSERTIONS_DEFERRED' : 'EXPECTED_EMPTY',
-				message: deferred.length ? `本例已无可执行判据，全部义务延期：${deferred.join('；')}` : '缺少预期结果',
-				severity: 'error'
-			});
-		}
+		try {
+			const expText = expectedText(item.expected);
+			if (idCount.get(item.case_id) > 1) errors.push({ at, code: 'DUPLICATE_CASE_ID', message: `用例编号重复：${item.case_id}`, severity: 'error' });
+			if (!pointIds.has(item.point_id)) errors.push({ at, code: 'POINT_MISSING', message: `来源测试点不存在：${item.point_id}`, severity: 'error' });
+			if (!expText) {
+				// 全部延期时不能说「缺少预期结果」就算完：要列出延期了哪些义务，否则看不出测试义务去哪了。
+				const deferred = (item.deferred_items || []).map((entry) => `${entry.object}：${entry.unresolved || entry.target}`).filter(Boolean);
+				errors.push({
+					at, code: deferred.length ? 'ALL_ASSERTIONS_DEFERRED' : 'EXPECTED_EMPTY',
+					message: deferred.length ? `本例已无可执行判据，全部义务延期：${deferred.join('；')}` : '缺少预期结果',
+					severity: 'error'
+				});
+			}
 		if (strings(item.steps).length === 0) errors.push({ at, code: 'STEPS_EMPTY', message: '缺少测试步骤', severity: 'error' });
 		const point = pointById?.get?.(item.point_id);
 		if (isPointCopy(item, point)) errors.push({ at, code: 'POINT_COPY', message: '用例把测试点动作复制成唯一步骤、预期原样照抄，未展开为可执行操作与逐项判据', severity: 'error' });
@@ -627,20 +630,28 @@ export function lint(cases, pointIds, factIds, pointById = null) {
 		for (const ref of refs) {
 			if (ref.startsWith('F-') && factIds.size > 0 && !factIds.has(ref)) errors.push({ at, code: 'FACT_MISSING', message: `引用了不存在的事实：${ref}`, severity: 'error' });
 		}
-		const text = `${(item.steps || []).join(' ')} ${item.expected || ''}`;
-		if (signalName().test(text) && !MESSAGE_REF.test(text)) {
-			errors.push({ at, code: 'SIGNAL_NOT_SPECIFIC', message: '提到了信号，但没有报文 ID(0x..) 或具体取值，无法照做', severity: 'warning' });
-		}
-		for (const match of text.matchAll(/[【\[]([^】\]]{2,16})[】\]]/g)) {
-			const name = match[1];
-			const bound = (item.controls || []).some((entry) => entry.name === name || entry.name.includes(name) || name.includes(entry.name));
-			if (!bound) errors.push({ at, code: 'UNBOUND_CONTROL', message: `控件未绑定：${name}`, severity: 'warning' });
-		}
-		if (Array.isArray(item.signals) && item.signals.length === 0 && /[A-Z][A-Za-z0-9_]{4,}/.test(text)) {
-			errors.push({ at, code: 'UNBOUND_SIGNAL', message: '步骤或预期提到了信号，但没有已绑定的信号', severity: 'warning' });
-		}
-		if (item.steps && item.steps.length === 1 && /验证|检查/.test(item.steps[0]) && !/点击|操作|发送|注入|切换|进入/.test(item.steps[0])) {
-			errors.push({ at, code: 'STEP_NOT_OPERABLE', message: '步骤只有"验证/检查"，不可执行', severity: 'error' });
+			const text = `${strings(item.steps).join(' ')} ${expText}`;
+			if (signalName().test(text) && !MESSAGE_REF.test(text)) {
+				errors.push({ at, code: 'SIGNAL_NOT_SPECIFIC', message: '提到了信号，但没有报文 ID(0x..) 或具体取值，无法照做', severity: 'warning' });
+			}
+			for (const match of text.matchAll(/[【\[]([^】\]]{2,16})[】\]]/g)) {
+				const name = match[1];
+				const bound = (item.controls || []).some((entry) => entry.name === name || entry.name.includes(name) || name.includes(entry.name));
+				if (!bound) errors.push({ at, code: 'UNBOUND_CONTROL', message: `控件未绑定：${name}`, severity: 'warning' });
+			}
+			if (Array.isArray(item.signals) && item.signals.length === 0 && /[A-Z][A-Za-z0-9_]{4,}/.test(text)) {
+				errors.push({ at, code: 'UNBOUND_SIGNAL', message: '步骤或预期提到了信号，但没有已绑定的信号', severity: 'warning' });
+			}
+			if (item.steps && item.steps.length === 1 && /验证|检查/.test(item.steps[0]) && !/点击|操作|发送|注入|切换|进入/.test(item.steps[0])) {
+				errors.push({ at, code: 'STEP_NOT_OPERABLE', message: '步骤只有"验证/检查"，不可执行', severity: 'error' });
+			}
+		} catch (error) {
+			errors.push({
+				at,
+				code: 'LINT_ITEM_ERROR',
+				message: `单条校验异常（${item?.case_id || index}）：${error instanceof Error ? error.message : String(error)}`,
+				severity: 'error'
+			});
 		}
 	});
 	return errors;
@@ -1020,7 +1031,8 @@ export function applyPatch(document, id, patch, kind) {
 	for (const key of Object.keys(patch)) {
 		if (!allowed.includes(key)) continue;
 		const value = key === 'fact_refs' ? [...new Set(strings(patch[key]).map(text).filter(Boolean))]
-			: key === 'transition_ref' ? text(patch[key]) : patch[key];
+			: key === 'transition_ref' ? text(patch[key])
+				: key === 'expected' ? expectedText(patch[key]) : patch[key];
 		if (kind === 'points' && next.contract_refs?.length && contractFields.includes(key) && digestOf(value) !== digestOf(next[key] ?? '')) {
 			throw new Error('请在 ECSM 的需求合同中修正场景或来源，再冻结并生成测试点');
 		}

@@ -2899,27 +2899,35 @@ export function apply(ctx, config) {
 					model.provider, model.model, instructions, skillDigests()[STAGE_SKILLS[kind]], selected.map((item) => item.feature_id)]);
 				const cacheDir = path.join(root, 'artifacts', projectId, currentModule(), 'contract-drafts', inputDigest);
 				await fs.mkdir(cacheDir, { recursive: true });
-				for (const [index, feature] of selected.entries()) {
-					send('phase', { step: index + 1, total: selected.length, label: '整理需求 · ' + feature.name });
+				const contractTasks = [];
+				for (const feature of selected) {
 					const source = feature.fact_refs.map((id) => factById.get(id)).filter(Boolean);
 					if (!source.length) continue;
-					for (const batch of chunk(source, 25)) {
-						const cache = path.join(cacheDir, digestOf([feature.feature_id, batch]) + '.json');
-						let raw = await fs.readFile(cache, 'utf8').then(JSON.parse).catch(() => null);
-						const boundCtx = bindingsFor(batch);
-						const contextLines = [
-							boundCtx.controls.length ? '已确认控件参考：' + JSON.stringify(boundCtx.controls) : '',
-							boundCtx.signals.length ? '已确认信号参考（含方向与枚举，不得把反馈当请求）：' + JSON.stringify(boundCtx.signals) : ''
-						].filter(Boolean).join('\n');
-						if (!raw) raw = parseJson(await author(model,
-							'将下面功能「' + feature.name + '」的事实拆成独立、可观察的需求合同（一条合同对应一个独立的前置条件+触发/事件+可观察预期分支；相反初态、不同入口、不同反馈/异常分支拆开，同一触发下的多个同时结果保留在同一合同）。\n'
-							+ '逐一保留来源 fact_refs；条件、预期无法确定时留空，不编造。只用给出的事实与已确认参考。\n'
-							+ '输出 JSON：{"contracts":[{"title":"","trigger":"","condition":"","expected":"","fact_refs":[],"rule_ids":[]}]}。可用测试方法编号：'
-							+ JSON.stringify(methods) + (contextLines ? '\n' + contextLines : '') + '\n' + JSON.stringify(batch), 6000));
-						if (!Array.isArray(raw?.contracts)) throw new Error('未得到有效的合同草稿，重试时会复用已完成批次');
-						const staged = cache + '.' + crypto.randomUUID();
-						await fs.writeFile(staged, JSON.stringify(raw));
-						await fs.rename(staged, cache);
+					for (const batch of chunk(source, 25)) contractTasks.push({ feature, batch });
+				}
+				const genConcurrency = Math.max(1, Math.min(6, Math.round(Number(body.concurrency) || 4)));
+				await runPool(contractTasks, genConcurrency, async ({ feature, batch }, index) => {
+					send('phase', { step: index + 1, total: contractTasks.length, label: '整理需求 · ' + feature.name });
+					const cache = path.join(cacheDir, digestOf([feature.feature_id, batch]) + '.json');
+					let raw = await fs.readFile(cache, 'utf8').then(JSON.parse).catch(() => null);
+					const boundCtx = bindingsFor(batch);
+					const contextLines = [
+						boundCtx.controls.length ? '已确认控件参考：' + JSON.stringify(boundCtx.controls) : '',
+						boundCtx.signals.length ? '已确认信号参考（含方向与枚举，不得把反馈当请求）：' + JSON.stringify(boundCtx.signals) : ''
+					].filter(Boolean).join('\n');
+					if (!raw) raw = parseJson(await author(model,
+						'将下面功能「' + feature.name + '」的事实拆成独立、可观察的需求合同（一条合同对应一个独立的前置条件+触发/事件+可观察预期分支；相反初态、不同入口、不同反馈/异常分支拆开，同一触发下的多个同时结果保留在同一合同）。\n'
+						+ '逐一保留来源 fact_refs；条件、预期无法确定时留空，不编造。只用给出的事实与已确认参考。\n'
+						+ '输出 JSON：{"contracts":[{"title":"","trigger":"","condition":"","expected":"","fact_refs":[],"rule_ids":[]}]}。可用测试方法编号：'
+						+ JSON.stringify(methods) + (contextLines ? '\n' + contextLines : '') + '\n' + JSON.stringify(batch), 6000));
+					if (!Array.isArray(raw?.contracts)) throw new Error('未得到有效的合同草稿，重试时会复用已完成批次');
+					const staged = cache + '.' + crypto.randomUUID();
+					await fs.writeFile(staged, JSON.stringify(raw));
+					await fs.rename(staged, cache);
+					return { feature, batch, raw };
+				}, {
+					shouldStop: () => aborted || isRunPaused(),
+					onResult: ({ feature, batch, raw }) => {
 						const valid = new Set(batch.map((item) => item.fact_id));
 						for (const entry of raw.contracts) {
 							if (!entry?.title || !entry.fact_refs?.length || !Array.isArray(entry.fact_refs) || !entry.fact_refs.every((id) => valid.has(id))) continue;
@@ -2927,9 +2935,9 @@ export function apply(ctx, config) {
 							const duplicate = items.some((prior) => ['feature_id', 'title', 'trigger', 'condition', 'expected'].every((key) => prior[key] === item[key]));
 							if (!duplicate) items.push(item);
 						}
+						send('artifact.updated', { kind: 'contracts', count: items.length - doc.items.length });
 					}
-					send('artifact.updated', { kind: 'contracts', count: items.length - doc.items.length });
-				}
+				});
 				const unlock = await acquireLock(root, moduleLockKey(projectId));
 				try {
 					assertWritable(projectId);
@@ -3175,21 +3183,27 @@ export function apply(ctx, config) {
 				const priorIds = new Map(current.items.map((item) => [item.name, item.feature_id]));
 				const allocated = new Set(current.items.map((item) => item.feature_id));
 				let serial = Math.max(0, ...current.items.map((item) => Number(/^FTR_(\d+)$/.exec(item.feature_id)?.[1] || 0))) + 1;
-				for (let index = 0; index < batches.length; index += 1) {
+				const genConcurrency = Math.max(1, Math.min(6, Math.round(Number(body.concurrency) || 4)));
+				await runPool(batches, genConcurrency, async (batch, index) => {
 					send('phase', { step: index + 1, total: batches.length, label: `归并功能点 ${index + 1}/${batches.length}` });
-					const rawText = await author(model, featurePrompt(batches[index], projectInfo.name));
-					const added = mergeFeatures(items, parseJson(rawText), factIds);
-					for (const feature of added) {
-						let id = priorIds.get(feature.name);
-						while (!id) {
-							const candidate = prefix + '_' + String(serial++).padStart(3, '0');
-							if (!allocated.has(candidate)) id = candidate;
+					const rawText = await author(model, featurePrompt(batch, projectInfo.name));
+					return parseJson(rawText);
+				}, {
+					shouldStop: () => aborted || isRunPaused(),
+					onResult: (parsed) => {
+						const added = mergeFeatures(items, parsed, factIds);
+						for (const feature of added) {
+							let id = priorIds.get(feature.name);
+							while (!id) {
+								const candidate = prefix + '_' + String(serial++).padStart(3, '0');
+								if (!allocated.has(candidate)) id = candidate;
+							}
+							allocated.add(id);
+							items.push({ ...feature, feature_id: id });
 						}
-						allocated.add(id);
-						items.push({ ...feature, feature_id: id });
+						send('artifact.updated', { kind: 'features', count: items.length });
 					}
-					send('artifact.updated', { kind: 'features', count: items.length });
-				}
+				});
 				const unlock = await acquireLock(root, moduleLockKey(projectId));
 				let saved;
 				try {
@@ -3230,20 +3244,25 @@ export function apply(ctx, config) {
 					insufficient_evidence: eligibility.insufficient_evidence.length
 				});
 				const batches = chunk(eligibleFeatures, 6).slice(0, MAX_BATCHES);
+				const stateFeatures = batches.flat();
 				let items = replaceStates && !redo.size ? [] : current.items.filter((item) => !redo.has(item.feature_id));
-				for (let index = 0; index < batches.length; index += 1) {
-					send('phase', { step: index + 1, total: batches.length, label: `推导状态机 ${index + 1}/${batches.length}` });
-					for (const feature of batches[index]) {
-						const decision = decisions.get(feature.feature_id);
-						const prompt = statePrompt(feature, facts.items, bindings.items);
-						const rawText = await author(model, decision ? prompt + '\n人工确认的触发条件：' + JSON.stringify(decision) : prompt, 3000);
-						const machine = mergeStates(feature, parseJson(rawText), facts.items, bindings.items);
-						if (decision) machine.human_decision = decision;
-						machine.issues = validateState(machine);
+				const genConcurrency = Math.max(1, Math.min(6, Math.round(Number(body.concurrency) || 4)));
+				await runPool(stateFeatures, genConcurrency, async (feature, index) => {
+					send('phase', { step: index + 1, total: stateFeatures.length, label: `推导状态机 ${index + 1}/${stateFeatures.length}` });
+					const decision = decisions.get(feature.feature_id);
+					const prompt = statePrompt(feature, facts.items, bindings.items);
+					const rawText = await author(model, decision ? prompt + '\n人工确认的触发条件：' + JSON.stringify(decision) : prompt, 3000);
+					const machine = mergeStates(feature, parseJson(rawText), facts.items, bindings.items);
+					if (decision) machine.human_decision = decision;
+					machine.issues = validateState(machine);
+					return machine;
+				}, {
+					shouldStop: () => aborted || isRunPaused(),
+					onResult: (machine) => {
 						items.push(machine);
 						send('artifact.updated', { kind: 'states', count: items.length });
 					}
-				}
+				});
 				const priorDiag = (!replaceStates || redo.size) && current.diagnostics ? current.diagnostics : { generated: [], skipped_static: [], insufficient_evidence: [] };
 				const keepPrior = (list) => (Array.isArray(list) ? list : []).filter((entry) => !redo.has(entry.feature_id) && !pending.some((p) => p.feature_id === entry.feature_id));
 				const diagnostics = {

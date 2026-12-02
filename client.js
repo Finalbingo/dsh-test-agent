@@ -2661,7 +2661,7 @@ function TestingStep() {
 					priority: draft.priority,
 					precondition: draft.precondition,
 					steps: String(draft.steps || '').split('\n').map((s) => s.trim()).filter(Boolean),
-					expected: String(draft.expected || '').split('\n').map((s) => s.trim()).filter(Boolean),
+					expected: String(draft.expected || '').trim(),
 					signals: String(draft.signals || '').split(/[,，\n]/).map((s) => s.trim()).filter(Boolean),
 					basis: draft.basis,
 					prepare_detail: draft.prepare_detail,
