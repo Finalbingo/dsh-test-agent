@@ -2432,12 +2432,6 @@ function RequirementsStep() {
 			h('div', { className: 'cts-section-head' },
 				h('h2', { className: 'cts-h2' }, '需求核对与基线冻结'),
 				h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
-					facts.length > 0 ? h('button', { type: 'button', className: 'cts-btn', disabled: !canEdit || busy === 'suggest', onClick: handleSuggestBindings },
-						busy === 'suggest' ? '匹配中…' : '建议信号绑定'
-					) : null,
-					facts.length > 0 ? h('button', { type: 'button', className: 'cts-btn', disabled: !canEdit, onClick: () => handleGenerateStage('states', '推导状态机', 'states') },
-						states.length ? '重推状态机' : '推导状态机'
-					) : null,
 					features.length > 0 && contracts.length > 0 ? h('button', {
 						type: 'button', className: 'cts-btn',
 						disabled: !canEdit || !facts.length || !features.length || busy === 'freeze',
@@ -2452,41 +2446,51 @@ function RequirementsStep() {
 				)
 			),
 
-			h('div', { className: 'cts-panel', style: { padding: '8px 14px', marginBottom: 14, display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', fontSize: 12 } },
-				h('span', { className: `cts-badge ${facts.length ? 'pass' : 'warn'}`, style: { cursor: 'pointer' }, onClick: () => setTab('facts') }, `① 事实 (${facts.length})`),
-				h('span', { style: { color: 'var(--ink-secondary)' } }, '→'),
-				h('span', { className: `cts-badge ${features.length ? 'pass' : 'warn'}`, style: { cursor: 'pointer' }, onClick: () => setTab('features') }, `② 功能 (${features.length})`),
-				h('span', { style: { color: 'var(--ink-secondary)' } }, '→'),
-				h('span', { className: `cts-badge ${bindings.length ? 'pass' : ''}`, style: { cursor: 'pointer' }, onClick: () => setTab('bindings') }, `③ 信号绑定 (${bindings.length})`),
-				h('span', { style: { color: 'var(--ink-secondary)' } }, '→'),
-				h('span', { className: `cts-badge ${states.length ? 'pass' : ''}`, style: { cursor: 'pointer' }, onClick: () => setTab('states') }, `④ 状态机 (${states.length})`),
-				h('span', { style: { color: 'var(--ink-secondary)' } }, '→'),
-				h('span', { className: `cts-badge ${contracts.length && !unapprovedContracts ? 'pass' : 'warn'}`, style: { cursor: 'pointer' }, onClick: () => setTab('contracts') }, `⑤ 合同 (${contracts.length})`),
-				h('span', { style: { marginLeft: 'auto', display: 'inline-flex', gap: 6 } },
-					facts.length > 0 ? h('button', { type: 'button', className: 'cts-btn sm', disabled: !canEdit, onClick: () => handleGenerateStage('facts', '重抽产品事实', 'facts') }, '重抽事实') : null,
-					facts.length > 0 ? h('button', { type: 'button', className: 'cts-btn sm', disabled: !canEdit, onClick: () => handleGenerateStage('features', '重归纳功能点', 'features') }, '重归纳功能') : null,
-					features.length > 0 ? h('button', { type: 'button', className: 'cts-btn sm', disabled: !canEdit, onClick: () => handleGenerateStage('contracts', '重生成需求合同', 'contracts') }, '重生成合同') : null
+			h('div', { className: 'cts-panel', style: { padding: '8px 12px', marginBottom: 12, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', fontSize: 12 } },
+				[
+					{ key: 'facts', label: `① 事实 (${facts.length})`, tone: facts.length ? 'pass' : 'warn' },
+					{ key: 'features', label: `② 功能 (${features.length})`, tone: features.length ? 'pass' : 'warn' },
+					{ key: 'bindings', label: `③ 信号绑定 (${bindings.length})`, tone: bindings.length ? 'pass' : '' },
+					{ key: 'states', label: `④ 状态机 (${states.length})`, tone: states.length ? 'pass' : '' },
+					{ key: 'contracts', label: `⑤ 需求合同 (${contracts.length})`, tone: contracts.length && !unapprovedContracts ? 'pass' : 'warn' }
+				].map((step, idx) => h(React.Fragment, { key: step.key },
+					idx > 0 ? h('span', { style: { color: 'var(--ink-secondary)' } }, '→') : null,
+					h('button', {
+						type: 'button',
+						className: `cts-btn sm${tab === step.key ? ' primary' : ''}`,
+						onClick: () => { setTab(step.key); setSelected(null); setEditingContractId(''); }
+					},
+						h('span', { className: `cts-badge ${step.tone}`, style: tab === step.key ? { background: 'rgba(255,255,255,0.2)', color: '#fff', borderColor: 'transparent' } : undefined }, step.label)
+					)
+				)),
+				h('span', { style: { width: 1, height: 18, background: 'var(--border-hair)', margin: '0 4px' } }),
+				h('button', {
+					type: 'button',
+					className: `cts-btn sm${tab === 'questions' ? ' primary' : ''}`,
+					onClick: () => { setTab('questions'); setSelected(null); setEditingContractId(''); }
+				},
+					h('span', {
+						className: `cts-badge ${(openConflicts + pendingQuestions) ? 'warn' : 'pass'}`,
+						style: tab === 'questions' ? { background: 'rgba(255,255,255,0.2)', color: '#fff', borderColor: 'transparent' } : undefined
+					}, `⚠ 冲突与问题 (${issueAndQuestions.length})`)
 				)
 			),
 
 			h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, gap: 10, flexWrap: 'wrap' } },
-				h('div', { className: 'cts-subtabs', style: { flexWrap: 'wrap' } },
-					h('button', { type: 'button', className: `cts-subtab${tab === 'contracts' ? ' active' : ''}`, onClick: () => { setTab('contracts'); setSelected(null); setEditingContractId(''); } }, `需求合同 (${contracts.length})`),
-					h('button', { type: 'button', className: `cts-subtab${tab === 'questions' ? ' active' : ''}`, onClick: () => { setTab('questions'); setSelected(null); } }, `冲突与问题 (${issueAndQuestions.length})`),
-					h('button', { type: 'button', className: `cts-subtab${tab === 'facts' ? ' active' : ''}`, onClick: () => { setTab('facts'); setSelected(null); } }, `事实 (${facts.length})`),
-					h('button', { type: 'button', className: `cts-subtab${tab === 'features' ? ' active' : ''}`, onClick: () => { setTab('features'); setSelected(null); } }, `功能 (${features.length})`),
-					h('button', { type: 'button', className: `cts-subtab${tab === 'bindings' ? ' active' : ''}`, onClick: () => { setTab('bindings'); setSelected(null); } }, `信号绑定 (${bindings.length})`),
-					h('button', { type: 'button', className: `cts-subtab${tab === 'states' ? ' active' : ''}`, onClick: () => { setTab('states'); setSelected(null); } }, `状态机 (${states.length})`)
-				),
 				h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+					tab === 'facts' && facts.length > 0 ? h('button', { type: 'button', className: 'cts-btn sm', disabled: !canEdit, onClick: () => handleGenerateStage('facts', '重抽产品事实', 'facts') }, '重抽事实') : null,
+					tab === 'features' && facts.length > 0 ? h('button', { type: 'button', className: 'cts-btn sm', disabled: !canEdit, onClick: () => handleGenerateStage('features', '重归纳功能点', 'features') }, '重归纳功能') : null,
+					tab === 'bindings' && facts.length > 0 ? h('button', { type: 'button', className: 'cts-btn sm', disabled: !canEdit || busy === 'suggest', onClick: handleSuggestBindings }, busy === 'suggest' ? '匹配中…' : '建议信号绑定') : null,
+					tab === 'states' && facts.length > 0 ? h('button', { type: 'button', className: 'cts-btn sm', disabled: !canEdit, onClick: () => handleGenerateStage('states', '推导状态机', 'states') }, states.length ? '重推状态机' : '推导状态机') : null,
+					tab === 'contracts' && features.length > 0 ? h('button', { type: 'button', className: 'cts-btn sm', disabled: !canEdit, onClick: () => handleGenerateStage('contracts', '重生成需求合同', 'contracts') }, '重生成合同') : null,
 					tab === 'contracts' ? h('select', { className: 'cts-select', style: { width: 170 }, value: contractFilter, onChange: (e) => setContractFilter(e.target.value) },
 						h('option', { value: 'all' }, `全部合同 (${contracts.length})`),
 						h('option', { value: 'incomplete' }, `缺必填项 (${incompleteContracts.length})`),
 						h('option', { value: 'draft' }, `待确认 (${unapprovedContracts})`),
 						h('option', { value: 'approved' }, `已批准 (${contracts.length - unapprovedContracts})`)
-					) : null,
-					h('input', { className: 'cts-input', style: { width: 200 }, value: search, onChange: (e) => setSearch(e.target.value), placeholder: '搜索编号 / 标题 / 动作…' })
-				)
+					) : null
+				),
+				h('input', { className: 'cts-input', style: { width: 220 }, value: search, onChange: (e) => setSearch(e.target.value), placeholder: '搜索编号 / 标题 / 动作…' })
 			),
 
 			loading ? h('div', { className: 'cts-panel', style: { padding: 16 } }, h('div', { className: 'cts-skeleton', style: { height: 140 } }))
