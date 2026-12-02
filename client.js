@@ -2604,6 +2604,8 @@ function TestingStep() {
 	// 完整编辑态（同时支持用例与测试点全字段编辑）
 	const [editingId, setEditingId] = React.useState('');
 	const [draft, setDraft] = React.useState({});
+	const [deferOpen, setDeferOpen] = React.useState(false);
+	const [deferDraft, setDeferDraft] = React.useState({ reason: '', owner: '', reviewer: '测试工程师', impact: '' });
 
 	// UI 视觉配图候选 & 控件搜索
 	const [imgCandidates, setImgCandidates] = React.useState([]);
@@ -2888,10 +2890,48 @@ function TestingStep() {
 	const handleDecision = async (kind, id, decision) => {
 		setBusy(id);
 		try {
-			await apiCall(decision === 'approve' ? 'artifact.approve' : 'artifact.reject', { project: projectId, module: moduleId, kind, id });
+			const payload = { project: projectId, module: moduleId, kind, id };
+			if (kind === 'cases' && decision === 'approve') {
+				payload.human_signoff = true;
+				payload.reviewer = '测试工程师';
+				payload.comment = '在线人工复核通过';
+			}
+			await apiCall(decision === 'approve' ? 'artifact.approve' : 'artifact.reject', payload);
 			await loadAll();
 			await refreshWorkbench();
-			notify(decision === 'approve' ? '已批准' : '已驳回', 'pass');
+			notify(decision === 'approve' ? (kind === 'cases' ? '已记录评审并批准' : '已批准') : '已驳回', 'pass');
+		} catch (e) {
+			notify(e.message, 'fail');
+		} finally {
+			setBusy('');
+		}
+	};
+
+	const handleSaveDeferral = async (pointItem) => {
+		const reason = String(deferDraft.reason || '').trim();
+		const owner = String(deferDraft.owner || '').trim();
+		const reviewer = String(deferDraft.reviewer || '').trim();
+		if (!reason || !owner || !reviewer) {
+			notify('请填写延期原因、责任人和评审人', 'warn');
+			return;
+		}
+		setBusy(`defer-${pointItem.point_id}`);
+		try {
+			await apiCall('deferral.save', {
+				project: projectId,
+				module: moduleId,
+				point_id: pointItem.point_id,
+				outline_digest: outlineView?.digest || '',
+				reason,
+				owner,
+				reviewer,
+				impact: String(deferDraft.impact || '').trim()
+			});
+			setDeferOpen(false);
+			setDeferDraft({ reason: '', owner: '', reviewer: '测试工程师', impact: '' });
+			await loadAll();
+			await refreshWorkbench();
+			notify(`已为 ${pointItem.point_id} 登记正式延期`, 'pass');
 		} catch (e) {
 			notify(e.message, 'fail');
 		} finally {
@@ -3284,6 +3324,33 @@ function TestingStep() {
 			item.source?.quote ? h('div', { style: { border: '1px solid var(--border-hair)', padding: 8, background: 'var(--bg-canvas)', fontSize: 12 } },
 				h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block', marginBottom: 4 } }, '原文摘录'),
 				item.source.quote
+			) : null,
+			canEdit && item.review_status === 'approved' && outlineView?.digest ? h('div', { style: { borderTop: '1px solid var(--border-hair)', paddingTop: 10, display: 'flex', flexDirection: 'column', gap: 8 } },
+				h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
+					h('span', { style: { fontSize: 11.5, color: 'var(--ink-secondary)' } }, '若因台架能力或需求缺口暂无法生成用例，可登记正式延期裁决'),
+					h('button', { type: 'button', className: 'cts-btn sm', onClick: () => setDeferOpen((v) => !v) }, deferOpen ? '收起延期 ▲' : '登记正式延期 ▼')
+				),
+				deferOpen ? h('div', { style: { border: '1px solid var(--border-hair)', background: 'var(--bg-canvas)', padding: 10, display: 'flex', flexDirection: 'column', gap: 8 } },
+					h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '延期原因 *'),
+					h('textarea', { className: 'cts-textarea', value: deferDraft.reason, placeholder: '例如：PRD 未给出超时阈值且 DBC 接收节点待确认', onChange: (e) => setDeferDraft({ ...deferDraft, reason: e.target.value }) }),
+					h('div', { style: { display: 'flex', gap: 8 } },
+						h('div', { style: { flex: 1 } },
+							h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '责任人 *'),
+							h('input', { className: 'cts-input', value: deferDraft.owner, placeholder: '例如：系统/台架负责人', onChange: (e) => setDeferDraft({ ...deferDraft, owner: e.target.value }) })
+						),
+						h('div', { style: { flex: 1 } },
+							h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '评审人 *'),
+							h('input', { className: 'cts-input', value: deferDraft.reviewer, onChange: (e) => setDeferDraft({ ...deferDraft, reviewer: e.target.value }) })
+						)
+					),
+					h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '影响范围（选填）'),
+					h('input', { className: 'cts-input', value: deferDraft.impact, placeholder: '例如：仅影响超时保持分支，不影响正常车速显示', onChange: (e) => setDeferDraft({ ...deferDraft, impact: e.target.value }) }),
+					h('button', {
+						type: 'button', className: 'cts-btn sm primary',
+						disabled: busy === `defer-${item.point_id}`,
+						onClick: () => handleSaveDeferral(item)
+					}, busy === `defer-${item.point_id}` ? '提交中…' : '确认登记正式延期')
+				) : null
 			) : null
 		);
 	};
@@ -3534,6 +3601,7 @@ function TestingStep() {
 											onClick: () => {
 												setActiveItem(item);
 												setEditingId('');
+												setDeferOpen(false);
 												setActiveAnchor(null);
 												setImgCandidates([]);
 												setCtrlHits([]);
@@ -3598,7 +3666,7 @@ function TestingStep() {
 										editingId ? '取消编辑' : '编辑'
 									),
 									h('button', { type: 'button', className: 'cts-btn sm', disabled: busy.startsWith('regen-'), onClick: () => handleRegenerate(tab, tab === 'points' ? activeItem.point_id : activeItem.case_id) }, '重写'),
-									h('button', { type: 'button', className: 'cts-btn sm primary', disabled: busy === (tab === 'points' ? activeItem.point_id : activeItem.case_id), onClick: () => handleDecision(tab, tab === 'points' ? activeItem.point_id : activeItem.case_id, 'approve') }, '批准')
+									h('button', { type: 'button', className: 'cts-btn sm primary', disabled: busy === (tab === 'points' ? activeItem.point_id : activeItem.case_id), onClick: () => handleDecision(tab, tab === 'points' ? activeItem.point_id : activeItem.case_id, 'approve') }, tab === 'cases' ? '评审并批准' : '批准')
 								) : null
 							),
 							h('div', { className: 'cts-inspector-body' },
