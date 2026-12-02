@@ -1809,6 +1809,7 @@ function RequirementsStep() {
 
 	const [loading, setLoading] = React.useState(false);
 	const [busy, setBusy] = React.useState('');
+	const pendingFocusContractRef = React.useRef('');
 
 	const loadAll = React.useCallback(async () => {
 		if (!projectId) return;
@@ -1826,7 +1827,21 @@ function RequirementsStep() {
 			setQuestions(toArray(qRes?.document?.items || qRes?.items));
 			setConflicts(toArray(cRes?.items));
 			setBindings(toArray(bRes?.document?.items || bRes?.items));
+			let focusId = '';
+			try {
+				focusId = sessionStorage.getItem('cts.nb.focusContract') || '';
+				if (focusId) sessionStorage.removeItem('cts.nb.focusContract');
+			} catch {}
+			if (focusId) {
+				pendingFocusContractRef.current = focusId;
+				setTab('contracts');
+				setContractFilter('all');
+				setSearch(focusId);
+			}
 			setSelected((prev) => {
+				if (focusId) {
+					return toArray(ecsmRes?.model?.inputs?.contracts?.items).find((x) => x.contract_id === focusId) || null;
+				}
 				if (!prev) return null;
 				if (prev.contract_id) {
 					return toArray(ecsmRes?.model?.inputs?.contracts?.items).find((x) => x.contract_id === prev.contract_id) || null;
@@ -1843,8 +1858,17 @@ function RequirementsStep() {
 	React.useEffect(() => { loadAll(); }, [loadAll, revision]);
 	React.useEffect(() => {
 		setPage(1);
-		setSelected(null);
 		setEditingContractId('');
+		if (pendingFocusContractRef.current) {
+			const targetId = pendingFocusContractRef.current;
+			pendingFocusContractRef.current = '';
+			const found = toArray(ecsmData?.model?.inputs?.contracts?.items).find((x) => x.contract_id === targetId);
+			if (found) {
+				setSelected(found);
+				return;
+			}
+		}
+		setSelected(null);
 	}, [tab, contractFilter, search]);
 
 	const contracts = toArray(ecsmData?.model?.inputs?.contracts?.items);
@@ -2659,17 +2683,20 @@ function TestingStep() {
 		if (!editingId) return;
 		setBusy('saveEdit');
 		try {
+			const isContractDerived = tab === 'points' && toArray(activeItem?.contract_refs).length > 0;
 			const patch = tab === 'points'
-				? {
-					requirement: draft.requirement,
-					condition: draft.condition,
-					action: draft.action,
-					expected: draft.expected,
-					priority: draft.priority,
-					type: draft.type,
-					transition_ref: draft.transition_ref,
-					fact_refs: String(draft.fact_refs || '').split(/[,，\n]/).map((s) => s.trim()).filter(Boolean)
-				}
+				? (isContractDerived
+					? { priority: draft.priority, type: draft.type }
+					: {
+						requirement: draft.requirement,
+						condition: draft.condition,
+						action: draft.action,
+						expected: draft.expected,
+						priority: draft.priority,
+						type: draft.type,
+						transition_ref: draft.transition_ref,
+						fact_refs: String(draft.fact_refs || '').split(/[,，\n]/).map((s) => s.trim()).filter(Boolean)
+					})
 				: {
 					title: String(draft.title || '').trim(),
 					priority: draft.priority,
@@ -3202,16 +3229,30 @@ function TestingStep() {
 		);
 	};
 
+	const openUpstreamContract = (contractId) => {
+		if (!contractId) return;
+		try { sessionStorage.setItem('cts.nb.focusContract', contractId); } catch {}
+		navigate('requirements');
+	};
+
 	const renderPointDetails = (item) => {
 		const qualityWarnings = toArray(pointQualityMap[item.point_id]);
+		const contractRefs = toArray(item.contract_refs);
+		const approvalLabel = item.review_status === 'approved'
+			? (item.reviewed_at ? '已人工批准' : '自动/继承批准（建议复核）')
+			: '待评审';
 		return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
 			h('div', { style: { fontWeight: 600, fontSize: 14.5 } }, item.requirement || item.title || item.objective),
 			h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
 				item.priority ? h('span', { className: 'cts-badge accent' }, item.priority) : null,
 				item.type ? h('span', { className: 'cts-badge' }, item.type) : null,
 				item.transition_ref ? h('span', { className: 'cts-badge' }, `状态转移 ${item.transition_ref}`) : null,
-				h('span', { className: `cts-badge ${item.review_status === 'approved' ? 'pass' : 'warn'}` }, item.review_status === 'approved' ? '已批准' : '待评审')
+				h('span', { className: `cts-badge ${item.review_status === 'approved' ? (item.reviewed_at ? 'pass' : 'accent') : 'warn'}` }, approvalLabel)
 			),
+			contractRefs.length ? h('div', { style: { border: '1px solid var(--border-hair)', padding: '8px 10px', background: 'var(--bg-canvas)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+				h('span', { style: { fontSize: 12, color: 'var(--ink-secondary)' } }, `受冻结需求合同 (${contractRefs.join(', ')}) 约束，场景与来源需在上游修订`),
+				h('button', { type: 'button', className: 'cts-btn sm primary', onClick: () => openUpstreamContract(contractRefs[0]) }, '前往需求合同修订 →')
+			) : null,
 			qualityWarnings.length ? h('div', { className: 'cts-badge warn', style: { whiteSpace: 'normal', padding: '6px 8px' } },
 				`质量提示：${qualityWarnings.join(' · ')}`
 			) : null,
@@ -3548,16 +3589,35 @@ function TestingStep() {
 								!activeItem ? h('div', { style: { color: 'var(--ink-secondary)', fontSize: 12.5 } },
 									'点击左侧任意测试点或用例，在此查看全部结构化字段、逐项判据、触发/观察步骤锚点、原文溯源及 UI 配图。'
 								) : editingId ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
-									tab === 'points' ? h(React.Fragment, null,
-										h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '功能'),
-										h('input', { className: 'cts-input', value: draft.requirement || '', onChange: (e) => setDraft({ ...draft, requirement: e.target.value }) }),
-										h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '条件'),
-										h('textarea', { className: 'cts-textarea', value: draft.condition || '', onChange: (e) => setDraft({ ...draft, condition: e.target.value }) }),
-										h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '动作'),
-										h('textarea', { className: 'cts-textarea', value: draft.action || '', onChange: (e) => setDraft({ ...draft, action: e.target.value }) }),
-										h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '预期'),
-										h('textarea', { className: 'cts-textarea', value: draft.expected || '', onChange: (e) => setDraft({ ...draft, expected: e.target.value }) })
-									) : h(React.Fragment, null,
+									tab === 'points' ? (() => {
+										const contractLocked = toArray(activeItem?.contract_refs).length > 0;
+										return h(React.Fragment, null,
+											contractLocked ? h('div', { style: { border: '1px solid var(--state-warn)', padding: '8px 10px', background: 'var(--bg-canvas)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+												h('span', { style: { fontSize: 12, color: 'var(--ink-secondary)' } }, '该测试点派生自已冻结需求合同，仅可改优先级与类型；场景/动作/预期请回上游合同修订。'),
+												h('button', { type: 'button', className: 'cts-btn sm primary', onClick: () => openUpstreamContract(activeItem.contract_refs[0]) }, '前往需求合同修订 →')
+											) : null,
+											h('div', { style: { display: 'flex', gap: 8 } },
+												h('div', { style: { flex: 1 } },
+													h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '优先级'),
+													h('select', { className: 'cts-select', value: draft.priority || 'P1', onChange: (e) => setDraft({ ...draft, priority: e.target.value }) },
+														['P0', 'P1', 'P2', 'P3'].map((p) => h('option', { key: p, value: p }, p))
+													)
+												),
+												h('div', { style: { flex: 1 } },
+													h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '测试类型'),
+													h('input', { className: 'cts-input', value: draft.type || '', onChange: (e) => setDraft({ ...draft, type: e.target.value }) })
+												)
+											),
+											h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, `功能${contractLocked ? '（合同锁定）' : ''}`),
+											h('input', { className: 'cts-input', disabled: contractLocked, value: draft.requirement || '', onChange: (e) => setDraft({ ...draft, requirement: e.target.value }) }),
+											h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, `条件${contractLocked ? '（合同锁定）' : ''}`),
+											h('textarea', { className: 'cts-textarea', disabled: contractLocked, value: draft.condition || '', onChange: (e) => setDraft({ ...draft, condition: e.target.value }) }),
+											h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, `动作${contractLocked ? '（合同锁定）' : ''}`),
+											h('textarea', { className: 'cts-textarea', disabled: contractLocked, value: draft.action || '', onChange: (e) => setDraft({ ...draft, action: e.target.value }) }),
+											h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, `预期${contractLocked ? '（合同锁定）' : ''}`),
+											h('textarea', { className: 'cts-textarea', disabled: contractLocked, value: draft.expected || '', onChange: (e) => setDraft({ ...draft, expected: e.target.value }) })
+										);
+									})() : h(React.Fragment, null,
 										h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '标题'),
 										h('input', { className: 'cts-input', value: draft.title || '', onChange: (e) => setDraft({ ...draft, title: e.target.value }) }),
 										h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '前置条件'),

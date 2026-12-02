@@ -37,6 +37,7 @@ export function RequirementsStep() {
 
 	const [loading, setLoading] = React.useState(false);
 	const [busy, setBusy] = React.useState('');
+	const pendingFocusContractRef = React.useRef('');
 
 	const loadAll = React.useCallback(async () => {
 		if (!projectId) return;
@@ -54,7 +55,21 @@ export function RequirementsStep() {
 			setQuestions(toArray(qRes?.document?.items || qRes?.items));
 			setConflicts(toArray(cRes?.items));
 			setBindings(toArray(bRes?.document?.items || bRes?.items));
+			let focusId = '';
+			try {
+				focusId = sessionStorage.getItem('cts.nb.focusContract') || '';
+				if (focusId) sessionStorage.removeItem('cts.nb.focusContract');
+			} catch {}
+			if (focusId) {
+				pendingFocusContractRef.current = focusId;
+				setTab('contracts');
+				setContractFilter('all');
+				setSearch(focusId);
+			}
 			setSelected((prev) => {
+				if (focusId) {
+					return toArray(ecsmRes?.model?.inputs?.contracts?.items).find((x) => x.contract_id === focusId) || null;
+				}
 				if (!prev) return null;
 				if (prev.contract_id) {
 					return toArray(ecsmRes?.model?.inputs?.contracts?.items).find((x) => x.contract_id === prev.contract_id) || null;
@@ -71,8 +86,17 @@ export function RequirementsStep() {
 	React.useEffect(() => { loadAll(); }, [loadAll, revision]);
 	React.useEffect(() => {
 		setPage(1);
-		setSelected(null);
 		setEditingContractId('');
+		if (pendingFocusContractRef.current) {
+			const targetId = pendingFocusContractRef.current;
+			pendingFocusContractRef.current = '';
+			const found = toArray(ecsmData?.model?.inputs?.contracts?.items).find((x) => x.contract_id === targetId);
+			if (found) {
+				setSelected(found);
+				return;
+			}
+		}
+		setSelected(null);
 	}, [tab, contractFilter, search]);
 
 	const contracts = toArray(ecsmData?.model?.inputs?.contracts?.items);
