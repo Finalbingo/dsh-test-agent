@@ -177,20 +177,6 @@ export function caseVisuals(dataRoot, projectId, projectDir, bindings, allowedMc
 			}
 		}
 		if (figures.length) return stampIds(figures, steps, expected);
-		const signals = related.filter((item) => item.kind === 'signal').map((item) => item.target).slice(0, 6);
-		if (signals.length) {
-			const lines = ['信号定义（来源 DBC）', ...signals.flatMap((signal) => [
-				`${signal.name}   ${signal.message} ${signal.message_id}`,
-				`范围 ${signal.min ?? '—'} ~ ${signal.max ?? '—'} ${signal.unit || ''}   ${signal.source || ''}`
-			])];
-			return [{ name: '信号定义', role: '信号参考', step: 0, file: await make({ lines }) }];
-		}
-		if (steps.length && point?.fact_refs?.length && !missingInterfaceFigures(item).length) {
-			const lines = ['测试点参考 · ' + (point.requirement || point.point_id),
-				'条件 · ' + (point.condition || ''), '动作 · ' + (point.action || ''),
-				'预期 · ' + (point.expected || ''), '来源事实 · ' + point.fact_refs.join('、')];
-			return [{ name: '测试点与来源事实', role: '需求参考', step: 0, file: await make({ lines }) }];
-		}
 		return [];
 	}
 	return { forNode, forPoint, candidates, resolveNode };

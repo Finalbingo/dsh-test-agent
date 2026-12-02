@@ -616,12 +616,36 @@ export function lint(cases, pointIds, factIds, pointById = null) {
 		// 判据里的业务数值必须能在本版原文找到；报文 ID 与信号名里的数字不算业务数值。
 		if (point) {
 			const bare = (value) => String(value || '').replace(/0x[0-9A-Fa-f]+/g, ' ').replace(/[A-Za-z][A-Za-z0-9_]*\d[A-Za-z0-9_]*/g, ' ');
-			const sourceNumbers = new Set([...bare(`${point.source?.quote || ''} ${point.condition || ''} ${(point.expected_items || []).map((entry) => entry.quote).join(' ')}`)
-				.matchAll(/\d+(?:\.\d+)?/g)].map((hit) => hit[0]));
+			const normNum = (v) => {
+				const n = Number(v);
+				return Number.isFinite(n) ? String(n) : String(v);
+			};
+			const pointCorpus = [
+				point.source?.quote || '',
+				point.requirement || '',
+				point.condition || '',
+				point.action || '',
+				expectedText(point.expected),
+				point.recovery || '',
+				...(point.expected_items || []).map((entry) => `${entry.quote || ''} ${entry.target || ''}`)
+			].join(' ');
+			const sourceNumbers = new Set();
+			for (const hit of bare(pointCorpus).matchAll(/\d+(?:\.\d+)?/g)) {
+				sourceNumbers.add(hit[0]);
+				sourceNumbers.add(normNum(hit[0]));
+			}
 			for (const entry of item.expected_items || []) {
-				sourceNumbers.add(String(entry.frames || ''));
-				sourceNumbers.add(String(entry.delay_s || ''));
-				const invented = [...bare(entry.target).matchAll(/\d+(?:\.\d+)?/g)].map((hit) => hit[0]).filter((value) => !sourceNumbers.has(value));
+				if (entry.frames != null && entry.frames !== '') {
+					sourceNumbers.add(String(entry.frames));
+					sourceNumbers.add(normNum(entry.frames));
+				}
+				if (entry.delay_s != null && entry.delay_s !== '') {
+					sourceNumbers.add(String(entry.delay_s));
+					sourceNumbers.add(normNum(entry.delay_s));
+				}
+				const invented = [...bare(entry.target).matchAll(/\d+(?:\.\d+)?/g)]
+					.map((hit) => hit[0])
+					.filter((value) => !sourceNumbers.has(value) && !sourceNumbers.has(normNum(value)));
 				if (invented.length) errors.push({ at: `${at}.expected_items[${entry.id}]`, code: 'NUMBER_UNSUPPORTED', message: `原文无此数值：${invented.join('、')}（目标：${entry.target}）`, severity: 'error' });
 			}
 		}

@@ -2690,7 +2690,8 @@ function TestingStep() {
 				prepare_detail: item.prepare_detail || '',
 				verification: item.verification || '',
 				failure_policy: item.failure_policy || '',
-				restore_steps: toTextLines(item.restore_steps).join('\n')
+				restore_steps: toTextLines(item.restore_steps).join('\n'),
+				expected_items: toArray(item.expected_items).map((entry) => ({ ...entry }))
 			});
 		}
 	};
@@ -2724,7 +2725,8 @@ function TestingStep() {
 					prepare_detail: draft.prepare_detail,
 					verification: draft.verification,
 					failure_policy: draft.failure_policy,
-					restore_steps: String(draft.restore_steps || '').split('\n').map((s) => s.trim()).filter(Boolean)
+					restore_steps: String(draft.restore_steps || '').split('\n').map((s) => s.trim()).filter(Boolean),
+					...(toArray(draft.expected_items).length ? { expected_items: toArray(draft.expected_items) } : {})
 				};
 			await apiCall('artifact.update', { project: projectId, module: moduleId, kind: tab, id: editingId, patch });
 			setEditingId('');
@@ -3110,7 +3112,7 @@ function TestingStep() {
 		const restoreSteps = toTextLines(item.restore_steps);
 		const stepLines = toTextLines(item.steps);
 		const expLines = toTextLines(item.expected);
-		const figures = toArray(item.image_refs);
+		const figures = toArray(item.image_refs).filter((f) => f && f.role !== '信号参考' && f.role !== '需求参考');
 		const isRed = redIds.has(item.case_id);
 		const isYellow = yellowIds.has(item.case_id);
 
@@ -3715,7 +3717,31 @@ function TestingStep() {
 										h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '判定方式'),
 										h('textarea', { className: 'cts-textarea', value: draft.verification || '', onChange: (e) => setDraft({ ...draft, verification: e.target.value }) }),
 										h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '恢复步骤（每行一条）'),
-										h('textarea', { className: 'cts-textarea', value: draft.restore_steps || '', onChange: (e) => setDraft({ ...draft, restore_steps: e.target.value }) })
+										h('textarea', { className: 'cts-textarea', value: draft.restore_steps || '', onChange: (e) => setDraft({ ...draft, restore_steps: e.target.value }) }),
+										toArray(draft.expected_items).length ? h('div', { style: { borderTop: '1px solid var(--border-hair)', paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 8 } },
+											h('div', { style: { fontSize: 11.5, fontWeight: 600, color: 'var(--ink-secondary)' } }, `结构化逐项判据 (${toArray(draft.expected_items).length}) · 审批按此校验并同步文本`),
+											toArray(draft.expected_items).map((entry, idx) => h('div', { key: entry.id || idx, style: { border: '1px solid var(--border-hair)', padding: 8, background: 'var(--bg-canvas)', display: 'flex', flexDirection: 'column', gap: 6 } },
+												h('div', { className: 'font-mono', style: { fontSize: 11, color: 'var(--accent)' } }, `${entry.id || `#${idx + 1}`}${entry.kind ? ` · ${entry.kind}` : ''}`),
+												h('label', { style: { fontSize: 10.5, color: 'var(--ink-secondary)' } }, '对象 (object)'),
+												h('input', {
+													className: 'cts-input',
+													value: entry.object || '',
+													onChange: (e) => {
+														const next = toArray(draft.expected_items).map((it, i) => i === idx ? { ...it, object: e.target.value } : it);
+														setDraft({ ...draft, expected_items: next });
+													}
+												}),
+												h('label', { style: { fontSize: 10.5, color: 'var(--ink-secondary)' } }, '预期目标 (target)'),
+												h('input', {
+													className: 'cts-input',
+													value: entry.target || '',
+													onChange: (e) => {
+														const next = toArray(draft.expected_items).map((it, i) => i === idx ? { ...it, target: e.target.value } : it);
+														setDraft({ ...draft, expected_items: next });
+													}
+												})
+											))
+										) : null
 									),
 									h('button', { type: 'button', className: 'cts-btn primary', disabled: busy === 'saveEdit', onClick: saveEdit }, '保存修改')
 								) : tab === 'points' ? renderPointDetails(activeItem) : renderCaseDetails(activeItem)
