@@ -118,4 +118,22 @@ const patchedDoc = { items: [{ ...arrayCase }] };
 const patched = applyPatch(patchedDoc, 'C-0007', { expected: ['第一行', '第二行'] }, 'cases');
 assert.equal(patched.expected, '第一行\n第二行');
 
+// 回归校验：saveArtifact 通过 meta 保留 points 的来源元数据（source_kind / source_ecsm_digest / source_outline_digest）
+const os = await import('node:os');
+const { save: saveArtifact, load: loadArtifact } = await import('../artifacts.js');
+const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cts-meta-'));
+try {
+	await saveArtifact(tmpRoot, 'P-test', 'points', {
+		version: 1,
+		items: [{ point_id: 'T-0001', review_status: 'candidate' }],
+		meta: { source_kind: 'contracts', source_ecsm_digest: 'ecsm-123', source_outline_digest: 'out-456' }
+	});
+	const loadedPts = await loadArtifact(tmpRoot, 'P-test', 'points');
+	assert.equal(loadedPts.source_kind, 'contracts');
+	assert.equal(loadedPts.source_ecsm_digest, 'ecsm-123');
+	assert.equal(loadedPts.source_outline_digest, 'out-456');
+} finally {
+	fs.rmSync(tmpRoot, { recursive: true, force: true });
+}
+
 console.log('test-client-build: all assertions passed');

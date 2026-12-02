@@ -3513,7 +3513,7 @@ export function apply(ctx, config) {
 			const scopedIds = Array.isArray(body.point_ids) && body.point_ids.length
 				? new Set(body.point_ids)
 				: (body.only_failed === true && failedTargetIds.length ? new Set(failedTargetIds) : null);
-			const inScope = scopedIds ? points.items.filter((point) => scopedIds.has(point.point_id)) : points.items;
+			let inScope = scopedIds ? points.items.filter((point) => scopedIds.has(point.point_id)) : points.items;
 			if (Array.isArray(body.point_ids) && body.point_ids.length && inScope.length !== scopedIds.size) throw new Error('选择的测试点不存在');
 			let variant = null;
 			if (body.case_variant) {
@@ -3527,6 +3527,9 @@ export function apply(ctx, config) {
 				}
 				variant = { point_id: requested.point_id, case_role: 'path-' + (position + 1), action: requested.action };
 			}
+			if (frozen && points.source_ecsm_digest !== frozen.digest) {
+				throw new Error('请先按当前冻结模型生成并批准测试点');
+			}
 			if (body.auto_approve_selected === true && Array.isArray(body.point_ids) && body.point_ids.length) {
 				let touched = false;
 				const nextPts = points.items.map((pt) => {
@@ -3537,13 +3540,16 @@ export function apply(ctx, config) {
 					return pt;
 				});
 				if (touched) {
-					const savedPts = await saveArtifact(root, projectId, 'points', { ...points, items: nextPts });
+					const { items: _oldPts, version: ptsVer, updatedAt: _ptsUpd, digest: _ptsDig, ...ptsMeta } = points;
+					const savedPts = await saveArtifact(root, projectId, 'points', { version: ptsVer, items: nextPts, meta: ptsMeta });
 					points.items = savedPts.items;
 					points.version = savedPts.version;
 					points.digest = savedPts.digest;
+					const updatedById = new Map(savedPts.items.map((pt) => [pt.point_id, pt]));
+					inScope = inScope.map((item) => updatedById.get(item.point_id) || item);
 				}
 			}
-			if (frozen && (points.source_ecsm_digest !== frozen.digest || inScope.some((item) => item.review_status !== 'approved'))) {
+			if (frozen && inScope.some((item) => item.review_status !== 'approved')) {
 				throw new Error('请先按当前冻结模型生成并批准测试点');
 			}
 			const facts = frozen?.inputs.facts || await loadArtifact(root, projectId, 'facts');

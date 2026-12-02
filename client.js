@@ -2608,7 +2608,17 @@ function TestingStep() {
 	const scopedGaps = art?.delivery?.scopedGaps || {};
 	const triageCases = art?.triage?.cases || {};
 	const pointQualityMap = art?.pointQuality || {};
-	const caseByPoint = React.useMemo(() => new Set(cases.map((c) => c.point_id)), [cases]);
+	const casesStale = Boolean(
+		cases.length > 0 && (
+			toArray(workbench?.stale).some((s) => s.code === 'CASES_STALE') ||
+			toArray(workbench?.artifacts).find((a) => a.key === 'cases')?.stale ||
+			(outlineView && outlineView.points_current && outlineView.cases_current === false)
+		)
+	);
+	const caseByPoint = React.useMemo(
+		() => casesStale ? new Set() : new Set(cases.map((c) => c.point_id)),
+		[cases, casesStale]
+	);
 
 	const startEdit = (item) => {
 		if (tab === 'points') {
@@ -2769,6 +2779,7 @@ function TestingStep() {
 		startGenerate({
 			kind: 'cases',
 			draft: false,
+			...(casesStale ? { replace: true } : {}),
 			outline_digest: outlineView?.digest || undefined,
 			point_ids: picked,
 			auto_approve_selected: true
@@ -2789,10 +2800,11 @@ function TestingStep() {
 		try {
 			const params = {
 				draft: false,
+				...(casesStale ? { replace: true } : {}),
 				...(outlineView?.digest ? { outline_digest: outlineView.digest } : {}),
 				...(onlySelected && selectedPointIds.length ? { point_ids: selectedPointIds, auto_approve_selected: true } : {})
 			};
-			await apiCall('jobs.enqueue', { project: projectId, module: moduleId, kind: 'cases', draft: false, params });
+			await apiCall('jobs.enqueue', { project: projectId, module: moduleId, kind: 'cases', draft: false, replace: casesStale, params });
 			await refreshJobs(projectId);
 			setDrawer('jobs');
 			notify('已加入后台 FIFO 任务队列', 'pass');
@@ -2961,9 +2973,11 @@ function TestingStep() {
 
 	const retryableFailures = React.useMemo(() => {
 		const map = new Map();
-		for (const f of failedPoints) {
-			if (f?.point_id && !map.has(f.point_id)) {
-				map.set(f.point_id, { point_id: f.point_id, error: f.error || '生成失败' });
+		if (!casesStale) {
+			for (const f of failedPoints) {
+				if (f?.point_id && !map.has(f.point_id)) {
+					map.set(f.point_id, { point_id: f.point_id, error: f.error || '生成失败' });
+				}
 			}
 		}
 		if (liveRun?.kind === 'cases') {
@@ -2974,7 +2988,7 @@ function TestingStep() {
 			}
 		}
 		return Array.from(map.values());
-	}, [failedPoints, liveRun, caseByPoint]);
+	}, [failedPoints, liveRun, caseByPoint, casesStale]);
 
 	const gapsCount = Object.keys(scopedGaps).length;
 	const redIds = new Set(toArray(triageCases.red));
@@ -3200,7 +3214,9 @@ function TestingStep() {
 			h('div', { className: 'cts-container font-mono tnum', style: { padding: '8px 28px', display: 'flex', gap: 18, flexWrap: 'wrap', fontSize: 11.5, color: 'var(--ink-secondary)' } },
 				h('span', null, `大纲：${outline?.items?.length || 0} (${outline?.status === 'approved' ? '已批准' : '待批准'})`),
 				h('span', null, `测试点：${points.length}（待生成 ${Math.max(0, points.length - caseByPoint.size)}）`),
-				h('span', null, `测试用例：${cases.length}${failedPoints.length ? ` · 失败 ${failedPoints.length}` : ''}`),
+				h('span', { style: casesStale ? { color: 'var(--state-warn)' } : undefined },
+					`测试用例：${cases.length}${casesStale ? '（基于旧测试点）' : ''}${!casesStale && failedPoints.length ? ` · 失败 ${failedPoints.length}` : ''}`
+				),
 				h('span', { style: { color: gapsCount ? 'var(--state-warn)' : 'var(--state-pass)' } }, `待补 UI 图：${gapsCount}`)
 			)
 		),
@@ -3310,6 +3326,11 @@ function TestingStep() {
 					) : null
 				)
 			) : null,
+
+			tab === 'cases' && casesStale ? h('div', {
+				className: 'cts-panel',
+				style: { padding: '8px 14px', marginBottom: 12, borderColor: 'var(--state-warn)', background: 'var(--bg-canvas)', fontSize: 12, color: 'var(--ink-secondary)' }
+			}, '提示：当前展示的测试用例来自旧版测试点，不计入新版测试点覆盖；重新试跑或后台排队生成时将自动归档旧用例并生成新版。') : null,
 
 			tab === 'cases' && retryableFailures.length > 0 ? h('div', {
 				className: 'cts-panel',
