@@ -373,12 +373,17 @@ function WorkspaceProvider({ children }) {
 		const label = opts.label || params.kind || '生成中';
 		setLiveRun({
 			running: true,
+			status: 'running',
 			runId: '',
 			kind: params.kind || '',
 			label,
 			batch: 0,
 			total: 0,
 			produced: 0,
+			selectedCount: Array.isArray(params.point_ids) ? params.point_ids.length : 0,
+			completedIds: [],
+			failedIds: [],
+			failures: [],
 			steerStatus: '',
 			steerText: '',
 			error: ''
@@ -386,6 +391,9 @@ function WorkspaceProvider({ children }) {
 		let finalResult = null;
 		let sawTerminal = false;
 		let producedCount = 0;
+		let endStatus = 'completed';
+		let endCompletedIds = [];
+		let endFailedIds = [];
 		try {
 			await streamSse('/cts/api/generate', {
 				project: projectId,
@@ -423,8 +431,41 @@ function WorkspaceProvider({ children }) {
 					finalResult = data;
 					if (typeof data?.count === 'number') {
 						producedCount = data.count;
-						setLiveRun((prev) => prev ? { ...prev, produced: data.count } : prev);
 					}
+					const completedIds = Array.isArray(data?.completed_ids) ? data.completed_ids : [];
+					const failureMap = new Map();
+					for (const f of (Array.isArray(data?.failures) ? data.failures : [])) {
+						if (f?.point_id && !failureMap.has(f.point_id)) {
+							failureMap.set(f.point_id, { point_id: f.point_id, error: f.error || f.reason || f.code || '生成失败' });
+						}
+					}
+					for (const d of (Array.isArray(data?.dropped_details) ? data.dropped_details : [])) {
+						if (d?.point_id && !failureMap.has(d.point_id)) {
+							failureMap.set(d.point_id, { point_id: d.point_id, error: d.reason || d.error || d.code || '被过滤' });
+						}
+					}
+					const failedIds = Array.from(new Set([
+						...(Array.isArray(data?.failed_ids) ? data.failed_ids : []),
+						...failureMap.keys()
+					]));
+					const failures = failedIds.map((pid) => failureMap.get(pid) || { point_id: pid, error: '生成失败' });
+					endCompletedIds = completedIds;
+					endFailedIds = failedIds;
+					endStatus = data?.stopped
+						? 'stopped'
+						: (failedIds.length > 0 && completedIds.length === 0 && producedCount === 0)
+							? 'failed'
+							: failedIds.length > 0
+								? 'partial'
+								: 'completed';
+					setLiveRun((prev) => prev ? {
+						...prev,
+						produced: typeof data?.count === 'number' ? data.count : prev.produced,
+						status: endStatus,
+						completedIds,
+						failedIds,
+						failures
+					} : prev);
 				} else if (event === 'error') {
 					throw new Error(data.message || data.error || '生成失败');
 				}
@@ -432,11 +473,19 @@ function WorkspaceProvider({ children }) {
 			if (!sawTerminal && producedCount === 0) {
 				throw new Error('生成未返回任何有效结果，请检查前置条件或后端日志');
 			}
-			setLiveRun((prev) => prev ? { ...prev, running: false } : null);
+			setLiveRun((prev) => prev ? { ...prev, running: false, status: endStatus } : null);
 			await refreshWorkbench(projectId, moduleId);
 			bumpRevision();
 			if (opts.onDone) opts.onDone(finalResult);
-			notify(`${label}完成`, 'pass');
+			if (endStatus === 'partial') {
+				notify(`${label}部分完成：成功 ${endCompletedIds.length || producedCount} 条，失败 ${endFailedIds.length} 条`, 'warn', 6000);
+			} else if (endStatus === 'failed') {
+				notify(`${label}失败：共 ${endFailedIds.length} 条未生成`, 'fail', 6000);
+			} else if (endStatus === 'stopped') {
+				notify(`${label}已安全暂停`, 'warn');
+			} else {
+				notify(`${label}完成`, 'pass');
+			}
 			return finalResult;
 		} catch (e) {
 			if (ctrl.signal.aborted) {
@@ -2490,7 +2539,7 @@ function RequirementsStep() {
 		// === web/pages/TestingStep.js ===
 function TestingStep() {
 	const {
-		projectId, moduleId, workbench, canEdit,
+		projectId, moduleId, workbench, canEdit, liveRun,
 		subTab, setSubTab, refreshWorkbench, startGenerate,
 		navigate, notify, openEvidence, pointIdsFilter, setPointIdsFilter,
 		refreshJobs, setDrawer, revision, bumpRevision
@@ -2700,11 +2749,31 @@ function TestingStep() {
 		setSelectedPointIds((prev) => prev.includes(pid) ? prev.filter((id) => id !== pid) : [...prev, pid]);
 	};
 
-	const handlePilotCases = () => {
-		if (!selectedPointIds.length) return;
-		const picked = [...selectedPointIds];
-		startGenerate({ kind: 'cases', point_ids: picked, auto_approve_selected: true }, {
-			label: `试跑生成用例 (${picked.length} 条)`,
+	const handleGeneratePoints = () => {
+		if (!outline || outline.status !== 'approved') {
+			notify('请先在「大纲」页签生成并批准测试大纲', 'warn', 5000);
+			setSubTab('outline');
+			return;
+		}
+		startGenerate({
+			kind: 'points',
+			draft: false,
+			require_outline: true,
+			outline_digest: outlineView?.digest || undefined
+		}, { label: '从已批准大纲生成测试点', onDone: loadAll });
+	};
+
+	const handlePilotCases = (targetIds = selectedPointIds, labelPrefix = '试跑生成用例') => {
+		const picked = toArray(targetIds).filter(Boolean);
+		if (!picked.length) return;
+		startGenerate({
+			kind: 'cases',
+			draft: false,
+			outline_digest: outlineView?.digest || undefined,
+			point_ids: picked,
+			auto_approve_selected: true
+		}, {
+			label: `${labelPrefix} (${picked.length} 条)`,
 			onDone: () => {
 				setPointIdsFilter(picked);
 				setFilterMode('pilot');
@@ -2718,8 +2787,12 @@ function TestingStep() {
 	const handleEnqueueCases = async (onlySelected = false) => {
 		setBusy('enqueue');
 		try {
-			const params = onlySelected && selectedPointIds.length ? { point_ids: selectedPointIds, auto_approve_selected: true } : {};
-			await apiCall('jobs.enqueue', { project: projectId, module: moduleId, kind: 'cases', params });
+			const params = {
+				draft: false,
+				...(outlineView?.digest ? { outline_digest: outlineView.digest } : {}),
+				...(onlySelected && selectedPointIds.length ? { point_ids: selectedPointIds, auto_approve_selected: true } : {})
+			};
+			await apiCall('jobs.enqueue', { project: projectId, module: moduleId, kind: 'cases', draft: false, params });
 			await refreshJobs(projectId);
 			setDrawer('jobs');
 			notify('已加入后台 FIFO 任务队列', 'pass');
@@ -2879,6 +2952,29 @@ function TestingStep() {
 			return `${row.scenario_id || ''} ${row.feature_id || ''} ${fname} ${row.requirement || ''} ${row.condition || ''} ${row.action || ''} ${row.expected || ''} ${toArray(row.rule_ids).join(' ')}`.toLowerCase().includes(q);
 		});
 	}, [outline, outlineFeatureNames, search]);
+
+	const pilotMatchedCount = React.useMemo(() => {
+		if (!pointIdsFilter.length) return 0;
+		const filterSet = new Set(pointIdsFilter);
+		return cases.filter((c) => filterSet.has(c.point_id)).length;
+	}, [cases, pointIdsFilter]);
+
+	const retryableFailures = React.useMemo(() => {
+		const map = new Map();
+		for (const f of failedPoints) {
+			if (f?.point_id && !map.has(f.point_id)) {
+				map.set(f.point_id, { point_id: f.point_id, error: f.error || '生成失败' });
+			}
+		}
+		if (liveRun?.kind === 'cases') {
+			for (const f of toArray(liveRun.failures)) {
+				if (f?.point_id && !map.has(f.point_id) && !caseByPoint.has(f.point_id)) {
+					map.set(f.point_id, { point_id: f.point_id, error: f.error || '生成失败' });
+				}
+			}
+		}
+		return Array.from(map.values());
+	}, [failedPoints, liveRun, caseByPoint]);
 
 	const gapsCount = Object.keys(scopedGaps).length;
 	const redIds = new Set(toArray(triageCases.red));
@@ -3113,7 +3209,7 @@ function TestingStep() {
 				h('h2', { className: 'cts-h2' }, '测试设计与用例'),
 				h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
 					tab === 'points' ? h(React.Fragment, null,
-						h('button', { type: 'button', className: 'cts-btn', disabled: !canEdit, onClick: () => startGenerate({ kind: 'points' }, { label: '生成测试点', onDone: loadAll }) }, '生成测试点'),
+						h('button', { type: 'button', className: 'cts-btn', disabled: !canEdit, onClick: handleGeneratePoints }, '生成测试点'),
 						h('button', { type: 'button', className: 'cts-btn', disabled: !canEdit || !points.length, onClick: selectFirst20Pending }, '☑ 选前 20 条未生成项'),
 						h('button', { type: 'button', className: 'cts-btn', disabled: !canEdit || busy === 'points.dedupe', onClick: () => handlePointOp('points.dedupe', '测试点去重') }, '去重')
 					) : null,
@@ -3132,9 +3228,9 @@ function TestingStep() {
 					h('button', { type: 'button', className: `cts-subtab${tab === 'cases' ? ' active' : ''}`, onClick: () => { setSubTab('cases'); setActiveItem(null); setEditingId(''); } }, `测试用例 (${cases.length})`)
 				),
 				h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
-					tab === 'cases' ? h('select', { className: 'cts-select', style: { width: 170 }, value: filterMode, onChange: (e) => setFilterMode(e.target.value) },
+					tab === 'cases' ? h('select', { className: 'cts-select', style: { width: 195 }, value: filterMode, onChange: (e) => setFilterMode(e.target.value) },
 						h('option', { value: 'all' }, `全部用例 (${cases.length})`),
-						pointIdsFilter.length ? h('option', { value: 'pilot' }, `本轮试跑结果 (${pointIdsFilter.length})`) : null,
+						pointIdsFilter.length ? h('option', { value: 'pilot' }, `本轮试跑结果 (${pilotMatchedCount}/${pointIdsFilter.length})`) : null,
 						h('option', { value: 'gaps' }, `待补 UI 图 (${gapsCount})`),
 						h('option', { value: 'issues' }, `待修正质量项 (${toArray(triageCases.red).length})`)
 					) : null,
@@ -3215,6 +3311,22 @@ function TestingStep() {
 				)
 			) : null,
 
+			tab === 'cases' && retryableFailures.length > 0 ? h('div', {
+				className: 'cts-panel',
+				style: { padding: '10px 14px', marginBottom: 14, borderColor: 'var(--state-warn)', background: 'var(--bg-canvas)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }
+			},
+				h('div', { style: { fontSize: 12, display: 'flex', flexDirection: 'column', gap: 2 } },
+					h('strong', { style: { color: 'var(--state-warn)' } }, `有 ${retryableFailures.length} 条测试点生成用例失败`),
+					h('span', { className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)' } },
+						retryableFailures.slice(0, 3).map((f) => `${f.point_id}: ${f.error}`).join(' ｜ ') + (retryableFailures.length > 3 ? ` …等 ${retryableFailures.length} 条` : '')
+					)
+				),
+				h('button', {
+					type: 'button', className: 'cts-btn sm primary', disabled: !canEdit,
+					onClick: () => handlePilotCases(retryableFailures.map((f) => f.point_id), '重试失败测试点')
+				}, `↻ 仅重试失败项 (${retryableFailures.length})`)
+			) : null,
+
 			tab !== 'outline' ? (
 				loading ? h('div', { className: 'cts-panel', style: { padding: 16 } }, h('div', { className: 'cts-skeleton', style: { height: 180 } }))
 					: (tab === 'points' ? !filteredPoints.length : !filteredCases.length) ? h(EmptyState, {
@@ -3222,7 +3334,7 @@ function TestingStep() {
 						detail: tab === 'points' ? '确认测试大纲后，点击生成测试点。' : '可在「测试点」页勾选前 20 条试跑，或切换筛选条件。',
 						primaryLabel: tab === 'points' ? '生成测试点' : '查看全部用例',
 						onPrimary: tab === 'points'
-							? () => startGenerate({ kind: 'points' }, { label: '生成测试点', onDone: loadAll })
+							? handleGeneratePoints
 							: () => { setFilterMode('all'); setSearch(''); }
 					}) : h('div', { className: 'cts-split' },
 						h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
@@ -3352,7 +3464,7 @@ function TestingStep() {
 				h('span', { style: { fontSize: 12, color: 'var(--ink-secondary)' } }, '建议先小批试跑验证质量，再全量后台排队')
 			),
 			h('div', { style: { display: 'flex', gap: 8 } },
-				h('button', { type: 'button', className: 'cts-btn primary', disabled: !canEdit, onClick: handlePilotCases }, `⚡ 试跑生成用例 (${selectedPointIds.length})`),
+				h('button', { type: 'button', className: 'cts-btn primary', disabled: !canEdit, onClick: () => handlePilotCases() }, `⚡ 试跑生成用例 (${selectedPointIds.length})`),
 				h('button', { type: 'button', className: 'cts-btn', disabled: !canEdit || busy === 'enqueue', onClick: () => handleEnqueueCases(true) }, '+ 后台排队跑'),
 				h('button', { type: 'button', className: 'cts-btn sm', onClick: () => setSelectedPointIds([]) }, '清空')
 			)
@@ -4325,7 +4437,7 @@ function CopilotDrawer() {
 function JobsDrawer() {
 	const {
 		projectId, drawer, setDrawer, liveRun, steerLiveRun, pauseLiveRun,
-		jobs, refreshJobs, refreshWorkbench, bumpRevision, notify
+		startGenerate, jobs, refreshJobs, refreshWorkbench, bumpRevision, notify
 	} = useWorkspace();
 
 	const open = drawer === 'jobs';
@@ -4373,33 +4485,52 @@ function JobsDrawer() {
 	},
 		h('div', { style: { display: 'flex', flexDirection: 'column', gap: 16 } },
 			// 前台实时生成监控
-			liveRun ? h('div', { className: 'cts-panel', style: { padding: 14 } },
-				h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
-					h('span', { style: { fontWeight: 600 } }, liveRun.label),
-					h('span', { className: `cts-badge ${liveRun.running ? 'accent' : liveRun.error ? 'fail' : 'pass'}` },
-						liveRun.running ? '运行中' : liveRun.error ? '已中断' : '已完成'
-					)
-				),
-				h('div', { className: 'font-mono tnum', style: { fontSize: 11.5, color: 'var(--ink-secondary)', marginBottom: 10 } },
-					`批次 ${liveRun.batch}${liveRun.total ? `/${liveRun.total}` : ''} · 已产出 ${liveRun.produced} 条`
-				),
-				liveRun.error ? h('div', { className: 'cts-badge fail', style: { whiteSpace: 'normal', marginBottom: 10, padding: '6px 8px' } },
-					`中断原因：${liveRun.error}`
-				) : null,
-				liveRun.steerStatus ? h('div', { className: 'cts-badge pass', style: { marginBottom: 10 } }, `纠偏状态：${liveRun.steerStatus}`) : null,
-				liveRun.running ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
-					h('div', { style: { display: 'flex', gap: 6 } },
-						h('input', {
-							className: 'cts-input',
-							value: steerDraft,
-							onChange: (e) => setSteerDraft(e.target.value),
-							placeholder: '中途插话纠偏（下一批立即生效）…'
-						}),
-						h('button', { type: 'button', className: 'cts-btn primary sm', disabled: !steerDraft.trim() || busy === 'steerLive', onClick: handleSteerLive }, '发送纠偏')
+			liveRun ? (() => {
+				const st = liveRun.running ? 'running' : liveRun.error ? 'error' : (liveRun.status || 'completed');
+				const badgeCls = st === 'running' ? 'accent' : (st === 'partial' || st === 'stopped') ? 'warn' : (st === 'failed' || st === 'error') ? 'fail' : 'pass';
+				const badgeLabel = st === 'running' ? '运行中' : st === 'partial' ? '部分完成' : st === 'stopped' ? '已暂停' : st === 'failed' ? '失败' : st === 'error' ? '已中断' : '已完成';
+				const failedIds = liveRun.failedIds || [];
+				const failures = liveRun.failures || [];
+				return h('div', { className: 'cts-panel', style: { padding: 14 } },
+					h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
+						h('span', { style: { fontWeight: 600 } }, liveRun.label),
+						h('span', { className: `cts-badge ${badgeCls}` }, badgeLabel)
 					),
-					h('button', { type: 'button', className: 'cts-btn sm danger', onClick: pauseLiveRun }, '⏸ 安全暂停本批')
-				) : null
-			) : null,
+					h('div', { className: 'font-mono tnum', style: { fontSize: 11.5, color: 'var(--ink-secondary)', marginBottom: 10 } },
+						`批次 ${liveRun.batch}${liveRun.total ? `/${liveRun.total}` : ''} · 已产出 ${liveRun.produced} 条` +
+						(liveRun.selectedCount ? ` · 选中 ${liveRun.selectedCount}` : '') +
+						(liveRun.completedIds?.length ? ` · 成功 ${liveRun.completedIds.length}` : '') +
+						(failedIds.length ? ` · 失败 ${failedIds.length}` : '')
+					),
+					liveRun.error ? h('div', { className: 'cts-badge fail', style: { whiteSpace: 'normal', marginBottom: 10, padding: '6px 8px' } },
+						`中断原因：${liveRun.error}`
+					) : null,
+					!liveRun.running && failedIds.length > 0 ? h('div', { style: { marginBottom: 10, padding: '8px 10px', border: '1px solid var(--border-hair)', background: 'var(--bg-canvas)', display: 'flex', flexDirection: 'column', gap: 6 } },
+						h('div', { style: { fontSize: 11.5, fontWeight: 600, color: 'var(--state-fail)' } }, `失败明细 (${failedIds.length})`),
+						failures.slice(0, 5).map((f) => h('div', { key: f.point_id, className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)', wordBreak: 'break-word' } },
+							`${f.point_id}: ${f.error}`
+						)),
+						failures.length > 5 ? h('div', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, `…其余 ${failures.length - 5} 条`) : null,
+						liveRun.kind === 'cases' ? h('button', {
+							type: 'button', className: 'cts-btn sm primary',
+							onClick: () => startGenerate({ kind: 'cases', draft: false, point_ids: failedIds, auto_approve_selected: true }, { label: `仅重试失败项 (${failedIds.length} 条)` })
+						}, `↻ 仅重试失败项 (${failedIds.length})`) : null
+					) : null,
+					liveRun.steerStatus ? h('div', { className: 'cts-badge pass', style: { marginBottom: 10 } }, `纠偏状态：${liveRun.steerStatus}`) : null,
+					liveRun.running ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+						h('div', { style: { display: 'flex', gap: 6 } },
+							h('input', {
+								className: 'cts-input',
+								value: steerDraft,
+								onChange: (e) => setSteerDraft(e.target.value),
+								placeholder: '中途插话纠偏（下一批立即生效）…'
+							}),
+							h('button', { type: 'button', className: 'cts-btn primary sm', disabled: !steerDraft.trim() || busy === 'steerLive', onClick: handleSteerLive }, '发送纠偏')
+						),
+						h('button', { type: 'button', className: 'cts-btn sm danger', onClick: pauseLiveRun }, '⏸ 安全暂停本批')
+					) : null
+				);
+			})() : null,
 
 			// 后台 FIFO 队列
 			h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },

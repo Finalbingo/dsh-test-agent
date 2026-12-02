@@ -5,7 +5,7 @@ import { SideDrawer } from '../components/ui.js';
 export function JobsDrawer() {
 	const {
 		projectId, drawer, setDrawer, liveRun, steerLiveRun, pauseLiveRun,
-		jobs, refreshJobs, refreshWorkbench, bumpRevision, notify
+		startGenerate, jobs, refreshJobs, refreshWorkbench, bumpRevision, notify
 	} = useWorkspace();
 
 	const open = drawer === 'jobs';
@@ -53,33 +53,52 @@ export function JobsDrawer() {
 	},
 		h('div', { style: { display: 'flex', flexDirection: 'column', gap: 16 } },
 			// 前台实时生成监控
-			liveRun ? h('div', { className: 'cts-panel', style: { padding: 14 } },
-				h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
-					h('span', { style: { fontWeight: 600 } }, liveRun.label),
-					h('span', { className: `cts-badge ${liveRun.running ? 'accent' : liveRun.error ? 'fail' : 'pass'}` },
-						liveRun.running ? '运行中' : liveRun.error ? '已中断' : '已完成'
-					)
-				),
-				h('div', { className: 'font-mono tnum', style: { fontSize: 11.5, color: 'var(--ink-secondary)', marginBottom: 10 } },
-					`批次 ${liveRun.batch}${liveRun.total ? `/${liveRun.total}` : ''} · 已产出 ${liveRun.produced} 条`
-				),
-				liveRun.error ? h('div', { className: 'cts-badge fail', style: { whiteSpace: 'normal', marginBottom: 10, padding: '6px 8px' } },
-					`中断原因：${liveRun.error}`
-				) : null,
-				liveRun.steerStatus ? h('div', { className: 'cts-badge pass', style: { marginBottom: 10 } }, `纠偏状态：${liveRun.steerStatus}`) : null,
-				liveRun.running ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
-					h('div', { style: { display: 'flex', gap: 6 } },
-						h('input', {
-							className: 'cts-input',
-							value: steerDraft,
-							onChange: (e) => setSteerDraft(e.target.value),
-							placeholder: '中途插话纠偏（下一批立即生效）…'
-						}),
-						h('button', { type: 'button', className: 'cts-btn primary sm', disabled: !steerDraft.trim() || busy === 'steerLive', onClick: handleSteerLive }, '发送纠偏')
+			liveRun ? (() => {
+				const st = liveRun.running ? 'running' : liveRun.error ? 'error' : (liveRun.status || 'completed');
+				const badgeCls = st === 'running' ? 'accent' : (st === 'partial' || st === 'stopped') ? 'warn' : (st === 'failed' || st === 'error') ? 'fail' : 'pass';
+				const badgeLabel = st === 'running' ? '运行中' : st === 'partial' ? '部分完成' : st === 'stopped' ? '已暂停' : st === 'failed' ? '失败' : st === 'error' ? '已中断' : '已完成';
+				const failedIds = liveRun.failedIds || [];
+				const failures = liveRun.failures || [];
+				return h('div', { className: 'cts-panel', style: { padding: 14 } },
+					h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 } },
+						h('span', { style: { fontWeight: 600 } }, liveRun.label),
+						h('span', { className: `cts-badge ${badgeCls}` }, badgeLabel)
 					),
-					h('button', { type: 'button', className: 'cts-btn sm danger', onClick: pauseLiveRun }, '⏸ 安全暂停本批')
-				) : null
-			) : null,
+					h('div', { className: 'font-mono tnum', style: { fontSize: 11.5, color: 'var(--ink-secondary)', marginBottom: 10 } },
+						`批次 ${liveRun.batch}${liveRun.total ? `/${liveRun.total}` : ''} · 已产出 ${liveRun.produced} 条` +
+						(liveRun.selectedCount ? ` · 选中 ${liveRun.selectedCount}` : '') +
+						(liveRun.completedIds?.length ? ` · 成功 ${liveRun.completedIds.length}` : '') +
+						(failedIds.length ? ` · 失败 ${failedIds.length}` : '')
+					),
+					liveRun.error ? h('div', { className: 'cts-badge fail', style: { whiteSpace: 'normal', marginBottom: 10, padding: '6px 8px' } },
+						`中断原因：${liveRun.error}`
+					) : null,
+					!liveRun.running && failedIds.length > 0 ? h('div', { style: { marginBottom: 10, padding: '8px 10px', border: '1px solid var(--border-hair)', background: 'var(--bg-canvas)', display: 'flex', flexDirection: 'column', gap: 6 } },
+						h('div', { style: { fontSize: 11.5, fontWeight: 600, color: 'var(--state-fail)' } }, `失败明细 (${failedIds.length})`),
+						failures.slice(0, 5).map((f) => h('div', { key: f.point_id, className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)', wordBreak: 'break-word' } },
+							`${f.point_id}: ${f.error}`
+						)),
+						failures.length > 5 ? h('div', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, `…其余 ${failures.length - 5} 条`) : null,
+						liveRun.kind === 'cases' ? h('button', {
+							type: 'button', className: 'cts-btn sm primary',
+							onClick: () => startGenerate({ kind: 'cases', draft: false, point_ids: failedIds, auto_approve_selected: true }, { label: `仅重试失败项 (${failedIds.length} 条)` })
+						}, `↻ 仅重试失败项 (${failedIds.length})`) : null
+					) : null,
+					liveRun.steerStatus ? h('div', { className: 'cts-badge pass', style: { marginBottom: 10 } }, `纠偏状态：${liveRun.steerStatus}`) : null,
+					liveRun.running ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+						h('div', { style: { display: 'flex', gap: 6 } },
+							h('input', {
+								className: 'cts-input',
+								value: steerDraft,
+								onChange: (e) => setSteerDraft(e.target.value),
+								placeholder: '中途插话纠偏（下一批立即生效）…'
+							}),
+							h('button', { type: 'button', className: 'cts-btn primary sm', disabled: !steerDraft.trim() || busy === 'steerLive', onClick: handleSteerLive }, '发送纠偏')
+						),
+						h('button', { type: 'button', className: 'cts-btn sm danger', onClick: pauseLiveRun }, '⏸ 安全暂停本批')
+					) : null
+				);
+			})() : null,
 
 			// 后台 FIFO 队列
 			h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },

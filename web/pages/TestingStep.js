@@ -4,7 +4,7 @@ import { EmptyState } from '../components/ui.js';
 
 export function TestingStep() {
 	const {
-		projectId, moduleId, workbench, canEdit,
+		projectId, moduleId, workbench, canEdit, liveRun,
 		subTab, setSubTab, refreshWorkbench, startGenerate,
 		navigate, notify, openEvidence, pointIdsFilter, setPointIdsFilter,
 		refreshJobs, setDrawer, revision, bumpRevision
@@ -214,11 +214,31 @@ export function TestingStep() {
 		setSelectedPointIds((prev) => prev.includes(pid) ? prev.filter((id) => id !== pid) : [...prev, pid]);
 	};
 
-	const handlePilotCases = () => {
-		if (!selectedPointIds.length) return;
-		const picked = [...selectedPointIds];
-		startGenerate({ kind: 'cases', point_ids: picked, auto_approve_selected: true }, {
-			label: `试跑生成用例 (${picked.length} 条)`,
+	const handleGeneratePoints = () => {
+		if (!outline || outline.status !== 'approved') {
+			notify('请先在「大纲」页签生成并批准测试大纲', 'warn', 5000);
+			setSubTab('outline');
+			return;
+		}
+		startGenerate({
+			kind: 'points',
+			draft: false,
+			require_outline: true,
+			outline_digest: outlineView?.digest || undefined
+		}, { label: '从已批准大纲生成测试点', onDone: loadAll });
+	};
+
+	const handlePilotCases = (targetIds = selectedPointIds, labelPrefix = '试跑生成用例') => {
+		const picked = toArray(targetIds).filter(Boolean);
+		if (!picked.length) return;
+		startGenerate({
+			kind: 'cases',
+			draft: false,
+			outline_digest: outlineView?.digest || undefined,
+			point_ids: picked,
+			auto_approve_selected: true
+		}, {
+			label: `${labelPrefix} (${picked.length} 条)`,
 			onDone: () => {
 				setPointIdsFilter(picked);
 				setFilterMode('pilot');
@@ -232,8 +252,12 @@ export function TestingStep() {
 	const handleEnqueueCases = async (onlySelected = false) => {
 		setBusy('enqueue');
 		try {
-			const params = onlySelected && selectedPointIds.length ? { point_ids: selectedPointIds, auto_approve_selected: true } : {};
-			await apiCall('jobs.enqueue', { project: projectId, module: moduleId, kind: 'cases', params });
+			const params = {
+				draft: false,
+				...(outlineView?.digest ? { outline_digest: outlineView.digest } : {}),
+				...(onlySelected && selectedPointIds.length ? { point_ids: selectedPointIds, auto_approve_selected: true } : {})
+			};
+			await apiCall('jobs.enqueue', { project: projectId, module: moduleId, kind: 'cases', draft: false, params });
 			await refreshJobs(projectId);
 			setDrawer('jobs');
 			notify('已加入后台 FIFO 任务队列', 'pass');
@@ -393,6 +417,29 @@ export function TestingStep() {
 			return `${row.scenario_id || ''} ${row.feature_id || ''} ${fname} ${row.requirement || ''} ${row.condition || ''} ${row.action || ''} ${row.expected || ''} ${toArray(row.rule_ids).join(' ')}`.toLowerCase().includes(q);
 		});
 	}, [outline, outlineFeatureNames, search]);
+
+	const pilotMatchedCount = React.useMemo(() => {
+		if (!pointIdsFilter.length) return 0;
+		const filterSet = new Set(pointIdsFilter);
+		return cases.filter((c) => filterSet.has(c.point_id)).length;
+	}, [cases, pointIdsFilter]);
+
+	const retryableFailures = React.useMemo(() => {
+		const map = new Map();
+		for (const f of failedPoints) {
+			if (f?.point_id && !map.has(f.point_id)) {
+				map.set(f.point_id, { point_id: f.point_id, error: f.error || '生成失败' });
+			}
+		}
+		if (liveRun?.kind === 'cases') {
+			for (const f of toArray(liveRun.failures)) {
+				if (f?.point_id && !map.has(f.point_id) && !caseByPoint.has(f.point_id)) {
+					map.set(f.point_id, { point_id: f.point_id, error: f.error || '生成失败' });
+				}
+			}
+		}
+		return Array.from(map.values());
+	}, [failedPoints, liveRun, caseByPoint]);
 
 	const gapsCount = Object.keys(scopedGaps).length;
 	const redIds = new Set(toArray(triageCases.red));
@@ -627,7 +674,7 @@ export function TestingStep() {
 				h('h2', { className: 'cts-h2' }, '测试设计与用例'),
 				h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
 					tab === 'points' ? h(React.Fragment, null,
-						h('button', { type: 'button', className: 'cts-btn', disabled: !canEdit, onClick: () => startGenerate({ kind: 'points' }, { label: '生成测试点', onDone: loadAll }) }, '生成测试点'),
+						h('button', { type: 'button', className: 'cts-btn', disabled: !canEdit, onClick: handleGeneratePoints }, '生成测试点'),
 						h('button', { type: 'button', className: 'cts-btn', disabled: !canEdit || !points.length, onClick: selectFirst20Pending }, '☑ 选前 20 条未生成项'),
 						h('button', { type: 'button', className: 'cts-btn', disabled: !canEdit || busy === 'points.dedupe', onClick: () => handlePointOp('points.dedupe', '测试点去重') }, '去重')
 					) : null,
@@ -646,9 +693,9 @@ export function TestingStep() {
 					h('button', { type: 'button', className: `cts-subtab${tab === 'cases' ? ' active' : ''}`, onClick: () => { setSubTab('cases'); setActiveItem(null); setEditingId(''); } }, `测试用例 (${cases.length})`)
 				),
 				h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
-					tab === 'cases' ? h('select', { className: 'cts-select', style: { width: 170 }, value: filterMode, onChange: (e) => setFilterMode(e.target.value) },
+					tab === 'cases' ? h('select', { className: 'cts-select', style: { width: 195 }, value: filterMode, onChange: (e) => setFilterMode(e.target.value) },
 						h('option', { value: 'all' }, `全部用例 (${cases.length})`),
-						pointIdsFilter.length ? h('option', { value: 'pilot' }, `本轮试跑结果 (${pointIdsFilter.length})`) : null,
+						pointIdsFilter.length ? h('option', { value: 'pilot' }, `本轮试跑结果 (${pilotMatchedCount}/${pointIdsFilter.length})`) : null,
 						h('option', { value: 'gaps' }, `待补 UI 图 (${gapsCount})`),
 						h('option', { value: 'issues' }, `待修正质量项 (${toArray(triageCases.red).length})`)
 					) : null,
@@ -729,6 +776,22 @@ export function TestingStep() {
 				)
 			) : null,
 
+			tab === 'cases' && retryableFailures.length > 0 ? h('div', {
+				className: 'cts-panel',
+				style: { padding: '10px 14px', marginBottom: 14, borderColor: 'var(--state-warn)', background: 'var(--bg-canvas)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }
+			},
+				h('div', { style: { fontSize: 12, display: 'flex', flexDirection: 'column', gap: 2 } },
+					h('strong', { style: { color: 'var(--state-warn)' } }, `有 ${retryableFailures.length} 条测试点生成用例失败`),
+					h('span', { className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)' } },
+						retryableFailures.slice(0, 3).map((f) => `${f.point_id}: ${f.error}`).join(' ｜ ') + (retryableFailures.length > 3 ? ` …等 ${retryableFailures.length} 条` : '')
+					)
+				),
+				h('button', {
+					type: 'button', className: 'cts-btn sm primary', disabled: !canEdit,
+					onClick: () => handlePilotCases(retryableFailures.map((f) => f.point_id), '重试失败测试点')
+				}, `↻ 仅重试失败项 (${retryableFailures.length})`)
+			) : null,
+
 			tab !== 'outline' ? (
 				loading ? h('div', { className: 'cts-panel', style: { padding: 16 } }, h('div', { className: 'cts-skeleton', style: { height: 180 } }))
 					: (tab === 'points' ? !filteredPoints.length : !filteredCases.length) ? h(EmptyState, {
@@ -736,7 +799,7 @@ export function TestingStep() {
 						detail: tab === 'points' ? '确认测试大纲后，点击生成测试点。' : '可在「测试点」页勾选前 20 条试跑，或切换筛选条件。',
 						primaryLabel: tab === 'points' ? '生成测试点' : '查看全部用例',
 						onPrimary: tab === 'points'
-							? () => startGenerate({ kind: 'points' }, { label: '生成测试点', onDone: loadAll })
+							? handleGeneratePoints
 							: () => { setFilterMode('all'); setSearch(''); }
 					}) : h('div', { className: 'cts-split' },
 						h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
@@ -866,7 +929,7 @@ export function TestingStep() {
 				h('span', { style: { fontSize: 12, color: 'var(--ink-secondary)' } }, '建议先小批试跑验证质量，再全量后台排队')
 			),
 			h('div', { style: { display: 'flex', gap: 8 } },
-				h('button', { type: 'button', className: 'cts-btn primary', disabled: !canEdit, onClick: handlePilotCases }, `⚡ 试跑生成用例 (${selectedPointIds.length})`),
+				h('button', { type: 'button', className: 'cts-btn primary', disabled: !canEdit, onClick: () => handlePilotCases() }, `⚡ 试跑生成用例 (${selectedPointIds.length})`),
 				h('button', { type: 'button', className: 'cts-btn', disabled: !canEdit || busy === 'enqueue', onClick: () => handleEnqueueCases(true) }, '+ 后台排队跑'),
 				h('button', { type: 'button', className: 'cts-btn sm', onClick: () => setSelectedPointIds([]) }, '清空')
 			)

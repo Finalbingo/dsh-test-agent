@@ -222,12 +222,17 @@ export function WorkspaceProvider({ children }) {
 		const label = opts.label || params.kind || '生成中';
 		setLiveRun({
 			running: true,
+			status: 'running',
 			runId: '',
 			kind: params.kind || '',
 			label,
 			batch: 0,
 			total: 0,
 			produced: 0,
+			selectedCount: Array.isArray(params.point_ids) ? params.point_ids.length : 0,
+			completedIds: [],
+			failedIds: [],
+			failures: [],
 			steerStatus: '',
 			steerText: '',
 			error: ''
@@ -235,6 +240,9 @@ export function WorkspaceProvider({ children }) {
 		let finalResult = null;
 		let sawTerminal = false;
 		let producedCount = 0;
+		let endStatus = 'completed';
+		let endCompletedIds = [];
+		let endFailedIds = [];
 		try {
 			await streamSse('/cts/api/generate', {
 				project: projectId,
@@ -272,8 +280,41 @@ export function WorkspaceProvider({ children }) {
 					finalResult = data;
 					if (typeof data?.count === 'number') {
 						producedCount = data.count;
-						setLiveRun((prev) => prev ? { ...prev, produced: data.count } : prev);
 					}
+					const completedIds = Array.isArray(data?.completed_ids) ? data.completed_ids : [];
+					const failureMap = new Map();
+					for (const f of (Array.isArray(data?.failures) ? data.failures : [])) {
+						if (f?.point_id && !failureMap.has(f.point_id)) {
+							failureMap.set(f.point_id, { point_id: f.point_id, error: f.error || f.reason || f.code || '生成失败' });
+						}
+					}
+					for (const d of (Array.isArray(data?.dropped_details) ? data.dropped_details : [])) {
+						if (d?.point_id && !failureMap.has(d.point_id)) {
+							failureMap.set(d.point_id, { point_id: d.point_id, error: d.reason || d.error || d.code || '被过滤' });
+						}
+					}
+					const failedIds = Array.from(new Set([
+						...(Array.isArray(data?.failed_ids) ? data.failed_ids : []),
+						...failureMap.keys()
+					]));
+					const failures = failedIds.map((pid) => failureMap.get(pid) || { point_id: pid, error: '生成失败' });
+					endCompletedIds = completedIds;
+					endFailedIds = failedIds;
+					endStatus = data?.stopped
+						? 'stopped'
+						: (failedIds.length > 0 && completedIds.length === 0 && producedCount === 0)
+							? 'failed'
+							: failedIds.length > 0
+								? 'partial'
+								: 'completed';
+					setLiveRun((prev) => prev ? {
+						...prev,
+						produced: typeof data?.count === 'number' ? data.count : prev.produced,
+						status: endStatus,
+						completedIds,
+						failedIds,
+						failures
+					} : prev);
 				} else if (event === 'error') {
 					throw new Error(data.message || data.error || '生成失败');
 				}
@@ -281,11 +322,19 @@ export function WorkspaceProvider({ children }) {
 			if (!sawTerminal && producedCount === 0) {
 				throw new Error('生成未返回任何有效结果，请检查前置条件或后端日志');
 			}
-			setLiveRun((prev) => prev ? { ...prev, running: false } : null);
+			setLiveRun((prev) => prev ? { ...prev, running: false, status: endStatus } : null);
 			await refreshWorkbench(projectId, moduleId);
 			bumpRevision();
 			if (opts.onDone) opts.onDone(finalResult);
-			notify(`${label}完成`, 'pass');
+			if (endStatus === 'partial') {
+				notify(`${label}部分完成：成功 ${endCompletedIds.length || producedCount} 条，失败 ${endFailedIds.length} 条`, 'warn', 6000);
+			} else if (endStatus === 'failed') {
+				notify(`${label}失败：共 ${endFailedIds.length} 条未生成`, 'fail', 6000);
+			} else if (endStatus === 'stopped') {
+				notify(`${label}已安全暂停`, 'warn');
+			} else {
+				notify(`${label}完成`, 'pass');
+			}
 			return finalResult;
 		} catch (e) {
 			if (ctrl.signal.aborted) {
