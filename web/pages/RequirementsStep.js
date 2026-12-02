@@ -669,33 +669,43 @@ export function RequirementsStep() {
 				)
 			),
 
-			h('div', { className: 'cts-panel', style: { padding: '8px 12px', marginBottom: 12, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', fontSize: 12 } },
-				[
-					{ key: 'facts', label: `① 事实 (${facts.length})`, tone: facts.length ? 'pass' : 'warn' },
-					{ key: 'features', label: `② 功能 (${features.length})`, tone: features.length ? 'pass' : 'warn' },
-					{ key: 'bindings', label: `③ 信号绑定 (${bindings.length})`, tone: bindings.length ? 'pass' : '' },
-					{ key: 'states', label: `④ 状态机 (${states.length})`, tone: states.length ? 'pass' : '' },
-					{ key: 'contracts', label: `⑤ 需求合同 (${contracts.length})`, tone: contracts.length && !unapprovedContracts ? 'pass' : 'warn' }
-				].map((step, idx) => h(React.Fragment, { key: step.key },
-					idx > 0 ? h('span', { style: { color: 'var(--ink-secondary)' } }, '→') : null,
-					h('button', {
+			h('div', { className: 'cts-rail-wrap' },
+				h('div', { className: 'cts-rail-track' },
+					[
+						{ key: 'facts', idx: '01', name: '产品事实', count: facts.length, meta: facts.length ? '已抽取' : '待抽取', tone: facts.length ? 'pass' : 'warn' },
+						{ key: 'features', idx: '02', name: '功能点', count: features.length, meta: features.length ? '已归纳' : '待归纳', tone: features.length ? 'pass' : 'warn' },
+						{ key: 'bindings', idx: '03', name: '信号绑定', count: bindings.length, meta: bindings.length ? '已映射' : '待匹配', tone: bindings.length ? 'pass' : '' },
+						{ key: 'states', idx: '04', name: '状态机', count: states.length, meta: states.length ? '已推导' : '待推导', tone: states.length ? 'pass' : '' },
+						{ key: 'contracts', idx: '05', name: '需求合同', count: contracts.length, meta: contracts.length ? (unapprovedContracts ? `待批 ${unapprovedContracts}` : '全部批准') : '待生成', tone: contracts.length && !unapprovedContracts ? 'pass' : 'warn' }
+					].map((step) => h('button', {
+						key: step.key,
 						type: 'button',
-						className: `cts-btn sm${tab === step.key ? ' primary' : ''}`,
+						className: `cts-rail-step${tab === step.key ? ' active' : ''}`,
 						onClick: () => { setTab(step.key); setSelected(null); setEditingContractId(''); }
 					},
-						h('span', { className: `cts-badge ${step.tone}`, style: tab === step.key ? { background: 'rgba(255,255,255,0.2)', color: '#fff', borderColor: 'transparent' } : undefined }, step.label)
-					)
-				)),
-				h('span', { style: { width: 1, height: 18, background: 'var(--border-hair)', margin: '0 4px' } }),
+						h('div', { className: 'cts-rail-head' },
+							h('span', null, h('span', { className: 'cts-rail-idx' }, step.idx), step.name),
+							h('span', { className: `cts-rail-dot ${step.tone}` })
+						),
+						h('div', { className: 'cts-rail-body' },
+							h('span', { className: 'cts-rail-num' }, step.count),
+							h('span', { className: 'cts-rail-meta' }, step.meta)
+						)
+					))
+				),
 				h('button', {
 					type: 'button',
-					className: `cts-btn sm${tab === 'questions' ? ' primary' : ''}`,
+					className: `cts-rail-alert${(openConflicts + pendingQuestions) ? '' : ' pass'}${tab === 'questions' ? ' active' : ''}`,
 					onClick: () => { setTab('questions'); setSelected(null); setEditingContractId(''); }
 				},
-					h('span', {
-						className: `cts-badge ${(openConflicts + pendingQuestions) ? 'warn' : 'pass'}`,
-						style: tab === 'questions' ? { background: 'rgba(255,255,255,0.2)', color: '#fff', borderColor: 'transparent' } : undefined
-					}, `⚠ 冲突与问题 (${issueAndQuestions.length})`)
+					h('div', { className: 'cts-rail-head' },
+						h('span', { style: { fontWeight: 600, color: tab === 'questions' ? 'var(--accent)' : (openConflicts + pendingQuestions) ? 'var(--state-warn)' : 'var(--state-pass)' } }, '⚠ 冲突与问题'),
+						h('span', { className: `cts-rail-dot ${(openConflicts + pendingQuestions) ? 'warn' : 'pass'}` })
+					),
+					h('div', { className: 'cts-rail-body' },
+						h('span', { className: 'cts-rail-num' }, issueAndQuestions.length),
+						h('span', { className: 'cts-rail-meta' }, (openConflicts + pendingQuestions) ? `待处理 ${openConflicts + pendingQuestions}` : '已清零')
+					)
 				)
 			),
 
