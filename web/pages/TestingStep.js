@@ -14,6 +14,9 @@ export function TestingStep() {
 	const [art, setArt] = React.useState(null);
 	const [outlineView, setOutlineView] = React.useState(null);
 	const [outlineBudget, setOutlineBudget] = React.useState(200);
+	const [selectedOutlineFeatures, setSelectedOutlineFeatures] = React.useState(null);
+	const [outlineScopeOpen, setOutlineScopeOpen] = React.useState(false);
+	const [outlineScopeQuery, setOutlineScopeQuery] = React.useState('');
 	const [loading, setLoading] = React.useState(false);
 	const [busy, setBusy] = React.useState('');
 	const [search, setSearch] = React.useState('');
@@ -164,9 +167,18 @@ export function TestingStep() {
 				apiCall('outline.view', { project: projectId, module: moduleId }).catch(() => ({ version: 0, features: [] })),
 				apiCall('workbench.state', { project: projectId, module: moduleId }).catch(() => null)
 			]);
-			const scope = toArray(viewRes?.features).map((f) => f.id).filter(Boolean);
-			if (!scope.length) {
+			const allEligible = toArray(viewRes?.features).map((f) => f.id).filter(Boolean);
+			if (!allEligible.length) {
 				notify('当前冻结基线中暂无已批准需求合同的功能点，请先在需求核对中批准合同并冻结基线', 'warn', 6000);
+				return;
+			}
+			const eligibleSet = new Set(allEligible);
+			const scope = selectedOutlineFeatures === null
+				? allEligible
+				: selectedOutlineFeatures.filter((id) => eligibleSet.has(id));
+			if (!scope.length) {
+				notify('请至少勾选 1 个功能点再生成测试大纲', 'warn', 5000);
+				setOutlineScopeOpen(true);
 				return;
 			}
 			const modelDigest = viewRes?.model_digest || wbRes?.basis?.model_digest || '';
@@ -684,6 +696,66 @@ export function TestingStep() {
 		);
 	};
 
+	const defaultOutlineScope = React.useMemo(
+		() => toArray(outline?.scope).length ? toArray(outline.scope) : eligibleFeatures.map((f) => f.id),
+		[outline, eligibleFeatures]
+	);
+	const activeOutlineScope = selectedOutlineFeatures === null ? defaultOutlineScope : selectedOutlineFeatures;
+	const activeOutlineScopeSet = React.useMemo(() => new Set(activeOutlineScope), [activeOutlineScope]);
+
+	const toggleOutlineFeature = (fid) => {
+		const base = new Set(activeOutlineScope);
+		if (base.has(fid)) base.delete(fid);
+		else base.add(fid);
+		setSelectedOutlineFeatures(Array.from(base));
+	};
+
+	const renderOutlineScopePanel = () => {
+		if (!outlineScopeOpen || !eligibleFeatures.length) return null;
+		const q = outlineScopeQuery.trim().toLowerCase();
+		const list = q
+			? eligibleFeatures.filter((f) => `${f.id} ${f.name || ''}`.toLowerCase().includes(q))
+			: eligibleFeatures;
+		return h('div', { style: { border: '1px solid var(--border-hair)', background: 'var(--bg-canvas)', padding: 12, marginBottom: 12 } },
+			h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 8, flexWrap: 'wrap' } },
+				h('input', {
+					className: 'cts-input',
+					style: { width: 240 },
+					value: outlineScopeQuery,
+					onChange: (e) => setOutlineScopeQuery(e.target.value),
+					placeholder: '搜索功能编号或名称…'
+				}),
+				h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+					h('span', { className: 'font-mono tnum', style: { fontSize: 11.5, color: 'var(--ink-secondary)' } },
+						`已选 ${activeOutlineScope.length}/${eligibleFeatures.length}`
+					),
+					h('button', {
+						type: 'button', className: 'cts-btn sm',
+						onClick: () => setSelectedOutlineFeatures(eligibleFeatures.map((f) => f.id))
+					}, '全选'),
+					h('button', {
+						type: 'button', className: 'cts-btn sm',
+						onClick: () => setSelectedOutlineFeatures([])
+					}, '清空')
+				)
+			),
+			h('div', { style: { maxHeight: 200, overflowY: 'auto', display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 6 } },
+				list.map((f) => h('label', {
+					key: f.id,
+					style: { display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer', padding: '4px 6px', border: '1px solid var(--border-hair)', background: 'var(--bg-surface)' }
+				},
+					h('input', {
+						type: 'checkbox',
+						checked: activeOutlineScopeSet.has(f.id),
+						onChange: () => toggleOutlineFeature(f.id)
+					}),
+					h('span', { className: 'font-mono', style: { fontSize: 11, color: 'var(--accent)' } }, f.id),
+					h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: f.name }, f.name || f.id)
+				))
+			)
+		);
+	};
+
 	return h('div', null,
 		// 紧凑单行状态带（保留更多垂直空间给测试表与完整检视器）
 		h('div', { style: { borderBottom: '1px solid var(--border-hair)', background: 'var(--bg-canvas)' } },
@@ -736,7 +808,11 @@ export function TestingStep() {
 
 			tab === 'outline' ? h('div', { className: 'cts-panel', style: { padding: 16 } },
 				!outline ? h('div', null,
-					h('div', { style: { display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 8, marginBottom: 10, fontSize: 12 } },
+					h('div', { style: { display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 8, marginBottom: 10, fontSize: 12, flexWrap: 'wrap' } },
+						eligibleFeatures.length > 0 ? h('button', {
+							type: 'button', className: 'cts-btn sm',
+							onClick: () => setOutlineScopeOpen((v) => !v)
+						}, `功能范围：${activeOutlineScope.length}/${eligibleFeatures.length}${outlineScopeOpen ? ' ▲' : ' ▼'}`) : null,
 						h('label', { style: { color: 'var(--ink-secondary)' } }, '组合预算 (0-10000)'),
 						h('input', {
 							type: 'number', min: 0, max: 10000, className: 'cts-input font-mono tnum',
@@ -744,6 +820,7 @@ export function TestingStep() {
 							onChange: (e) => setOutlineBudget(e.target.value)
 						})
 					),
+					renderOutlineScopePanel(),
 					h(EmptyState, {
 						title: '尚未生成测试大纲',
 						detail: workbench?.basis?.frozen
@@ -759,6 +836,10 @@ export function TestingStep() {
 							h('span', { className: 'cts-badge font-mono tnum' }, `纳入功能 ${toArray(outline.scope).length || eligibleFeatures.length} · 场景 ${toArray(outline.items).length}`)
 						),
 						h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+							eligibleFeatures.length > 0 ? h('button', {
+								type: 'button', className: 'cts-btn sm',
+								onClick: () => setOutlineScopeOpen((v) => !v)
+							}, `功能范围：${activeOutlineScope.length}/${eligibleFeatures.length}${outlineScopeOpen ? ' ▲' : ' ▼'}`) : null,
 							h('label', { style: { fontSize: 12, color: 'var(--ink-secondary)' } }, '预算'),
 							h('input', {
 								type: 'number', min: 0, max: 10000, className: 'cts-input font-mono tnum',
@@ -769,6 +850,7 @@ export function TestingStep() {
 							outline.status !== 'approved' ? h('button', { type: 'button', className: 'cts-btn primary sm', disabled: !canEdit || busy === 'outline', onClick: handleApproveOutline }, '批准大纲并进入测试点') : null
 						)
 					),
+					renderOutlineScopePanel(),
 					h('div', { className: 'cts-table-wrap' },
 						h('table', { className: 'cts-table' },
 							h('thead', null, h('tr', null,
