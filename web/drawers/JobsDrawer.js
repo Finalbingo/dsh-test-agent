@@ -65,10 +65,10 @@ export function JobsDrawer() {
 						h('span', { className: `cts-badge ${badgeCls}` }, badgeLabel)
 					),
 					h('div', { className: 'font-mono tnum', style: { fontSize: 11.5, color: 'var(--ink-secondary)', marginBottom: 10 } },
-						`批次 ${liveRun.batch}${liveRun.total ? `/${liveRun.total}` : ''} · 已产出 ${liveRun.produced} 条` +
-						(liveRun.selectedCount ? ` · 选中 ${liveRun.selectedCount}` : '') +
-						(liveRun.completedIds?.length ? ` · 成功 ${liveRun.completedIds.length}` : '') +
-						(failedIds.length ? ` · 失败 ${failedIds.length}` : '')
+						`批次 ${liveRun.batch}${liveRun.total ? `/${liveRun.total}` : ''}` +
+						(liveRun.selectedCount
+							? ` · 模块总数 ${liveRun.produced} · 选中 ${liveRun.selectedCount} · 本次新增 ${liveRun.completedIds?.length || 0}${failedIds.length ? ` · 失败 ${failedIds.length}` : ''}`
+							: ` · 已产出 ${liveRun.produced} 条${failedIds.length ? ` · 失败 ${failedIds.length}` : ''}`)
 					),
 					liveRun.error ? h('div', { className: 'cts-badge fail', style: { whiteSpace: 'normal', marginBottom: 10, padding: '6px 8px' } },
 						`中断原因：${liveRun.error}`

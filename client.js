@@ -2539,7 +2539,7 @@ function RequirementsStep() {
 		// === web/pages/TestingStep.js ===
 function TestingStep() {
 	const {
-		projectId, moduleId, workbench, canEdit, liveRun,
+		projectId, moduleId, currentModule, workbench, canEdit, liveRun,
 		subTab, setSubTab, refreshWorkbench, startGenerate,
 		navigate, notify, openEvidence, pointIdsFilter, setPointIdsFilter,
 		refreshJobs, setDrawer, revision, bumpRevision
@@ -2553,6 +2553,7 @@ function TestingStep() {
 	const [busy, setBusy] = React.useState('');
 	const [search, setSearch] = React.useState('');
 	const [filterMode, setFilterMode] = React.useState('all'); // all | gaps | issues | pilot
+	const [l3Filter, setL3Filter] = React.useState('all');
 	const [page, setPage] = React.useState(1);
 	const [selectedPointIds, setSelectedPointIds] = React.useState([]);
 	const [activeItem, setActiveItem] = React.useState(null);
@@ -2597,7 +2598,7 @@ function TestingStep() {
 	}, [projectId, moduleId, notify]);
 
 	React.useEffect(() => { loadAll(); }, [loadAll, revision]);
-	React.useEffect(() => { setPage(1); }, [tab, filterMode, search]);
+	React.useEffect(() => { setPage(1); }, [tab, filterMode, l3Filter, search]);
 
 	const points = art?.points?.items || [];
 	const cases = art?.cases?.items || [];
@@ -2938,16 +2939,22 @@ function TestingStep() {
 		if (found) setActiveItem(found);
 	};
 
+	const l3Options = React.useMemo(
+		() => Array.from(new Set(cases.map((c) => c.prd_l3).filter(Boolean))),
+		[cases]
+	);
+
 	const filteredCases = React.useMemo(() => {
 		const q = search.trim().toLowerCase();
 		return cases.filter((c) => {
 			if (filterMode === 'pilot' && pointIdsFilter.length && !pointIdsFilter.includes(c.point_id)) return false;
 			if (filterMode === 'gaps' && !scopedGaps[c.case_id]) return false;
 			if (filterMode === 'issues' && !toArray(triageCases.red).includes(c.case_id)) return false;
+			if (l3Filter !== 'all' && (c.prd_l3 || '') !== l3Filter) return false;
 			if (!q) return true;
-			return `${c.case_id} ${c.title || ''} ${c.point_id || ''} ${toTextLines(c.expected).join(' ')} ${toArray(c.signals).join(' ')}`.toLowerCase().includes(q);
+			return `${c.case_id} ${c.title || ''} ${c.point_id || ''} ${c.prd_l3 || ''} ${c.prd_l4 || ''} ${c.prd_l5 || ''} ${c.prd_clause || ''} ${toTextLines(c.expected).join(' ')} ${toArray(c.signals).join(' ')}`.toLowerCase().includes(q);
 		});
-	}, [cases, filterMode, pointIdsFilter, scopedGaps, triageCases, search]);
+	}, [cases, filterMode, l3Filter, pointIdsFilter, scopedGaps, triageCases, search]);
 
 	const filteredPoints = React.useMemo(() => {
 		const q = search.trim().toLowerCase();
@@ -3024,6 +3031,10 @@ function TestingStep() {
 				h('div', { style: { fontWeight: 600, fontSize: 14.5, lineHeight: 1.4 } }, item.title),
 				h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 } },
 					item.priority ? h('span', { className: 'cts-badge accent' }, item.priority) : null,
+					(item.prd_l3 || item.prd_l4 || item.prd_l5) ? h('span', { className: 'cts-badge' },
+						[currentModule?.name || item.module, item.prd_l3, item.prd_l4, item.prd_l5].filter(Boolean).join(' › ')
+					) : null,
+					item.prd_clause ? h('span', { className: 'cts-badge font-mono' }, `PRD §${item.prd_clause}`) : null,
 					item.feature_id ? h('span', { className: 'cts-badge' }, item.feature_id) : null,
 					item.point_id ? h('button', { type: 'button', className: 'cts-btn sm', onClick: () => jumpToPoint(item.point_id) }, `测试点 ${item.point_id}`) : null,
 					item.variant_action ? h('span', { className: 'cts-badge' }, `触发：${item.variant_action}`) : null
@@ -3250,6 +3261,10 @@ function TestingStep() {
 						h('option', { value: 'gaps' }, `待补 UI 图 (${gapsCount})`),
 						h('option', { value: 'issues' }, `待修正质量项 (${toArray(triageCases.red).length})`)
 					) : null,
+					tab === 'cases' && l3Options.length > 0 ? h('select', { className: 'cts-select', style: { width: 155 }, value: l3Filter, onChange: (e) => setL3Filter(e.target.value) },
+						h('option', { value: 'all' }, `全部三级模块 (${l3Options.length})`),
+						l3Options.map((l3) => h('option', { key: l3, value: l3 }, l3))
+					) : null,
 					h('input', { className: 'cts-input', style: { width: 220 }, value: search, onChange: (e) => setSearch(e.target.value), placeholder: '搜索编号 / 标题 / 信号 / 预期…' })
 				)
 			),
@@ -3397,7 +3412,12 @@ function TestingStep() {
 												h('div', { style: { fontSize: 11, color: 'var(--ink-secondary)', marginTop: 2 } },
 													tab === 'points'
 														? [item.condition, item.action].filter(Boolean).join(' → ')
-														: [item.feature_id, item.point_id].filter(Boolean).join(' · ')
+														: [
+															[item.prd_l3, item.prd_l4].filter(Boolean).join(' › '),
+															item.prd_clause ? `§${item.prd_clause}` : '',
+															item.feature_id,
+															item.point_id
+														].filter(Boolean).join(' · ')
 												)
 											),
 											h('td', null,
@@ -4518,10 +4538,10 @@ function JobsDrawer() {
 						h('span', { className: `cts-badge ${badgeCls}` }, badgeLabel)
 					),
 					h('div', { className: 'font-mono tnum', style: { fontSize: 11.5, color: 'var(--ink-secondary)', marginBottom: 10 } },
-						`批次 ${liveRun.batch}${liveRun.total ? `/${liveRun.total}` : ''} · 已产出 ${liveRun.produced} 条` +
-						(liveRun.selectedCount ? ` · 选中 ${liveRun.selectedCount}` : '') +
-						(liveRun.completedIds?.length ? ` · 成功 ${liveRun.completedIds.length}` : '') +
-						(failedIds.length ? ` · 失败 ${failedIds.length}` : '')
+						`批次 ${liveRun.batch}${liveRun.total ? `/${liveRun.total}` : ''}` +
+						(liveRun.selectedCount
+							? ` · 模块总数 ${liveRun.produced} · 选中 ${liveRun.selectedCount} · 本次新增 ${liveRun.completedIds?.length || 0}${failedIds.length ? ` · 失败 ${failedIds.length}` : ''}`
+							: ` · 已产出 ${liveRun.produced} 条${failedIds.length ? ` · 失败 ${failedIds.length}` : ''}`)
 					),
 					liveRun.error ? h('div', { className: 'cts-badge fail', style: { whiteSpace: 'normal', marginBottom: 10, padding: '6px 8px' } },
 						`中断原因：${liveRun.error}`
@@ -4602,6 +4622,21 @@ function JobsDrawer() {
 }
 
 		// === web/drawers/GovernanceDrawer.js ===
+const TERMINAL_STAGES = new Set(['completed', 'done', 'finished', 'partial', 'failed', 'error', 'aborted', 'stopped']);
+
+function formatLocalWithTz(iso) {
+	if (!iso) return '';
+	const d = new Date(iso);
+	if (Number.isNaN(d.getTime())) return String(iso).replace('T', ' ').slice(0, 19);
+	const pad = (n) => String(n).padStart(2, '0');
+	const offMin = -d.getTimezoneOffset();
+	const sign = offMin >= 0 ? '+' : '-';
+	const tzH = Math.floor(Math.abs(offMin) / 60);
+	const tzM = Math.abs(offMin) % 60;
+	const tz = tzM ? `UTC${sign}${tzH}:${pad(tzM)}` : `UTC${sign}${tzH}`;
+	return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())} (${tz})`;
+}
+
 function aggregateRuns(rawItems) {
 	const byRun = new Map();
 	const list = [];
@@ -4612,18 +4647,21 @@ function aggregateRuns(rawItems) {
 			const entry = {
 				...row,
 				startedAt: row.stage === 'started' ? row.at : '',
-				endedAt: row.stage !== 'started' ? row.at : '',
+				endedAt: TERMINAL_STAGES.has(row.stage) ? row.at : '',
 				detailText: row.detail || ''
 			};
 			byRun.set(key, entry);
 			list.push(entry);
 		} else {
-			if (row.stage === 'started') existing.startedAt = row.at;
-			else {
-				if (!existing.endedAt) {
+			if (row.stage === 'started') {
+				if (!existing.startedAt || new Date(row.at) < new Date(existing.startedAt)) existing.startedAt = row.at;
+			} else if (TERMINAL_STAGES.has(row.stage)) {
+				if (!existing.endedAt || new Date(row.at) >= new Date(existing.endedAt)) {
 					existing.stage = row.stage;
 					existing.endedAt = row.at;
 				}
+				if (row.detail) existing.detailText = row.detail;
+			} else if (!TERMINAL_STAGES.has(existing.stage)) {
 				if (row.detail && !existing.detailText) existing.detailText = row.detail;
 			}
 		}
@@ -4687,21 +4725,22 @@ function GovernanceDrawer() {
 	};
 
 	const runs = React.useMemo(() => aggregateRuns(activities), [activities]);
-	const completedCount = runs.filter((r) => r.stage === 'completed').length;
-	const failedCount = runs.filter((r) => r.stage === 'failed').length;
-	const runningCount = runs.filter((r) => r.stage === 'started').length;
+	const completedCount = runs.filter((r) => ['completed', 'done', 'finished'].includes(r.stage)).length;
+	const failedCount = runs.filter((r) => ['failed', 'error', 'aborted', 'stopped'].includes(r.stage)).length;
+	const runningCount = runs.filter((r) => !TERMINAL_STAGES.has(r.stage)).length;
 	const passRate = runs.length ? `${Math.round(((completedCount) / Math.max(1, completedCount + failedCount)) * 100)}%` : '—';
 
 	const filteredRuns = React.useMemo(() => {
 		if (roleFilter === 'all') return runs;
-		if (roleFilter === 'failed') return runs.filter((r) => r.stage === 'failed');
+		if (roleFilter === 'failed') return runs.filter((r) => ['failed', 'error', 'aborted', 'stopped'].includes(r.stage));
 		if (roleFilter === 'platform') return runs.filter((r) => r.role === 'platform');
 		return runs.filter((r) => r.role && r.role !== 'platform');
 	}, [runs, roleFilter]);
 
 	const stageBadge = (stage) => {
-		if (stage === 'completed') return h('span', { className: 'cts-badge pass' }, '完成');
-		if (stage === 'failed') return h('span', { className: 'cts-badge fail' }, '中断');
+		if (['completed', 'done', 'finished'].includes(stage)) return h('span', { className: 'cts-badge pass' }, '完成');
+		if (stage === 'partial') return h('span', { className: 'cts-badge warn' }, '部分完成');
+		if (['failed', 'error', 'aborted', 'stopped'].includes(stage)) return h('span', { className: 'cts-badge fail' }, '中断');
 		return h('span', { className: 'cts-badge accent' }, '执行中');
 	};
 
@@ -4768,7 +4807,7 @@ function GovernanceDrawer() {
 							),
 							act.detailText ? h('div', { style: { fontSize: 12, color: 'var(--ink-secondary)', marginTop: 4, wordBreak: 'break-word' } }, act.detailText) : null,
 							h('div', { className: 'font-mono tnum', style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6, fontSize: 10.5, color: 'var(--ink-secondary)' } },
-								h('span', null, act.at ? act.at.replace('T', ' ').slice(0, 19) : ''),
+								h('span', null, formatLocalWithTz(act.endedAt || act.at)),
 								act.duration ? h('span', { style: { color: 'var(--accent)' } }, `耗时 ${act.duration}`) : null,
 								act.role ? h('span', null, act.role) : null,
 								act.artifact ? h('span', null, act.artifact) : null

@@ -166,7 +166,7 @@ import { parseDbc, auditCases, auditQuotes, locateSignal, directionOf, suggestSi
 import { auditMutationSensitivity } from './mutation-audit.js';
 import { enqueueJob, listJobs, getJob, pauseJob, cancelJob, resumeJob, steerJob, isJobPauseRequested, getJobSteeringNotes } from './job-runner.js';
 import { caseContentDigest as caseDigest, REVIEW_FIELDS, loadReviews, recordReview, recordReviews, approvalGate, applyReviewExport, firstReviewStats, PASS, validateReceipts, loadReviewPages, saveReviewPage, reviewConfigKey, classifyApprovalBuckets } from './quality-gate.js';
-import { applyAuthority, applyCaseIds, attachReviewCard, buildGaps, buildRestore, normalizeCaseStructure, structureCase, enrichSignals, boundaryTargets, boundaryPrompt, buildCells, matrixPrompt, familyCoverage, digestOf, assignUnassigned, factPrompt, factTask, pointPrompt, casePrompt, caseVariant, parseJson, mergeFacts, mergePoints, checkPointQuality, mergeCases, mergeCasesDetailed, keepPointReviews, lint, isPointCopy, load as loadArtifact, save as saveArtifact, archive as archiveArtifact, exportCases, EXPORT_TEMPLATES, CASE_COLUMN_KEYS, applyPatch, removeItem, markReview, coverage, reviewPrompt, featurePrompt, mergeFeatures, attachFeatures, decorateCases, buildClosedLoopCoveragePlan, closedLoopForBatch, evaluateClosedLoopCoverage, closedLoopSupplementPrompt, buildExhaustiveExpansionHints, resolvePointFeedbackAttribution, enrichPrepareFeedbackReadback } from './artifacts.js';
+import { applyAuthority, applyCaseIds, attachReviewCard, buildGaps, buildRestore, normalizeCaseStructure, structureCase, enrichSignals, boundaryTargets, boundaryPrompt, buildCells, matrixPrompt, familyCoverage, digestOf, assignUnassigned, factPrompt, factTask, pointPrompt, casePrompt, caseVariant, parseJson, mergeFacts, mergePoints, checkPointQuality, mergeCases, mergeCasesDetailed, keepPointReviews, lint, isPointCopy, load as loadArtifact, save as saveArtifact, archive as archiveArtifact, exportCases, EXPORT_TEMPLATES, CASE_COLUMN_KEYS, applyPatch, removeItem, markReview, coverage, reviewPrompt, featurePrompt, mergeFeatures, attachFeatures, decorateCases, attachPrdTaxonomy, buildClosedLoopCoveragePlan, closedLoopForBatch, evaluateClosedLoopCoverage, closedLoopSupplementPrompt, buildExhaustiveExpansionHints, resolvePointFeedbackAttribution, enrichPrepareFeedbackReadback } from './artifacts.js';
 
 export const name = 'cts-agent';
 export const inject = ['webServer', 'connection', 'tools'];
@@ -8799,6 +8799,10 @@ export function apply(ctx, config) {
 					const states = loadStates(root, body.project);
 					// structureCase 对结构化用例只刷新序号与来源缺口，不会由字符串反推覆盖锚点。
 					for (const item of cases.items) structureCase(item);
+					if (cases.items.length) {
+						const evDoc = await scopedEvidence(body.project).catch(() => ({ items: [] }));
+						attachPrdTaxonomy(cases.items, { points, facts, evidenceItems: evDoc?.items || [] });
+					}
 					const pointQuality = checkPointQuality(points.items, new Set(facts.items.map((item) => item.fact_id)),
 						new Set(states.items.flatMap((machine) => (machine.transitions || []).map((entry) => entry.transition_id))));
 					const frozen = frozenModel(root, body.project);

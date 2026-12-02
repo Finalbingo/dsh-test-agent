@@ -2,6 +2,21 @@ import { apiCall, toArray } from '../api/rpc.js';
 import { useWorkspace } from '../store/workspace.js';
 import { SideDrawer } from '../components/ui.js';
 
+const TERMINAL_STAGES = new Set(['completed', 'done', 'finished', 'partial', 'failed', 'error', 'aborted', 'stopped']);
+
+function formatLocalWithTz(iso) {
+	if (!iso) return '';
+	const d = new Date(iso);
+	if (Number.isNaN(d.getTime())) return String(iso).replace('T', ' ').slice(0, 19);
+	const pad = (n) => String(n).padStart(2, '0');
+	const offMin = -d.getTimezoneOffset();
+	const sign = offMin >= 0 ? '+' : '-';
+	const tzH = Math.floor(Math.abs(offMin) / 60);
+	const tzM = Math.abs(offMin) % 60;
+	const tz = tzM ? `UTC${sign}${tzH}:${pad(tzM)}` : `UTC${sign}${tzH}`;
+	return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())} (${tz})`;
+}
+
 function aggregateRuns(rawItems) {
 	const byRun = new Map();
 	const list = [];
@@ -12,18 +27,21 @@ function aggregateRuns(rawItems) {
 			const entry = {
 				...row,
 				startedAt: row.stage === 'started' ? row.at : '',
-				endedAt: row.stage !== 'started' ? row.at : '',
+				endedAt: TERMINAL_STAGES.has(row.stage) ? row.at : '',
 				detailText: row.detail || ''
 			};
 			byRun.set(key, entry);
 			list.push(entry);
 		} else {
-			if (row.stage === 'started') existing.startedAt = row.at;
-			else {
-				if (!existing.endedAt) {
+			if (row.stage === 'started') {
+				if (!existing.startedAt || new Date(row.at) < new Date(existing.startedAt)) existing.startedAt = row.at;
+			} else if (TERMINAL_STAGES.has(row.stage)) {
+				if (!existing.endedAt || new Date(row.at) >= new Date(existing.endedAt)) {
 					existing.stage = row.stage;
 					existing.endedAt = row.at;
 				}
+				if (row.detail) existing.detailText = row.detail;
+			} else if (!TERMINAL_STAGES.has(existing.stage)) {
 				if (row.detail && !existing.detailText) existing.detailText = row.detail;
 			}
 		}
@@ -87,21 +105,22 @@ export function GovernanceDrawer() {
 	};
 
 	const runs = React.useMemo(() => aggregateRuns(activities), [activities]);
-	const completedCount = runs.filter((r) => r.stage === 'completed').length;
-	const failedCount = runs.filter((r) => r.stage === 'failed').length;
-	const runningCount = runs.filter((r) => r.stage === 'started').length;
+	const completedCount = runs.filter((r) => ['completed', 'done', 'finished'].includes(r.stage)).length;
+	const failedCount = runs.filter((r) => ['failed', 'error', 'aborted', 'stopped'].includes(r.stage)).length;
+	const runningCount = runs.filter((r) => !TERMINAL_STAGES.has(r.stage)).length;
 	const passRate = runs.length ? `${Math.round(((completedCount) / Math.max(1, completedCount + failedCount)) * 100)}%` : '—';
 
 	const filteredRuns = React.useMemo(() => {
 		if (roleFilter === 'all') return runs;
-		if (roleFilter === 'failed') return runs.filter((r) => r.stage === 'failed');
+		if (roleFilter === 'failed') return runs.filter((r) => ['failed', 'error', 'aborted', 'stopped'].includes(r.stage));
 		if (roleFilter === 'platform') return runs.filter((r) => r.role === 'platform');
 		return runs.filter((r) => r.role && r.role !== 'platform');
 	}, [runs, roleFilter]);
 
 	const stageBadge = (stage) => {
-		if (stage === 'completed') return h('span', { className: 'cts-badge pass' }, '完成');
-		if (stage === 'failed') return h('span', { className: 'cts-badge fail' }, '中断');
+		if (['completed', 'done', 'finished'].includes(stage)) return h('span', { className: 'cts-badge pass' }, '完成');
+		if (stage === 'partial') return h('span', { className: 'cts-badge warn' }, '部分完成');
+		if (['failed', 'error', 'aborted', 'stopped'].includes(stage)) return h('span', { className: 'cts-badge fail' }, '中断');
 		return h('span', { className: 'cts-badge accent' }, '执行中');
 	};
 
@@ -168,7 +187,7 @@ export function GovernanceDrawer() {
 							),
 							act.detailText ? h('div', { style: { fontSize: 12, color: 'var(--ink-secondary)', marginTop: 4, wordBreak: 'break-word' } }, act.detailText) : null,
 							h('div', { className: 'font-mono tnum', style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6, fontSize: 10.5, color: 'var(--ink-secondary)' } },
-								h('span', null, act.at ? act.at.replace('T', ' ').slice(0, 19) : ''),
+								h('span', null, formatLocalWithTz(act.endedAt || act.at)),
 								act.duration ? h('span', { style: { color: 'var(--accent)' } }, `耗时 ${act.duration}`) : null,
 								act.role ? h('span', null, act.role) : null,
 								act.artifact ? h('span', null, act.artifact) : null

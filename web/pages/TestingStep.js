@@ -4,7 +4,7 @@ import { EmptyState } from '../components/ui.js';
 
 export function TestingStep() {
 	const {
-		projectId, moduleId, workbench, canEdit, liveRun,
+		projectId, moduleId, currentModule, workbench, canEdit, liveRun,
 		subTab, setSubTab, refreshWorkbench, startGenerate,
 		navigate, notify, openEvidence, pointIdsFilter, setPointIdsFilter,
 		refreshJobs, setDrawer, revision, bumpRevision
@@ -18,6 +18,7 @@ export function TestingStep() {
 	const [busy, setBusy] = React.useState('');
 	const [search, setSearch] = React.useState('');
 	const [filterMode, setFilterMode] = React.useState('all'); // all | gaps | issues | pilot
+	const [l3Filter, setL3Filter] = React.useState('all');
 	const [page, setPage] = React.useState(1);
 	const [selectedPointIds, setSelectedPointIds] = React.useState([]);
 	const [activeItem, setActiveItem] = React.useState(null);
@@ -62,7 +63,7 @@ export function TestingStep() {
 	}, [projectId, moduleId, notify]);
 
 	React.useEffect(() => { loadAll(); }, [loadAll, revision]);
-	React.useEffect(() => { setPage(1); }, [tab, filterMode, search]);
+	React.useEffect(() => { setPage(1); }, [tab, filterMode, l3Filter, search]);
 
 	const points = art?.points?.items || [];
 	const cases = art?.cases?.items || [];
@@ -403,16 +404,22 @@ export function TestingStep() {
 		if (found) setActiveItem(found);
 	};
 
+	const l3Options = React.useMemo(
+		() => Array.from(new Set(cases.map((c) => c.prd_l3).filter(Boolean))),
+		[cases]
+	);
+
 	const filteredCases = React.useMemo(() => {
 		const q = search.trim().toLowerCase();
 		return cases.filter((c) => {
 			if (filterMode === 'pilot' && pointIdsFilter.length && !pointIdsFilter.includes(c.point_id)) return false;
 			if (filterMode === 'gaps' && !scopedGaps[c.case_id]) return false;
 			if (filterMode === 'issues' && !toArray(triageCases.red).includes(c.case_id)) return false;
+			if (l3Filter !== 'all' && (c.prd_l3 || '') !== l3Filter) return false;
 			if (!q) return true;
-			return `${c.case_id} ${c.title || ''} ${c.point_id || ''} ${toTextLines(c.expected).join(' ')} ${toArray(c.signals).join(' ')}`.toLowerCase().includes(q);
+			return `${c.case_id} ${c.title || ''} ${c.point_id || ''} ${c.prd_l3 || ''} ${c.prd_l4 || ''} ${c.prd_l5 || ''} ${c.prd_clause || ''} ${toTextLines(c.expected).join(' ')} ${toArray(c.signals).join(' ')}`.toLowerCase().includes(q);
 		});
-	}, [cases, filterMode, pointIdsFilter, scopedGaps, triageCases, search]);
+	}, [cases, filterMode, l3Filter, pointIdsFilter, scopedGaps, triageCases, search]);
 
 	const filteredPoints = React.useMemo(() => {
 		const q = search.trim().toLowerCase();
@@ -489,6 +496,10 @@ export function TestingStep() {
 				h('div', { style: { fontWeight: 600, fontSize: 14.5, lineHeight: 1.4 } }, item.title),
 				h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 } },
 					item.priority ? h('span', { className: 'cts-badge accent' }, item.priority) : null,
+					(item.prd_l3 || item.prd_l4 || item.prd_l5) ? h('span', { className: 'cts-badge' },
+						[currentModule?.name || item.module, item.prd_l3, item.prd_l4, item.prd_l5].filter(Boolean).join(' › ')
+					) : null,
+					item.prd_clause ? h('span', { className: 'cts-badge font-mono' }, `PRD §${item.prd_clause}`) : null,
 					item.feature_id ? h('span', { className: 'cts-badge' }, item.feature_id) : null,
 					item.point_id ? h('button', { type: 'button', className: 'cts-btn sm', onClick: () => jumpToPoint(item.point_id) }, `测试点 ${item.point_id}`) : null,
 					item.variant_action ? h('span', { className: 'cts-badge' }, `触发：${item.variant_action}`) : null
@@ -715,6 +726,10 @@ export function TestingStep() {
 						h('option', { value: 'gaps' }, `待补 UI 图 (${gapsCount})`),
 						h('option', { value: 'issues' }, `待修正质量项 (${toArray(triageCases.red).length})`)
 					) : null,
+					tab === 'cases' && l3Options.length > 0 ? h('select', { className: 'cts-select', style: { width: 155 }, value: l3Filter, onChange: (e) => setL3Filter(e.target.value) },
+						h('option', { value: 'all' }, `全部三级模块 (${l3Options.length})`),
+						l3Options.map((l3) => h('option', { key: l3, value: l3 }, l3))
+					) : null,
 					h('input', { className: 'cts-input', style: { width: 220 }, value: search, onChange: (e) => setSearch(e.target.value), placeholder: '搜索编号 / 标题 / 信号 / 预期…' })
 				)
 			),
@@ -862,7 +877,12 @@ export function TestingStep() {
 												h('div', { style: { fontSize: 11, color: 'var(--ink-secondary)', marginTop: 2 } },
 													tab === 'points'
 														? [item.condition, item.action].filter(Boolean).join(' → ')
-														: [item.feature_id, item.point_id].filter(Boolean).join(' · ')
+														: [
+															[item.prd_l3, item.prd_l4].filter(Boolean).join(' › '),
+															item.prd_clause ? `§${item.prd_clause}` : '',
+															item.feature_id,
+															item.point_id
+														].filter(Boolean).join(' · ')
 												)
 											),
 											h('td', null,
