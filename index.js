@@ -3898,10 +3898,17 @@ export function apply(ctx, config) {
 					].filter(Boolean).join('\n\n');
 					const emitImageWarning = (error) => { imageWarning = error.message; };
 					const sliceVisuals = Object.fromEntries(sliceIds.map((id) => [id, visualsByPoint[id]]));
+					const sliceDiags = [];
 					const rawText = await collectCase(model, projectId, instructions + caseInput, sliceVisuals, emitImageWarning);
 					const parsed = parseJson(rawText);
-					if (!parsed) send('batch.parse_failed', { batch: index + 1, chars: String(rawText || '').length, tail: String(rawText || '').slice(-200) });
+					if (!parsed) {
+						send('batch.parse_failed', { batch: index + 1, chars: String(rawText || '').length, tail: String(rawText || '').slice(-200) });
+						sliceDiags.push({ stage: 'parse_failed', point_ids: sliceIds, raw_chars: String(rawText || '').length, parsed_ok: false, tail: String(rawText || '').slice(-200) });
+					}
 					const merged = mergeCasesDetailed(sliceUntouched, parsed, new Set(sliceIds), writingPointMap);
+					if (parsed && merged.added.length === 0 && merged.dropped.length === 0) {
+						sliceDiags.push({ stage: 'empty_output', point_ids: sliceIds, raw_chars: String(rawText || '').length, parsed_ok: true, keys: Object.keys(parsed || {}).slice(0, 8) });
+					}
 					// Step 3: 批内接入 DBC 硬缺陷即时回炉（unknown_message / unknown_signal / value_out_of_range，跳过 deferred）
 					const dbcRejectsByPoint = new Map();
 					if (hintDbc && merged.added.length > 0) {
@@ -3971,37 +3978,53 @@ export function apply(ctx, config) {
 					}
 					merged.added = merged.added.filter((item) => !redoPoints.has(item.point_id) || redo.has(caseVariant(item)));
 					if (variant) merged.added = merged.added.filter((item) => caseVariant(item) === caseVariant(variant));
-					return { sliceAdded: merged.added, sliceDrops: merged.dropped };
+					return { sliceAdded: merged.added, sliceDrops: merged.dropped, sliceDiags };
 				};
-				try {
-					let rawAdded = [];
-					let rawDrops = [];
+				const runWithSplit = async (slice, untouched, depth = 0) => {
+					let sliceAdded = [];
+					let sliceDrops = [];
+					const sliceDiags = [];
 					let sliceError = null;
 					try {
-						const first = await runSlice(batch, initialUntouched);
-						rawAdded = first.sliceAdded;
-						rawDrops = first.sliceDrops;
+						const res = await runSlice(slice, untouched);
+						sliceAdded = res.sliceAdded;
+						sliceDrops = res.sliceDrops;
+						sliceDiags.push(...(res.sliceDiags || []));
 					} catch (err) {
 						sliceError = err;
+						sliceDiags.push({
+							stage: 'exception',
+							depth,
+							point_ids: slice.map((p) => p.point_id),
+							error: err instanceof Error ? err.message : String(err)
+						});
 					}
-					// 通用批次自愈：若整批无可用产出（解析截断或异常）且测试点数 > 2，自动二分拆半重试一次。
-					if ((sliceError || (rawAdded.length === 0 && rawDrops.length === 0)) && batch.length > 2 && !aborted) {
-						const mid = Math.ceil(batch.length / 2);
-						send('phase', { step: index + 1, total: batches.length, label: `展开用例 ${index + 1}/${batches.length}（拆半重试）` });
-						const left = await runSlice(batch.slice(0, mid), initialUntouched).catch(() => ({ sliceAdded: [], sliceDrops: [] }));
-						const right = await runSlice(batch.slice(mid), [...initialUntouched, ...left.sliceAdded]).catch(() => ({ sliceAdded: [], sliceDrops: [] }));
-						rawAdded = [...left.sliceAdded, ...right.sliceAdded];
-						rawDrops = [...left.sliceDrops, ...right.sliceDrops];
-						if (rawAdded.length || rawDrops.length) sliceError = null;
+					// 递归二分自愈（最多 3 层：8→4→2→1），保留每片真实诊断，不再吞错。
+					if ((sliceError || (sliceAdded.length === 0 && sliceDrops.length === 0)) && slice.length > 1 && depth < 3 && !aborted) {
+						const mid = Math.ceil(slice.length / 2);
+						send('phase', { step: index + 1, total: batches.length, label: `展开用例 ${index + 1}/${batches.length}（拆半重试 ${slice.length}→${mid}+${slice.length - mid}）` });
+						const left = await runWithSplit(slice.slice(0, mid), untouched, depth + 1);
+						const right = await runWithSplit(slice.slice(mid), [...untouched, ...left.sliceAdded], depth + 1);
+						sliceAdded = [...left.sliceAdded, ...right.sliceAdded];
+						sliceDrops = [...left.sliceDrops, ...right.sliceDrops];
+						sliceDiags.push(...left.sliceDiags, ...right.sliceDiags);
+						if (sliceAdded.length || sliceDrops.length) sliceError = null;
 					}
-					if (sliceError) throw sliceError;
-					return { batchPoints, rawAdded, rawDrops, hints, visualsByPoint, error: null };
+					return { sliceAdded, sliceDrops, sliceDiags, sliceError };
+				};
+				try {
+					const { sliceAdded: rawAdded, sliceDrops: rawDrops, sliceDiags: diagnostics, sliceError } = await runWithSplit(batch, initialUntouched, 0);
+					if (sliceError && rawAdded.length === 0 && rawDrops.length === 0) {
+						const reason = sliceError instanceof Error ? sliceError.message : String(sliceError);
+						return { batchPoints, rawAdded: [], rawDrops: [], hints, visualsByPoint, diagnostics, error: reason };
+					}
+					return { batchPoints, rawAdded, rawDrops, hints, visualsByPoint, diagnostics, error: null };
 				} catch (error) {
-					return { batchPoints, rawAdded: [], rawDrops: [], hints, visualsByPoint, error: error instanceof Error ? error.message : String(error) };
+					return { batchPoints, rawAdded: [], rawDrops: [], hints, visualsByPoint, diagnostics: [], error: error instanceof Error ? error.message : String(error) };
 				}
 			}, {
 				shouldStop: () => aborted || Boolean(stopped) || isRunPaused(),
-				onResult: async ({ batchPoints, rawAdded, rawDrops, hints, visualsByPoint, error }, index) => {
+				onResult: async ({ batchPoints, rawAdded, rawDrops, hints, visualsByPoint, diagnostics = [], error }, index) => {
 					if (stopped) return;
 					if (isRunPaused()) {
 						stopped = '任务已暂停';
@@ -4009,8 +4032,8 @@ export function apply(ctx, config) {
 					}
 					if (error) {
 						failedPoints.push(...batchPoints.map((point_id) => ({ point_id, batch: index + 1, error })));
-						recordBatch(root, projectId, run, { index: index + 1, point_ids: batchPoints, status: 'failed', case_ids: [], error });
-						send('batch.failed', { batch: index + 1, point_ids: batchPoints, error });
+						recordBatch(root, projectId, run, { index: index + 1, point_ids: batchPoints, status: 'failed', case_ids: [], diagnostics, error });
+						send('batch.failed', { batch: index + 1, point_ids: batchPoints, diagnostics, error });
 						return;
 					}
 					const batchDrops = rawDrops;
@@ -4057,15 +4080,25 @@ export function apply(ctx, config) {
 						|| `C-${String(++lastCaseNumber).padStart(4, '0')}` }));
 					const produced = new Set(added.map((item) => item.point_id));
 					const completedVariants = new Set(added.map(caseVariant));
+					const diagForPoint = (pid) => {
+						const matched = diagnostics.filter((d) => Array.isArray(d.point_ids) && d.point_ids.includes(pid));
+						if (!matched.length) return '';
+						const last = matched[matched.length - 1];
+						if (last.stage === 'parse_failed') return `parse_failed(${last.raw_chars} chars)`;
+						if (last.stage === 'exception') return `exception: ${last.error}`;
+						if (last.stage === 'empty_output') return `empty_output(${last.raw_chars} chars)`;
+						return last.stage || '';
+					};
 					const missingInBatch = batchPoints.filter((point_id) => !produced.has(point_id)
 						|| [...redo].some(([key, item]) => item.point_id === point_id && !completedVariants.has(key))).map((point_id) => ({
 						point_id, batch: index + 1,
-						error: batchDrops.filter((drop) => drop.point_id === point_id).map((drop) => drop.reason).join('、') || '模型未返回该测试点的可用用例'
+						error: batchDrops.filter((drop) => drop.point_id === point_id).map((drop) => drop.reason).join('、') || diagForPoint(point_id) || '模型未返回该测试点的可用用例'
 					}));
 					failedPoints.push(...missingInBatch);
 					if (!added.length) {
-						recordBatch(root, projectId, run, { index: index + 1, point_ids: [], status: 'failed', case_ids: [], failed_points: missingInBatch, error: '模型没有返回可用用例' });
-						send('batch.failed', { batch: index + 1, point_ids: batchPoints, error: '模型没有返回可用用例' });
+						const summaryErr = missingInBatch.map((m) => `${m.point_id}:${m.error}`).slice(0, 3).join('；') || '模型没有返回可用用例';
+						recordBatch(root, projectId, run, { index: index + 1, point_ids: [], status: 'failed', case_ids: [], failed_points: missingInBatch, diagnostics, error: summaryErr });
+						send('batch.failed', { batch: index + 1, point_ids: batchPoints, diagnostics, error: summaryErr });
 						return;
 					}
 					const byVariant = new Map(items.map((item) => [caseVariant(item), item]));

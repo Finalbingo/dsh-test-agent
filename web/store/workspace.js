@@ -220,6 +220,7 @@ export function WorkspaceProvider({ children }) {
 		const ctrl = new AbortController();
 		runAbortRef.current = ctrl;
 		const label = opts.label || params.kind || '生成中';
+		const baselineCount = Math.max(0, Number(opts.baselineCount || 0));
 		setLiveRun({
 			running: true,
 			status: 'running',
@@ -228,7 +229,9 @@ export function WorkspaceProvider({ children }) {
 			label,
 			batch: 0,
 			total: 0,
-			produced: 0,
+			baselineCount,
+			produced: baselineCount,
+			addedCount: 0,
 			selectedCount: Array.isArray(params.point_ids) ? params.point_ids.length : 0,
 			completedIds: [],
 			failedIds: [],
@@ -262,7 +265,8 @@ export function WorkspaceProvider({ children }) {
 					if (typeof data.count === 'number') producedCount = data.count;
 					setLiveRun((prev) => prev ? {
 						...prev,
-						produced: typeof data.count === 'number' ? data.count : prev.produced
+						produced: typeof data.count === 'number' ? data.count : prev.produced,
+						addedCount: typeof data.count === 'number' ? Math.max(0, data.count - (prev.baselineCount || 0)) : prev.addedCount
 					} : prev);
 				} else if (event === 'progress') {
 					if (typeof data.produced === 'number') producedCount = data.produced;
@@ -310,6 +314,7 @@ export function WorkspaceProvider({ children }) {
 					setLiveRun((prev) => prev ? {
 						...prev,
 						produced: typeof data?.count === 'number' ? data.count : prev.produced,
+						addedCount: completedIds.length || (typeof data?.count === 'number' ? Math.max(0, data.count - (prev.baselineCount || 0)) : prev.addedCount),
 						status: endStatus,
 						completedIds,
 						failedIds,

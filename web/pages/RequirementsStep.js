@@ -169,6 +169,7 @@ export function RequirementsStep() {
 			title: c.title || '',
 			feature_id: c.feature_id || '',
 			transition_ref: c.transition_ref || '',
+			fact_refs: toArray(c.fact_refs).join(', '),
 			condition: c.condition || '',
 			trigger: c.trigger || '',
 			expected: c.expected || '',
@@ -180,6 +181,12 @@ export function RequirementsStep() {
 	const handleSaveContract = async (item, overrides = {}, approve = false) => {
 		setBusy(item.contract_id);
 		try {
+			const normalizedOverrides = { ...overrides };
+			if (typeof normalizedOverrides.fact_refs === 'string') {
+				normalizedOverrides.fact_refs = Array.from(new Set(
+					normalizedOverrides.fact_refs.split(/[,，、\s]+/).map((s) => s.trim()).filter(Boolean)
+				));
+			}
 			const patch = {
 				feature_id: item.feature_id,
 				transition_ref: item.transition_ref || '',
@@ -193,7 +200,7 @@ export function RequirementsStep() {
 				verification: item.verification || '',
 				interactions: item.interactions || '',
 				recovery: item.recovery || '',
-				...overrides
+				...normalizedOverrides
 			};
 			await apiCall('contracts.save', {
 				project: projectId,
@@ -399,6 +406,8 @@ export function RequirementsStep() {
 					h('input', { className: 'cts-input', value: contractDraft.verification || '', onChange: (e) => setContractDraft({ ...contractDraft, verification: e.target.value }) }),
 					h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '恢复条件 (recovery)'),
 					h('input', { className: 'cts-input', value: contractDraft.recovery || '', onChange: (e) => setContractDraft({ ...contractDraft, recovery: e.target.value }) }),
+					h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '关联事实编号 (fact_refs，逗号分隔)'),
+					h('input', { className: 'cts-input font-mono', value: contractDraft.fact_refs || '', placeholder: '例如 F-0039, F-0045', onChange: (e) => setContractDraft({ ...contractDraft, fact_refs: e.target.value }) }),
 					h('div', { style: { display: 'flex', gap: 8, paddingTop: 4 } },
 						h('button', { type: 'button', className: 'cts-btn sm', disabled: busy === selected.contract_id, onClick: () => handleSaveContract(selected, contractDraft, false) }, '保存草稿'),
 						h('button', { type: 'button', className: 'cts-btn sm primary', disabled: busy === selected.contract_id, onClick: () => handleSaveContract(selected, contractDraft, true) }, '保存并批准')

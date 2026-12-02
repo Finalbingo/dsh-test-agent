@@ -176,9 +176,10 @@ export function TestingStep() {
 				return;
 			}
 			const eligibleSet = new Set(allEligible);
-			const scope = selectedOutlineFeatures === null
-				? allEligible
-				: selectedOutlineFeatures.filter((id) => eligibleSet.has(id));
+			const preferred = selectedOutlineFeatures === null
+				? (defaultOutlineScope.length ? defaultOutlineScope : allEligible)
+				: selectedOutlineFeatures;
+			const scope = preferred.filter((id) => eligibleSet.has(id));
 			if (!scope.length) {
 				notify('请至少勾选 1 个功能点再生成测试大纲', 'warn', 5000);
 				setOutlineScopeOpen(true);
@@ -266,6 +267,7 @@ export function TestingStep() {
 			auto_approve_selected: true
 		}, {
 			label: `${labelPrefix} (${picked.length} 条)`,
+			baselineCount: casesStale ? 0 : cases.length,
 			onDone: () => {
 				setPointIdsFilter(picked);
 				setFilterMode('pilot');

@@ -371,6 +371,7 @@ function WorkspaceProvider({ children }) {
 		const ctrl = new AbortController();
 		runAbortRef.current = ctrl;
 		const label = opts.label || params.kind || '生成中';
+		const baselineCount = Math.max(0, Number(opts.baselineCount || 0));
 		setLiveRun({
 			running: true,
 			status: 'running',
@@ -379,7 +380,9 @@ function WorkspaceProvider({ children }) {
 			label,
 			batch: 0,
 			total: 0,
-			produced: 0,
+			baselineCount,
+			produced: baselineCount,
+			addedCount: 0,
 			selectedCount: Array.isArray(params.point_ids) ? params.point_ids.length : 0,
 			completedIds: [],
 			failedIds: [],
@@ -413,7 +416,8 @@ function WorkspaceProvider({ children }) {
 					if (typeof data.count === 'number') producedCount = data.count;
 					setLiveRun((prev) => prev ? {
 						...prev,
-						produced: typeof data.count === 'number' ? data.count : prev.produced
+						produced: typeof data.count === 'number' ? data.count : prev.produced,
+						addedCount: typeof data.count === 'number' ? Math.max(0, data.count - (prev.baselineCount || 0)) : prev.addedCount
 					} : prev);
 				} else if (event === 'progress') {
 					if (typeof data.produced === 'number') producedCount = data.produced;
@@ -461,6 +465,7 @@ function WorkspaceProvider({ children }) {
 					setLiveRun((prev) => prev ? {
 						...prev,
 						produced: typeof data?.count === 'number' ? data.count : prev.produced,
+						addedCount: completedIds.length || (typeof data?.count === 'number' ? Math.max(0, data.count - (prev.baselineCount || 0)) : prev.addedCount),
 						status: endStatus,
 						completedIds,
 						failedIds,
@@ -1941,6 +1946,7 @@ function RequirementsStep() {
 			title: c.title || '',
 			feature_id: c.feature_id || '',
 			transition_ref: c.transition_ref || '',
+			fact_refs: toArray(c.fact_refs).join(', '),
 			condition: c.condition || '',
 			trigger: c.trigger || '',
 			expected: c.expected || '',
@@ -1952,6 +1958,12 @@ function RequirementsStep() {
 	const handleSaveContract = async (item, overrides = {}, approve = false) => {
 		setBusy(item.contract_id);
 		try {
+			const normalizedOverrides = { ...overrides };
+			if (typeof normalizedOverrides.fact_refs === 'string') {
+				normalizedOverrides.fact_refs = Array.from(new Set(
+					normalizedOverrides.fact_refs.split(/[,，、\s]+/).map((s) => s.trim()).filter(Boolean)
+				));
+			}
 			const patch = {
 				feature_id: item.feature_id,
 				transition_ref: item.transition_ref || '',
@@ -1965,7 +1977,7 @@ function RequirementsStep() {
 				verification: item.verification || '',
 				interactions: item.interactions || '',
 				recovery: item.recovery || '',
-				...overrides
+				...normalizedOverrides
 			};
 			await apiCall('contracts.save', {
 				project: projectId,
@@ -2171,6 +2183,8 @@ function RequirementsStep() {
 					h('input', { className: 'cts-input', value: contractDraft.verification || '', onChange: (e) => setContractDraft({ ...contractDraft, verification: e.target.value }) }),
 					h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '恢复条件 (recovery)'),
 					h('input', { className: 'cts-input', value: contractDraft.recovery || '', onChange: (e) => setContractDraft({ ...contractDraft, recovery: e.target.value }) }),
+					h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '关联事实编号 (fact_refs，逗号分隔)'),
+					h('input', { className: 'cts-input font-mono', value: contractDraft.fact_refs || '', placeholder: '例如 F-0039, F-0045', onChange: (e) => setContractDraft({ ...contractDraft, fact_refs: e.target.value }) }),
 					h('div', { style: { display: 'flex', gap: 8, paddingTop: 4 } },
 						h('button', { type: 'button', className: 'cts-btn sm', disabled: busy === selected.contract_id, onClick: () => handleSaveContract(selected, contractDraft, false) }, '保存草稿'),
 						h('button', { type: 'button', className: 'cts-btn sm primary', disabled: busy === selected.contract_id, onClick: () => handleSaveContract(selected, contractDraft, true) }, '保存并批准')
@@ -2735,9 +2749,10 @@ function TestingStep() {
 				return;
 			}
 			const eligibleSet = new Set(allEligible);
-			const scope = selectedOutlineFeatures === null
-				? allEligible
-				: selectedOutlineFeatures.filter((id) => eligibleSet.has(id));
+			const preferred = selectedOutlineFeatures === null
+				? (defaultOutlineScope.length ? defaultOutlineScope : allEligible)
+				: selectedOutlineFeatures;
+			const scope = preferred.filter((id) => eligibleSet.has(id));
 			if (!scope.length) {
 				notify('请至少勾选 1 个功能点再生成测试大纲', 'warn', 5000);
 				setOutlineScopeOpen(true);
@@ -2825,6 +2840,7 @@ function TestingStep() {
 			auto_approve_selected: true
 		}, {
 			label: `${labelPrefix} (${picked.length} 条)`,
+			baselineCount: casesStale ? 0 : cases.length,
 			onDone: () => {
 				setPointIdsFilter(picked);
 				setFilterMode('pilot');
@@ -4682,7 +4698,7 @@ function JobsDrawer() {
 					h('div', { className: 'font-mono tnum', style: { fontSize: 11.5, color: 'var(--ink-secondary)', marginBottom: 10 } },
 						`批次 ${liveRun.batch}${liveRun.total ? `/${liveRun.total}` : ''}` +
 						(liveRun.selectedCount
-							? ` · 模块总数 ${liveRun.produced} · 选中 ${liveRun.selectedCount} · 本次新增 ${liveRun.completedIds?.length || 0}${failedIds.length ? ` · 失败 ${failedIds.length}` : ''}`
+							? ` · 模块总数 ${liveRun.produced} · 选中 ${liveRun.selectedCount} · 本次新增 ${liveRun.addedCount ?? liveRun.completedIds?.length ?? 0}${failedIds.length ? ` · 失败 ${failedIds.length}` : ''}`
 							: ` · 已产出 ${liveRun.produced} 条${failedIds.length ? ` · 失败 ${failedIds.length}` : ''}`)
 					),
 					liveRun.error ? h('div', { className: 'cts-badge fail', style: { whiteSpace: 'normal', marginBottom: 10, padding: '6px 8px' } },
