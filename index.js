@@ -4090,10 +4090,19 @@ export function apply(ctx, config) {
 						return last.stage || '';
 					};
 					const missingInBatch = batchPoints.filter((point_id) => !produced.has(point_id)
-						|| [...redo].some(([key, item]) => item.point_id === point_id && !completedVariants.has(key))).map((point_id) => ({
-						point_id, batch: index + 1,
-						error: batchDrops.filter((drop) => drop.point_id === point_id).map((drop) => drop.reason).join('、') || diagForPoint(point_id) || '模型未返回该测试点的可用用例'
-					}));
+						|| [...redo].some(([key, item]) => item.point_id === point_id && !completedVariants.has(key))).map((point_id) => {
+						const drops = batchDrops.filter((drop) => drop.point_id === point_id);
+						const reasons = [...new Set(drops.map((drop) => drop.reason).filter(Boolean))];
+						const detailMsgs = [...new Set(drops.flatMap((drop) => (drop.issues || []).map((issue) => issue.message || String(issue))).filter(Boolean))].slice(0, 2);
+						const refs = [...new Set(drops.flatMap((drop) => Array.isArray(drop.assertion_refs) ? drop.assertion_refs : []).filter(Boolean))];
+						const dropMsg = reasons.length
+							? `${reasons.join('、')}${detailMsgs.length ? `（${detailMsgs.join('；')}）` : refs.length ? `（${refs.join('、')}）` : ''}`
+							: '';
+						return {
+							point_id, batch: index + 1,
+							error: dropMsg || diagForPoint(point_id) || '模型未返回该测试点的可用用例'
+						};
+					});
 					failedPoints.push(...missingInBatch);
 					if (!added.length) {
 						const summaryErr = missingInBatch.map((m) => `${m.point_id}:${m.error}`).slice(0, 3).join('；') || '模型没有返回可用用例';
@@ -4113,7 +4122,7 @@ export function apply(ctx, config) {
 						send('batch.aborted', { batch: index + 1, point_ids: batchPoints, error: stopped });
 						return;
 					}
-					recordBatch(root, projectId, run, { index: index + 1, point_ids: [...produced], status: 'ok', case_ids: added.map((item) => item.case_id), failed_points: missingInBatch });
+					recordBatch(root, projectId, run, { index: index + 1, point_ids: [...produced], status: 'ok', case_ids: added.map((item) => item.case_id), failed_points: missingInBatch, diagnostics });
 					if (repair) {
 						const revised = added.find((item) => caseVariant(item) === caseVariant(repair.item));
 						if (revised) {

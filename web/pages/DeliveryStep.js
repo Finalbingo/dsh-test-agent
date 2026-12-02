@@ -53,11 +53,19 @@ export function DeliveryStep() {
 	const handleHumanSignoff = async () => {
 		setBusy('signoff');
 		try {
-			await apiCall('review.humanSignoff', { project: projectId, module: moduleId, kind: 'cases', scope: 'green_and_p0_passed' });
+			const res = await apiCall('review.humanSignoff', { project: projectId, module: moduleId, kind: 'cases', scope: 'green_and_p0_passed' });
+			const approvedList = toArray(res?.approved);
+			const blockedList = toArray(res?.blocked);
 			await loadAll();
 			await refreshWorkbench();
 			bumpRevision();
-			notify('绿灯及 P0 通过用例已一键签收', 'pass');
+			if (approvedList.length > 0 && blockedList.length > 0) {
+				notify(`已签收 ${approvedList.length} 条绿灯用例；另有 ${blockedList.length} 条因阻断或待补项未签收，请前往测试用例复核`, 'warn', 6500);
+			} else if (approvedList.length > 0) {
+				notify(`已成功签收 ${approvedList.length} 条绿灯用例`, 'pass');
+			} else {
+				notify(`本次签收 0 条：${blockedList.length ? `${blockedList.length} 条存在阻断或待补项，` : ''}请前往「测试与用例」逐条复核或补齐`, 'warn', 6500);
+			}
 		} catch (e) {
 			notify(e.message, 'fail');
 		} finally {
