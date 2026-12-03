@@ -6332,7 +6332,8 @@ export function apply(ctx, config) {
 					return;
 				}
 				case 'assets.trash': {
-					if (body.scope !== 'global') assertWritable(body.project);
+					// 冻结保护的是模块审批产物快照；资产库项目级/全局文档移入可恢复的回收站不受模块冻结阻拦（只读项目仍由 info.readonly 拦截）。
+					if (body.scope === 'module') assertWritable(body.project);
 					const scope = String(body.scope || 'project');
 					const relative = String(body.path || '');
 					if (!relative || relative.includes('..')) throw new Error('非法路径');
@@ -6397,7 +6398,7 @@ export function apply(ctx, config) {
 					return;
 				}
 				case 'assets.restore': {
-					if (body.scope !== 'global') assertWritable(body.project);
+					if (body.scope === 'module') assertWritable(body.project);
 					const scope = String(body.scope || 'project');
 					const relative = String(body.trash || '');
 					if (!relative || relative.includes('..')) throw new Error('非法回收站路径');
