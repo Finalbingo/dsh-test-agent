@@ -34,6 +34,21 @@ function canPreviewAsset(asset) {
 	return isDesignAsset(asset) || isSignalAsset(asset) || isPrdAsset(asset);
 }
 
+function assetCategory(asset) {
+	if (isDesignAsset(asset)) return 'design';
+	if (isSignalAsset(asset)) return 'signals';
+	if (isPrdAsset(asset)) return 'prd';
+	return 'other';
+}
+
+function fileFormatLabel(asset) {
+	if (asset?.provider === 'jsdesign') return '即时设计';
+	if (asset?.provider === 'pixso' || asset?.mcp) return 'Pixso';
+	const name = String(asset?.name || asset?.path || '');
+	const ext = /\.([A-Za-z0-9]+)$/.exec(name)?.[1];
+	return ext ? ext.toUpperCase() : (asset?.kind || 'FILE');
+}
+
 function AssetPreviewView({ kind, assets, initialAsset, projectId, onBack }) {
 	const [activeId, setActiveId] = React.useState(initialAsset?.id || assets[0]?.id || '');
 	const [sideQuery, setSideQuery] = React.useState('');
@@ -429,10 +444,8 @@ export function AssetCenterPage() {
 	const list = React.useMemo(() => {
 		const q = search.trim().toLowerCase();
 		return rawList.filter((item) => {
-			if (tab === 'pool' && kindFilter !== 'all') {
-				if (kindFilter === 'design' && !isDesignAsset(item)) return false;
-				if (kindFilter === 'signals' && !isSignalAsset(item)) return false;
-				if (kindFilter === 'prd' && !isPrdAsset(item)) return false;
+			if (tab !== 'trash' && kindFilter !== 'all') {
+				if (assetCategory(item) !== kindFilter) return false;
 			}
 			if (!q) return true;
 			const copyPath = toArray(item.copies).map((c) => c.path).join(' ');
@@ -525,85 +538,102 @@ export function AssetCenterPage() {
 				)
 			) : null,
 
-			h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 14, gap: 10, flexWrap: 'wrap' } },
+			h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 10, flexWrap: 'wrap' } },
 				h('div', { className: 'cts-subtabs' },
 					h('button', { type: 'button', className: `cts-subtab${tab === 'pool' ? ' active' : ''}`, onClick: () => setTab('pool') }, `资产池 (${poolItems.length})`),
 					h('button', { type: 'button', className: `cts-subtab${tab === 'global' ? ' active' : ''}`, onClick: () => setTab('global') }, `全局共享 (${globalItems.length})`),
 					h('button', { type: 'button', className: `cts-subtab${tab === 'trash' ? ' active' : ''}`, onClick: () => setTab('trash') }, `回收站 (${trashItems.length})`)
 				),
-				h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
-					tab === 'pool' ? h('select', { className: 'cts-select', style: { width: 130 }, value: kindFilter, onChange: (e) => setKindFilter(e.target.value) },
-						h('option', { value: 'all' }, '全部类型'),
-						h('option', { value: 'prd' }, '需求文档'),
-						h('option', { value: 'signals' }, '信号/协议'),
-						h('option', { value: 'design' }, 'UI 设计稿')
-					) : null,
-					h('input', { className: 'cts-input', style: { width: 220 }, value: search, onChange: (e) => setSearch(e.target.value), placeholder: '搜索文件名 / 路径…' })
-				)
+				h('input', { className: 'cts-input', style: { width: 240 }, value: search, onChange: (e) => setSearch(e.target.value), placeholder: '搜索文件名 / 路径…' })
 			),
+
+			tab !== 'trash' ? (() => {
+				const counts = { all: rawList.length, prd: 0, signals: 0, design: 0, other: 0 };
+				for (const item of rawList) counts[assetCategory(item)] += 1;
+				const cats = [
+					{ key: 'all', label: `全部 (${counts.all})` },
+					{ key: 'prd', label: `需求文档 (${counts.prd})` },
+					{ key: 'signals', label: `信号/协议 (${counts.signals})` },
+					{ key: 'design', label: `UI 设计稿 (${counts.design})` },
+					...(counts.other ? [{ key: 'other', label: `其他 (${counts.other})` }] : [])
+				];
+				return h('div', { className: 'cts-asset-filterbar' },
+					cats.map((c) => h('button', {
+						key: c.key,
+						type: 'button',
+						className: `cts-btn sm${kindFilter === c.key ? ' primary' : ''}`,
+						onClick: () => setKindFilter(c.key)
+					}, c.label))
+				);
+			})() : null,
 
 			loading ? h('div', { className: 'cts-panel', style: { padding: 16 } }, h('div', { className: 'cts-skeleton', style: { height: 120 } }))
 				: !list.length ? h(EmptyState, {
 					title: tab === 'pool' ? '资产池暂无匹配条目' : tab === 'global' ? '全局共享目录为空' : '回收站为空',
 					detail: '点击右上角「+ 上传资料 / 接入 UI」即可上传文档/信号或接入即时设计/Pixso。'
-				}) : h('div', { className: 'cts-table-wrap' },
-					h('table', { className: 'cts-table' },
-						h('thead', null,
-							h('tr', null,
-								h('th', null, '资产名称 / 路径（点击可预览）'),
-								h('th', null, '归属与来源'),
-								h('th', { style: { textAlign: 'right' } }, '操作')
-							)
-						),
-						h('tbody', null,
-							list.slice(0, 200).map((item, idx) => {
-								const copy = toArray(item.copies)[0] || item;
-								const prov = providerLabel(item);
-								const itemKey = item.id || item.trash || copy.path || item.path || idx;
-								const previewable = tab !== 'trash' && canPreviewAsset(item);
-								const hasProjCopy = toArray(item.copies).some((c) => c.project_id) || item.scope === 'global';
-								return h('tr', { key: itemKey },
-									h('td', null,
-										h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
-											previewable
-												? h('button', {
-													type: 'button',
-													style: { border: 0, background: 'transparent', padding: 0, cursor: 'pointer', fontWeight: 600, color: 'var(--accent)', textAlign: 'left', font: 'inherit' },
-													onClick: () => openPreview(item)
-												}, item.name || copy.path || item.path)
-												: h('span', { style: { fontWeight: 500 } }, item.name || item.original_path || copy.path || item.path),
-											prov ? h('span', { className: 'cts-badge accent' }, prov) : null,
-											item.kind ? h('span', { className: 'cts-badge' }, item.kind) : null,
-											item.bytes ? h('span', { className: 'font-mono', style: { fontSize: 10.5, color: 'var(--ink-secondary)' } }, fmtSize(item.bytes)) : null
-										),
-										h('div', { className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)', marginTop: 2 } },
-											copy.path || item.original_path || item.path || ''
-										)
-									),
-									h('td', null,
-										h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 4 } },
-											h('span', { className: 'cts-badge' }, copy.storage || item.scope || 'pool'),
-											toArray(item.projects).slice(0, 3).map((p) => h('span', { key: p.id, className: 'cts-badge pass' }, p.name || p.id))
-										)
-									),
-									h('td', { style: { textAlign: 'right', whiteSpace: 'nowrap' } },
-										tab === 'trash'
-											? h('button', { type: 'button', className: 'cts-btn sm primary', disabled: busy === (item.trash || item.path), onClick: () => handleRestore(item) }, '恢复')
-											: h('div', { style: { display: 'inline-flex', gap: 6 } },
-												previewable ? h('button', { type: 'button', className: 'cts-btn sm primary', onClick: () => openPreview(item) }, isDesignAsset(item) ? '树状预览' : '预览') : null,
-												canAssignToModule ? h('button', {
-													type: 'button', className: 'cts-btn sm',
-													disabled: busy === (item.id || copy.path || item.path),
-													onClick: () => handleImportToModule(item)
-												}, '分配到当前模块') : null,
-												hasProjCopy ? h('button', { type: 'button', className: 'cts-btn sm danger', onClick: () => handleTrash(item) }, '删除') : null
-											)
+				}) : (() => {
+					const renderCard = (item, idx) => {
+						const copy = toArray(item.copies)[0] || item;
+						const prov = providerLabel(item);
+						const cat = assetCategory(item);
+						const fmt = fileFormatLabel(item);
+						const itemKey = item.id || item.trash || copy.path || item.path || idx;
+						const previewable = tab !== 'trash' && canPreviewAsset(item);
+						const hasProjCopy = toArray(item.copies).some((c) => c.project_id) || item.scope === 'global';
+						const displayName = item.name || item.original_path || copy.path || item.path;
+						return h('div', { key: itemKey, className: `cts-asset-card ${cat}` },
+							h('div', { className: 'cts-asset-card-head' },
+								previewable
+									? h('button', { type: 'button', className: 'cts-asset-card-title clickable', onClick: () => openPreview(item) }, displayName)
+									: h('div', { className: 'cts-asset-card-title' }, displayName),
+								h('span', { className: `cts-badge ${prov ? 'accent' : ''}`, style: { flexShrink: 0 } }, fmt)
+							),
+							h('div', { className: 'cts-asset-card-path' }, copy.path || item.original_path || item.path || '—'),
+							h('div', { className: 'cts-asset-card-tags' },
+								item.bytes ? h('span', { className: 'cts-badge font-mono tnum' }, fmtSize(item.bytes)) : null,
+								h('span', { className: 'cts-badge' }, copy.storage || item.scope || 'pool'),
+								toArray(item.projects).slice(0, 3).map((p) => h('span', { key: p.id, className: 'cts-badge pass' }, p.name || p.id))
+							),
+							h('div', { className: 'cts-asset-card-foot' },
+								tab === 'trash'
+									? h('button', { type: 'button', className: 'cts-btn sm primary', disabled: busy === (item.trash || item.path), onClick: () => handleRestore(item) }, '恢复')
+									: h(React.Fragment, null,
+										previewable ? h('button', { type: 'button', className: 'cts-btn sm primary', onClick: () => openPreview(item) }, isDesignAsset(item) ? '树状预览' : '预览') : null,
+										canAssignToModule ? h('button', {
+											type: 'button', className: 'cts-btn sm',
+											disabled: busy === (item.id || copy.path || item.path),
+											onClick: () => handleImportToModule(item)
+										}, '分配到当前模块') : null,
+										hasProjCopy ? h('button', { type: 'button', className: 'cts-btn sm danger', onClick: () => handleTrash(item) }, '删除') : null
 									)
+							)
+						);
+					};
+
+					const capped = list.slice(0, 200);
+					if (tab !== 'trash' && kindFilter === 'all') {
+						const groups = [
+							{ key: 'prd', title: '需求文档 (PRD / Markdown / Word / PDF)' },
+							{ key: 'signals', title: '信号与协议矩阵 (DBC / Excel / ARXML)' },
+							{ key: 'design', title: 'UI 设计稿 (即时设计 / Pixso / 图像)' },
+							{ key: 'other', title: '其他资料' }
+						];
+						return h('div', null,
+							groups.map((g) => {
+								const items = capped.filter((it) => assetCategory(it) === g.key);
+								if (!items.length) return null;
+								return h('section', { key: g.key, className: 'cts-asset-group' },
+									h('div', { className: 'cts-asset-group-head' },
+										h('span', null, g.title),
+										h('span', { className: 'font-mono tnum' }, `${items.length} 项`)
+									),
+									h('div', { className: 'cts-asset-grid' }, items.map(renderCard))
 								);
 							})
-						)
-					)
-				)
+						);
+					}
+					return h('div', { className: 'cts-asset-grid' }, capped.map(renderCard));
+				})()
 		)
 	);
 }

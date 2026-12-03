@@ -1039,6 +1039,95 @@
   .cts-md-toc { display: none; }
 }
 
+/* 全局资产库 · 分类与卡片网格 */
+.cts-asset-filterbar {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-bottom: 14px;
+}
+.cts-asset-group {
+  margin-bottom: 20px;
+}
+.cts-asset-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 2px 8px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid var(--border-hair);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+.cts-asset-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+  gap: 12px;
+}
+.cts-asset-card {
+  border: 1px solid var(--border-hair);
+  border-top: 3px solid var(--border-strong);
+  background: var(--bg-surface);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+.cts-asset-card:hover {
+  border-color: var(--border-strong);
+  background: var(--bg-canvas);
+}
+.cts-asset-card.prd { border-top-color: var(--accent); }
+.cts-asset-card.signals { border-top-color: var(--state-pass); }
+.cts-asset-card.design { border-top-color: var(--state-warn); }
+.cts-asset-card-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 8px;
+}
+.cts-asset-card-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  word-break: break-word;
+  color: var(--ink-primary);
+}
+.cts-asset-card-title.clickable {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  color: var(--accent);
+  font-family: inherit;
+}
+.cts-asset-card-title.clickable:hover { text-decoration: underline; }
+.cts-asset-card-path {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-secondary);
+  word-break: break-all;
+  line-height: 1.45;
+}
+.cts-asset-card-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.cts-asset-card-foot {
+  margin-top: auto;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-hair);
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 /* 响应式 */
 @media (max-width: 1024px) {
   .cts-kpi-grid { grid-template-columns: repeat(2, 1fr); }
