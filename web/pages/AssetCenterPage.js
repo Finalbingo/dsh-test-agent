@@ -493,7 +493,8 @@ export function AssetCenterPage() {
 						addOpen ? '收起上传 / 接入' : '+ 上传资料 / 接入 UI'
 					),
 					h('button', { type: 'button', className: 'cts-btn', onClick: loadAssets }, '刷新'),
-					canAssignToModule ? h('button', { type: 'button', className: 'cts-btn', onClick: () => navigate('materials') }, '← 返回当前模块') : null
+					canAssignToModule ? h('button', { type: 'button', className: 'cts-btn', onClick: () => navigate('materials') }, '← 返回当前模块') : null,
+					h('button', { type: 'button', className: 'cts-btn', onClick: () => navigate('projects') }, '← 返回项目总览')
 				)
 			),
 

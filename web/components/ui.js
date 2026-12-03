@@ -40,6 +40,11 @@ export function TopBar() {
 					h('div', { className: 'cts-brand-mark' }, h('div', { className: 'cts-brand-mark-inner' })),
 					h('span', { className: 'cts-brand-title' }, 'CTS 工作台')
 				),
+				route === 'assets' ? h('button', {
+					type: 'button',
+					className: 'cts-btn sm',
+					onClick: () => navigate('projects')
+				}, '← 返回主页') : null,
 				inModuleContext ? h('div', { className: 'cts-scope-group' },
 					h('select', {
 						className: 'cts-scope-select',
