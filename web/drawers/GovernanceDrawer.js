@@ -67,6 +67,46 @@ export function GovernanceDrawer() {
 	const [nextCursor, setNextCursor] = React.useState(null);
 	const [roleFilter, setRoleFilter] = React.useState('all'); // all | agent | platform | failed
 	const [busy, setBusy] = React.useState('');
+	const isStandalone = typeof window !== 'undefined' && Boolean(window.__CTS_STANDALONE__);
+	const [llmCfg, setLlmCfg] = React.useState({ baseUrl: '', model: '', apiKey: '', hasKey: false, maskedKey: '', source: '' });
+
+	const loadStandaloneLlm = React.useCallback(async () => {
+		if (!isStandalone) return;
+		try {
+			const res = await fetch('/cts/standalone/llm');
+			const data = await res.json();
+			if (data?.ok && data.state) {
+				setLlmCfg((prev) => ({
+					...prev,
+					baseUrl: data.state.baseUrl || '',
+					model: data.state.model || '',
+					hasKey: Boolean(data.state.hasKey),
+					maskedKey: data.state.maskedKey || '',
+					source: data.state.source || '',
+					apiKey: ''
+				}));
+			}
+		} catch {}
+	}, [isStandalone]);
+
+	const saveStandaloneLlm = async () => {
+		setBusy('saveLlm');
+		try {
+			const res = await fetch('/cts/standalone/llm', {
+				method: 'POST',
+				headers: { 'content-type': 'application/json' },
+				body: JSON.stringify({ baseUrl: llmCfg.baseUrl, model: llmCfg.model, apiKey: llmCfg.apiKey })
+			});
+			const data = await res.json();
+			if (!data?.ok) throw new Error(data?.error || '保存失败');
+			await loadStandaloneLlm();
+			notify('模型接口配置已保存', 'pass');
+		} catch (e) {
+			notify(e.message, 'fail');
+		} finally {
+			setBusy('');
+		}
+	};
 
 	const loadActivities = React.useCallback(async (cursor = undefined, append = false) => {
 		setBusy(append ? 'more' : 'refresh');
@@ -88,7 +128,8 @@ export function GovernanceDrawer() {
 
 	React.useEffect(() => {
 		if (open && tab === 'activity') loadActivities();
-	}, [open, tab, loadActivities]);
+		if (open && tab === 'settings' && isStandalone) loadStandaloneLlm();
+	}, [open, tab, loadActivities, isStandalone, loadStandaloneLlm]);
 
 	const handleAutoConfig = async () => {
 		if (!projectId) return;
@@ -202,17 +243,55 @@ export function GovernanceDrawer() {
 				}, busy === 'more' ? '加载中…' : '加载更早记录') : null
 			) : null,
 
-			tab === 'settings' ? h('div', { className: 'cts-panel', style: { padding: 14, display: 'flex', flexDirection: 'column', gap: 10 } },
-				!currentProject ? h('div', { style: { color: 'var(--ink-secondary)' } }, '请先选择一个项目')
-					: h(React.Fragment, null,
-						h('div', { style: { fontWeight: 600 } }, currentProject.name),
-						h('pre', { className: 'font-mono', style: { margin: 0, fontSize: 11, background: 'var(--bg-canvas)', padding: 10, border: '1px solid var(--border-hair)', overflowX: 'auto' } },
-							JSON.stringify(currentProject.quality || {}, null, 2)
-						),
-						h('button', { type: 'button', className: 'cts-btn primary sm', disabled: busy === 'autoConfig' || currentProject.readonly, onClick: handleAutoConfig },
-							busy === 'autoConfig' ? '识别中…' : '自动识别项目质量配置'
+			tab === 'settings' ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
+				isStandalone ? h('div', { className: 'cts-panel', style: { padding: 14, display: 'flex', flexDirection: 'column', gap: 8 } },
+					h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
+						h('span', { style: { fontWeight: 600 } }, '模型接口配置（独立网页版）'),
+						h('span', { className: `cts-badge ${llmCfg.hasKey ? 'pass' : 'warn'}` },
+							llmCfg.hasKey ? `已配置 (${llmCfg.maskedKey})` : '未配置 Key'
 						)
-					)
+					),
+					h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, 'Base URL（OpenAI 兼容接口）'),
+					h('input', {
+						className: 'cts-input font-mono',
+						value: llmCfg.baseUrl,
+						placeholder: 'https://api.deepseek.com/v1',
+						onChange: (e) => setLlmCfg({ ...llmCfg, baseUrl: e.target.value })
+					}),
+					h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, 'Model 名称'),
+					h('input', {
+						className: 'cts-input font-mono',
+						value: llmCfg.model,
+						placeholder: 'deepseek-chat',
+						onChange: (e) => setLlmCfg({ ...llmCfg, model: e.target.value })
+					}),
+					h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, 'API Key（留空则保留当前已存密钥）'),
+					h('input', {
+						type: 'password',
+						className: 'cts-input font-mono',
+						value: llmCfg.apiKey,
+						placeholder: llmCfg.hasKey ? `当前已存：${llmCfg.maskedKey}` : 'sk-...',
+						onChange: (e) => setLlmCfg({ ...llmCfg, apiKey: e.target.value })
+					}),
+					h('button', {
+						type: 'button',
+						className: 'cts-btn primary sm',
+						disabled: busy === 'saveLlm',
+						onClick: saveStandaloneLlm
+					}, busy === 'saveLlm' ? '保存中…' : '保存模型配置')
+				) : null,
+				h('div', { className: 'cts-panel', style: { padding: 14, display: 'flex', flexDirection: 'column', gap: 10 } },
+					!currentProject ? h('div', { style: { color: 'var(--ink-secondary)' } }, '请先选择一个项目')
+						: h(React.Fragment, null,
+							h('div', { style: { fontWeight: 600 } }, currentProject.name),
+							h('pre', { className: 'font-mono', style: { margin: 0, fontSize: 11, background: 'var(--bg-canvas)', padding: 10, border: '1px solid var(--border-hair)', overflowX: 'auto' } },
+								JSON.stringify(currentProject.quality || {}, null, 2)
+							),
+							h('button', { type: 'button', className: 'cts-btn primary sm', disabled: busy === 'autoConfig' || currentProject.readonly, onClick: handleAutoConfig },
+								busy === 'autoConfig' ? '识别中…' : '自动识别项目质量配置'
+							)
+						)
+				)
 			) : null,
 
 			tab === 'skills' ? h('div', { className: 'cts-lock-box' },
