@@ -592,6 +592,11 @@ export function AssetCenterPage() {
 							copy.storage || item.scope || 'pool'
 						].filter(Boolean);
 						const projNames = toArray(item.projects).map((p) => p.name || p.id).filter(Boolean);
+						const projTone = (name) => {
+							let sum = 0;
+							for (let i = 0; i < name.length; i += 1) sum += name.charCodeAt(i);
+							return `c${sum % 4}`;
+						};
 						const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
 						return h('div', {
 							key: itemKey,
@@ -606,8 +611,12 @@ export function AssetCenterPage() {
 									h('div', { className: 'cts-asset-meta' }, metaParts.join(' · '))
 								)
 							),
-							projNames.length ? h('div', { className: 'cts-asset-proj', title: projNames.join('、') },
-								`关联：${projNames.slice(0, 2).join('、')}${projNames.length > 2 ? ` 等 ${projNames.length} 项` : ''}`
+							projNames.length ? h('div', { className: 'cts-asset-projs', title: `关联项目：${projNames.join('、')}` },
+								projNames.slice(0, 3).map((name, i) => h('span', { key: `${name}-${i}`, className: `cts-asset-proj-chip ${projTone(name)}` },
+									h('span', { className: 'cts-asset-proj-dot' }),
+									h('span', { className: 'cts-asset-proj-name' }, name)
+								)),
+								projNames.length > 3 ? h('span', { className: 'cts-asset-proj-chip more font-mono tnum' }, `+${projNames.length - 3}`) : null
 							) : null,
 							h('div', { className: 'cts-asset-foot' },
 								previewable ? h('span', { className: 'cts-asset-meta', style: { marginTop: 0 } }, isDesignAsset(item) ? '点击查看结构' : '点击预览') : null,
