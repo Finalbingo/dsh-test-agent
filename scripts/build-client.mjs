@@ -11,6 +11,7 @@ const MODULE_ORDER = [
 	'web/store/workspace.js',
 	'web/components/ui.js',
 	'web/components/DesignTreeViewer.js',
+	'web/components/MarkdownViewer.js',
 	'web/pages/ProjectsHome.js',
 	'web/pages/MaterialsStep.js',
 	'web/pages/RequirementsStep.js',

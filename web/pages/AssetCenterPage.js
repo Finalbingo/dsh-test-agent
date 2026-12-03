@@ -2,6 +2,7 @@ import { apiCall, toArray, uploadFile } from '../api/rpc.js';
 import { useWorkspace } from '../store/workspace.js';
 import { KpiStrip, EmptyState } from '../components/ui.js';
 import { DesignTreeViewer } from '../components/DesignTreeViewer.js';
+import { MarkdownViewer } from '../components/MarkdownViewer.js';
 
 const fmtSize = (bytes) => bytes ? (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`) : '';
 
@@ -116,11 +117,7 @@ function AssetPreviewView({ kind, assets, initialAsset, projectId, onBack }) {
 			);
 		}
 		if (data.kind === 'markdown') {
-			const lines = String(data.text || '').split('\n');
-			const shown = q ? lines.filter((l) => l.toLowerCase().includes(q)).join('\n') : String(data.text || '');
-			return h('div', { className: 'cts-panel', style: { padding: 18, maxHeight: '72vh', overflowY: 'auto' } },
-				h('pre', { style: { margin: 0, whiteSpace: 'pre-wrap', fontFamily: 'var(--font-body)', fontSize: 13, lineHeight: 1.65 } }, shown || '未匹配到内容')
-			);
+			return h(MarkdownViewer, { text: data.text, query: contentQuery });
 		}
 		if (data.kind === 'blocks' || (data.kind === 'pdf' && pdfView === 'text')) {
 			const allBlocks = toArray(data.blocks);
