@@ -1319,7 +1319,7 @@ function highlightText(str, query) {
 }
 
 function renderInline(text, query) {
-	const src = String(text ?? '');
+	const src = String(text ?? '').replace(/<!--[\s\S]*?-->/g, '');
 	if (!src) return null;
 	const nodes = [];
 	const tokenRe = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\*([^*\n]+)\*|\[([^\]\n]+)\]\(([^)\s]+)\)/g;
@@ -1379,6 +1379,18 @@ function parseMarkdownBlocks(text) {
 
 		if (!trimmed) {
 			i += 1;
+			continue;
+		}
+
+		// 标准 Markdown 排版隐藏 HTML 注释块
+		if (/^<!--/.test(trimmed)) {
+			if (/-->\s*$/.test(trimmed)) {
+				i += 1;
+				continue;
+			}
+			i += 1;
+			while (i < lines.length && !/-->/.test(lines[i])) i += 1;
+			if (i < lines.length) i += 1;
 			continue;
 		}
 
@@ -1467,6 +1479,7 @@ function parseMarkdownBlocks(text) {
 		while (
 			i < lines.length &&
 			lines[i].trim() &&
+			!/^<!--/.test(lines[i].trim()) &&
 			!/^(#{1,4})\s+/.test(lines[i]) &&
 			!/^\s*```/.test(lines[i]) &&
 			!/^\s*>\s?/.test(lines[i]) &&
