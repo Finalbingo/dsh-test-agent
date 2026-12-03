@@ -135,7 +135,7 @@ export function KpiStrip({ items = [] }) {
 				h('div', { className: 'cts-kpi-label' }, item.label),
 				h('div', { className: 'cts-kpi-row' },
 					h('span', { className: 'cts-kpi-val' }, item.value ?? '—'),
-					item.delta ? h('span', { className: `cts-kpi-delta ${item.tone || 'muted'}` }, item.delta) : null
+					item.delta ? h('span', { className: `cts-kpi-delta ${item.tone || 'muted'}`, title: typeof item.delta === 'string' ? item.delta : undefined }, item.delta) : null
 				)
 			))
 		)

@@ -299,12 +299,13 @@
   max-width: 1440px;
   margin: 0 auto;
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(4, minmax(0, 1fr));
 }
 
 .cts-kpi-cell {
-  padding: 20px 28px;
+  padding: 18px 22px;
   border-right: 1px solid var(--border-hair);
+  min-width: 0;
 }
 .cts-kpi-cell:last-child { border-right: 0; }
 
@@ -312,29 +313,41 @@
   font-size: 11px;
   color: var(--ink-secondary);
   letter-spacing: 0.04em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .cts-kpi-row {
   margin-top: 10px;
   display: flex;
-  align-items: flex-end;
+  flex-wrap: wrap;
+  align-items: baseline;
   justify-content: space-between;
-  gap: 8px;
+  gap: 6px 10px;
+  min-width: 0;
 }
 
 .cts-kpi-val {
   font-family: var(--font-mono);
   font-weight: 500;
-  font-size: 32px;
-  line-height: 1;
+  font-size: clamp(20px, 1.85vw, 28px);
+  line-height: 1.1;
+  letter-spacing: -0.02em;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .cts-kpi-delta {
   font-family: var(--font-mono);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
-  margin-bottom: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+  margin-bottom: 0;
 }
 .cts-kpi-delta.pass { color: var(--state-pass); }
 .cts-kpi-delta.fail { color: var(--state-fail); }
@@ -1234,7 +1247,7 @@
 
 /* 响应式 */
 @media (max-width: 1024px) {
-  .cts-kpi-grid { grid-template-columns: repeat(2, 1fr); }
+  .cts-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .cts-kpi-cell { border-bottom: 1px solid var(--border-hair); }
   .cts-split { grid-template-columns: 1fr; }
   .cts-inspector { position: static; max-height: none; }
@@ -1243,6 +1256,6 @@
 @media (max-width: 640px) {
   .cts-topbar-inner, .cts-main, .cts-blocker-inner, .cts-footer-inner { padding-left: 14px; padding-right: 14px; }
   .cts-kpi-cell { padding: 14px 16px; }
-  .cts-kpi-val { font-size: 26px; }
+  .cts-kpi-val { font-size: 22px; }
   .cts-steps { width: 100%; overflow-x: auto; }
 }
