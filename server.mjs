@@ -31,6 +31,8 @@ function readLegacyCredentials() {
 			const hit = new RegExp(`^\\s*${name}:\\s*['"]?([^'"\\s]+)['"]?\\s*$`, 'm').exec(raw);
 			return hit ? hit[1].trim() : '';
 		};
+		const xmKey = pick('XIAOMI_API_KEY');
+		if (xmKey) return { baseUrl: 'https://api.xiaomimimo.com/v1', apiKey: xmKey, model: 'mimo-v2.6-flash', source: 'legacy-credentials' };
 		const dsKey = pick('DEEPSEEK_API_KEY');
 		if (dsKey) return { baseUrl: DEFAULT_BASE_URL, apiKey: dsKey, model: DEFAULT_MODEL, source: 'legacy-credentials' };
 		const oaKey = pick('OPENAI_API_KEY');
@@ -44,7 +46,7 @@ function readLegacyCredentials() {
 }
 
 function loadLlmConfig() {
-	const envKey = String(process.env.CTS_LLM_API_KEY || process.env.DEEPSEEK_API_KEY || process.env.OPENAI_API_KEY || '').trim();
+	const envKey = String(process.env.CTS_LLM_API_KEY || process.env.XIAOMI_API_KEY || process.env.DEEPSEEK_API_KEY || process.env.OPENAI_API_KEY || '').trim();
 	let fileCfg = {};
 	try {
 		fileCfg = JSON.parse(fsSync.readFileSync(LLM_CONFIG_FILE, 'utf8'));
@@ -319,7 +321,11 @@ apply({
 	logger: {
 		warn: (msg) => console.warn(msg)
 	}
-}, { dataDir: DATA_DIR, legacyRoot: false });
+}, {
+	dataDir: DATA_DIR,
+	legacyRoot: false,
+	pixsoMcpUrl: process.env.CTS_PIXSO_MCP_URL || 'http://127.0.0.1:3667/mcp'
+});
 
 const server = http.createServer(async (req, res) => {
 	const url = new URL(req.url || '/', `http://${HOST}:${PORT}`);
