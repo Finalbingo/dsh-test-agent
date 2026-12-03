@@ -551,19 +551,22 @@ export function AssetCenterPage() {
 				const counts = { all: rawList.length, prd: 0, signals: 0, design: 0, other: 0 };
 				for (const item of rawList) counts[assetCategory(item)] += 1;
 				const cats = [
-					{ key: 'all', label: `全部 (${counts.all})` },
-					{ key: 'prd', label: `需求文档 (${counts.prd})` },
-					{ key: 'signals', label: `信号/协议 (${counts.signals})` },
-					{ key: 'design', label: `UI 设计稿 (${counts.design})` },
-					...(counts.other ? [{ key: 'other', label: `其他 (${counts.other})` }] : [])
+					{ key: 'all', label: '全部', count: counts.all },
+					{ key: 'prd', label: '需求文档', count: counts.prd },
+					{ key: 'signals', label: '信号/协议', count: counts.signals },
+					{ key: 'design', label: 'UI 设计稿', count: counts.design },
+					...(counts.other ? [{ key: 'other', label: '其他', count: counts.other }] : [])
 				];
-				return h('div', { className: 'cts-asset-filterbar' },
+				return h('div', { className: 'cts-asset-pills' },
 					cats.map((c) => h('button', {
 						key: c.key,
 						type: 'button',
-						className: `cts-btn sm${kindFilter === c.key ? ' primary' : ''}`,
+						className: `cts-asset-pill${kindFilter === c.key ? ' active' : ''}`,
 						onClick: () => setKindFilter(c.key)
-					}, c.label))
+					},
+						h('span', null, c.label),
+						h('span', { className: 'cts-asset-pill-count tnum' }, c.count)
+					))
 				);
 			})() : null,
 
@@ -577,35 +580,49 @@ export function AssetCenterPage() {
 						const prov = providerLabel(item);
 						const cat = assetCategory(item);
 						const fmt = fileFormatLabel(item);
+						const iconText = prov ? 'UI' : String(fmt || 'FILE').slice(0, 4);
 						const itemKey = item.id || item.trash || copy.path || item.path || idx;
 						const previewable = tab !== 'trash' && canPreviewAsset(item);
 						const hasProjCopy = toArray(item.copies).some((c) => c.project_id) || item.scope === 'global';
 						const displayName = item.name || item.original_path || copy.path || item.path;
-						return h('div', { key: itemKey, className: `cts-asset-card ${cat}` },
-							h('div', { className: 'cts-asset-card-head' },
-								previewable
-									? h('button', { type: 'button', className: 'cts-asset-card-title clickable', onClick: () => openPreview(item) }, displayName)
-									: h('div', { className: 'cts-asset-card-title' }, displayName),
-								h('span', { className: `cts-badge ${prov ? 'accent' : ''}`, style: { flexShrink: 0 } }, fmt)
+						const rawPath = copy.path || item.original_path || item.path || '';
+						const metaParts = [
+							prov || fmt,
+							item.bytes ? fmtSize(item.bytes) : null,
+							copy.storage || item.scope || 'pool'
+						].filter(Boolean);
+						const projNames = toArray(item.projects).map((p) => p.name || p.id).filter(Boolean);
+						const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
+						return h('div', {
+							key: itemKey,
+							className: `cts-asset-card${previewable ? ' clickable' : ''}`,
+							title: rawPath ? `${displayName}\n${rawPath}` : displayName,
+							onClick: previewable ? () => openPreview(item) : undefined
+						},
+							h('div', { className: 'cts-asset-card-main' },
+								h('div', { className: `cts-asset-icon ${cat}` }, iconText),
+								h('div', { className: 'cts-asset-card-info' },
+									h('div', { className: 'cts-asset-title' }, displayName),
+									h('div', { className: 'cts-asset-meta' }, metaParts.join(' · '))
+								)
 							),
-							h('div', { className: 'cts-asset-card-path' }, copy.path || item.original_path || item.path || '—'),
-							h('div', { className: 'cts-asset-card-tags' },
-								item.bytes ? h('span', { className: 'cts-badge font-mono tnum' }, fmtSize(item.bytes)) : null,
-								h('span', { className: 'cts-badge' }, copy.storage || item.scope || 'pool'),
-								toArray(item.projects).slice(0, 3).map((p) => h('span', { key: p.id, className: 'cts-badge pass' }, p.name || p.id))
-							),
-							h('div', { className: 'cts-asset-card-foot' },
-								tab === 'trash'
-									? h('button', { type: 'button', className: 'cts-btn sm primary', disabled: busy === (item.trash || item.path), onClick: () => handleRestore(item) }, '恢复')
-									: h(React.Fragment, null,
-										previewable ? h('button', { type: 'button', className: 'cts-btn sm primary', onClick: () => openPreview(item) }, isDesignAsset(item) ? '树状预览' : '预览') : null,
-										canAssignToModule ? h('button', {
-											type: 'button', className: 'cts-btn sm',
-											disabled: busy === (item.id || copy.path || item.path),
-											onClick: () => handleImportToModule(item)
-										}, '分配到当前模块') : null,
-										hasProjCopy ? h('button', { type: 'button', className: 'cts-btn sm danger', onClick: () => handleTrash(item) }, '删除') : null
-									)
+							projNames.length ? h('div', { className: 'cts-asset-proj', title: projNames.join('、') },
+								`关联：${projNames.slice(0, 2).join('、')}${projNames.length > 2 ? ` 等 ${projNames.length} 项` : ''}`
+							) : null,
+							h('div', { className: 'cts-asset-foot' },
+								previewable ? h('span', { className: 'cts-asset-meta', style: { marginTop: 0 } }, isDesignAsset(item) ? '点击查看结构' : '点击预览') : null,
+								h('div', { className: 'cts-asset-actions' },
+									tab === 'trash'
+										? h('button', { type: 'button', className: 'cts-asset-link primary', disabled: busy === (item.trash || item.path), onClick: stop(() => handleRestore(item)) }, '恢复')
+										: h(React.Fragment, null,
+											canAssignToModule ? h('button', {
+												type: 'button', className: 'cts-asset-link primary',
+												disabled: busy === (item.id || copy.path || item.path),
+												onClick: stop(() => handleImportToModule(item))
+											}, '分配到模块') : null,
+											hasProjCopy ? h('button', { type: 'button', className: 'cts-asset-link danger', onClick: stop(() => handleTrash(item)) }, '删除') : null
+										)
+								)
 							)
 						);
 					};
@@ -625,6 +642,7 @@ export function AssetCenterPage() {
 								return h('section', { key: g.key, className: 'cts-asset-group' },
 									h('div', { className: 'cts-asset-group-head' },
 										h('span', null, g.title),
+										h('span', { className: 'cts-asset-group-line' }),
 										h('span', { className: 'font-mono tnum' }, `${items.length} 项`)
 									),
 									h('div', { className: 'cts-asset-grid' }, items.map(renderCard))
