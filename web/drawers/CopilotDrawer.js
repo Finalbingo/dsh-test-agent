@@ -1,7 +1,28 @@
 import { apiCall } from '../api/rpc.js';
 import { streamSse } from '../api/sse.js';
 import { useWorkspace } from '../store/workspace.js';
-import { SideDrawer } from '../components/ui.js';
+
+function SparkleIcon({ size = 26, gradId = 'ctsSparkGrad' }) {
+	return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': 'true' },
+		h('defs', null,
+			h('linearGradient', { id: gradId, x1: '0%', y1: '0%', x2: '100%', y2: '100%' },
+				h('stop', { offset: '0%', stopColor: '#2D5BFF' }),
+				h('stop', { offset: '55%', stopColor: '#6D28D9' }),
+				h('stop', { offset: '100%', stopColor: '#06B6D4' })
+			)
+		),
+		h('path', {
+			d: 'M12 2C12.7 7.1 16.9 11.3 22 12C16.9 12.7 12.7 16.9 12 22C11.3 16.9 7.1 12.7 2 12C7.1 11.3 11.3 7.1 12 2Z',
+			fill: `url(#${gradId})`
+		})
+	);
+}
+
+const QUICK_PROMPTS = [
+	'排查当前阻断项',
+	'检查缺失测试用例',
+	'解释当前模块关键信号'
+];
 
 export function CopilotDrawer() {
 	const {
@@ -13,6 +34,7 @@ export function CopilotDrawer() {
 	const [draft, setDraft] = React.useState('');
 	const [running, setRunning] = React.useState(false);
 	const abortRef = React.useRef(null);
+	const listEndRef = React.useRef(null);
 
 	const loadHistory = React.useCallback(async () => {
 		if (!open || !projectId) return;
@@ -26,10 +48,24 @@ export function CopilotDrawer() {
 
 	React.useEffect(() => { loadHistory(); }, [loadHistory]);
 
-	const send = async () => {
-		const text = draft.trim();
+	React.useEffect(() => {
+		if (!open) return;
+		listEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+	}, [open, messages]);
+
+	React.useEffect(() => {
+		if (!open) return undefined;
+		const onKey = (e) => {
+			if (e.key === 'Escape') setDrawer(null);
+		};
+		window.addEventListener('keydown', onKey);
+		return () => window.removeEventListener('keydown', onKey);
+	}, [open, setDrawer]);
+
+	const send = async (overrideText) => {
+		const text = String(overrideText ?? draft).trim();
 		if (!text || running) return;
-		setDraft('');
+		if (overrideText === undefined) setDraft('');
 		const userMsg = { id: `u-${Date.now()}`, role: 'user', text };
 		const agentMsg = { id: `a-${Date.now()}`, role: 'agent', text: '', tools: [] };
 		setMessages((prev) => [...prev, userMsg, agentMsg]);
@@ -82,40 +118,50 @@ export function CopilotDrawer() {
 		setMessages([]);
 	};
 
-	return h(SideDrawer, {
-		open,
-		title: 'Copilot 副驾驶',
-		subtitle: projectId ? `${projectId} / ${moduleId || '默认'}` : '全局会话',
-		onClose: () => setDrawer(null)
-	},
-		h('div', { style: { display: 'flex', flexDirection: 'column', height: '100%', gap: 12 } },
-			h('div', { style: { display: 'flex', gap: 8, justifyContent: 'flex-end' } },
-				h('button', { type: 'button', className: 'cts-btn sm', disabled: !projectId, onClick: handleUndo }, '撤销上次工具修改'),
-				h('button', { type: 'button', className: 'cts-btn sm', onClick: handleClear }, '清空对话')
+	return h(React.Fragment, null,
+		open ? h('section', { className: 'cts-copilot-pop', 'aria-label': 'Copilot 助手' },
+			h('div', { className: 'cts-copilot-head' },
+				h('div', { className: 'cts-copilot-title-wrap' },
+					h(SparkleIcon, { size: 18, gradId: 'ctsSparkHead' }),
+					h('div', { style: { minWidth: 0 } },
+						h('div', { style: { fontSize: 13, fontWeight: 600, lineHeight: 1.2 } }, 'Copilot'),
+						h('div', { className: 'cts-copilot-sub font-mono' },
+							projectId ? `${projectId} / ${moduleId || '默认'}` : '全局会话'
+						)
+					)
+				),
+				h('div', { style: { display: 'flex', gap: 4, alignItems: 'center', flexShrink: 0 } },
+					h('button', { type: 'button', className: 'cts-btn sm', disabled: !projectId, onClick: handleUndo, title: '撤销最近一次工具修改' }, '撤销'),
+					h('button', { type: 'button', className: 'cts-btn sm', onClick: handleClear, title: '清空对话' }, '清空'),
+					h('button', { type: 'button', className: 'cts-btn sm', onClick: () => setDrawer(null), title: '收起 (Esc)' }, '✕')
+				)
 			),
-			h('div', { style: { flex: '1 1 auto', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 10, padding: '4px 0' } },
-				!messages.length ? h('div', { style: { color: 'var(--ink-secondary)', fontSize: 12.5 } },
-					'可直接让 Copilot 帮你：补齐缺失用例、排查阻断项、解释信号定义或批量修改预期。'
+			h('div', { className: 'cts-copilot-body' },
+				!messages.length ? h('div', { style: { color: 'var(--ink-secondary)', fontSize: 12.5, lineHeight: 1.6 } },
+					h('div', null, '可直接让我帮你排查阻断项、补齐缺失用例、解释信号定义或批量修改预期。'),
+					h('div', { className: 'cts-copilot-chips' },
+						QUICK_PROMPTS.map((q) => h('button', {
+							key: q,
+							type: 'button',
+							className: 'cts-copilot-chip',
+							onClick: () => send(q)
+						}, q))
+					)
 				) : messages.map((m, i) => h('div', {
 					key: m.id || i,
-					style: {
-						padding: 10,
-						border: '1px solid var(--border-hair)',
-						background: m.role === 'user' ? 'var(--bg-canvas)' : 'var(--bg-surface)'
-					}
+					className: `cts-copilot-msg ${m.role === 'user' ? 'user' : 'agent'}`
 				},
-					h('div', { className: 'font-mono', style: { fontSize: 10.5, color: 'var(--ink-secondary)', marginBottom: 4 } },
-						m.role === 'user' ? '你' : 'CTS AGENT'
-					),
 					(m.tools || []).map((t, ti) => h('div', { key: ti, className: 'font-mono', style: { fontSize: 11, color: 'var(--accent)', marginBottom: 4 } },
 						`${t.done ? '✓' : '…'} ${t.tool}${t.summary ? ` · ${t.summary}` : ''}`
 					)),
-					h('div', { style: { whiteSpace: 'pre-wrap', fontSize: 12.5 } }, m.text || (running && i === messages.length - 1 ? '思考中…' : ''))
-				))
+					h('div', null, m.text || (running && i === messages.length - 1 ? '思考中…' : ''))
+				)),
+				h('div', { ref: listEndRef })
 			),
-			h('div', { style: { borderTop: '1px solid var(--border-hair)', paddingTop: 10, display: 'flex', flexDirection: 'column', gap: 8 } },
+			h('div', { className: 'cts-copilot-foot' },
 				h('textarea', {
 					className: 'cts-textarea',
+					style: { minHeight: 54, maxHeight: 110 },
 					value: draft,
 					onChange: (e) => setDraft(e.target.value),
 					onKeyDown: (e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } },
@@ -123,10 +169,21 @@ export function CopilotDrawer() {
 				}),
 				h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
 					running ? h('button', { type: 'button', className: 'cts-btn danger sm', onClick: () => abortRef.current?.abort() }, '停止生成')
-						: h('span', { className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '工具写操作自动留存撤销点'),
-					h('button', { type: 'button', className: 'cts-btn primary sm', disabled: running || !draft.trim(), onClick: send }, running ? '执行中…' : '发送')
+						: h('span', { className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '写操作自动留存撤销点'),
+					h('button', { type: 'button', className: 'cts-btn primary sm', disabled: running || !draft.trim(), onClick: () => send() }, running ? '执行中…' : '发送')
 				)
 			)
+		) : null,
+
+		h('div', { className: 'cts-spark-wrap' },
+			!open ? h('span', { className: 'cts-spark-tip' }, 'Copilot 助手') : null,
+			h('button', {
+				type: 'button',
+				className: `cts-spark-fab${open ? ' active' : ''}${running ? ' running' : ''}`,
+				onClick: () => setDrawer(open ? null : 'copilot'),
+				title: open ? '收起 Copilot' : '打开 Copilot',
+				'aria-label': 'Copilot'
+			}, h(SparkleIcon, { size: 26, gradId: 'ctsSparkFab' }))
 		)
 	);
 }

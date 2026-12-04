@@ -107,11 +107,6 @@ export function TopBar() {
 						? `任务 ${liveRun?.running ? '运行中' : `${runningJobs}运行/${queuedJobs}排队`}`
 						: '后台任务'
 				) : null,
-				inModuleContext ? h('button', {
-					type: 'button',
-					className: `cts-btn sm joined${drawer === 'copilot' ? ' primary' : ''}`,
-					onClick: () => setDrawer(drawer === 'copilot' ? null : 'copilot')
-				}, 'Copilot') : null,
 				h('button', {
 					type: 'button',
 					className: `cts-btn sm joined${drawer === 'governance' ? ' primary' : ''}`,
