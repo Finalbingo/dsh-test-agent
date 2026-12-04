@@ -37,6 +37,10 @@ export function RequirementsStep() {
 
 	const [loading, setLoading] = React.useState(false);
 	const [busy, setBusy] = React.useState('');
+	const [pilotOpen, setPilotOpen] = React.useState(false);
+	const [pilotBatches, setPilotBatches] = React.useState(1);
+	const [pilotSection, setPilotSection] = React.useState('');
+	const [remainingBatches, setRemainingBatches] = React.useState({ facts: 0, features: 0 });
 	const pendingFocusContractRef = React.useRef('');
 
 	const loadAll = React.useCallback(async () => {
@@ -120,8 +124,8 @@ export function RequirementsStep() {
 		...questions.map((q) => ({ ...q, _kind: 'question' }))
 	], [conflicts, questions]);
 
-	const handleGenerateStage = (kind, label, nextTab) => {
-		const payload = { kind };
+	const handleGenerateStage = (kind, label, nextTab, extraPayload = {}) => {
+		const payload = { kind, ...extraPayload };
 		if (kind === 'contracts') {
 			const featureIds = features.map((f) => f.feature_id).filter(Boolean);
 			if (!featureIds.length) {
@@ -132,7 +136,16 @@ export function RequirementsStep() {
 		}
 		startGenerate(payload, {
 			label,
-			onDone: () => {
+			onDone: (res) => {
+				if (kind === 'facts' || kind === 'features') {
+					const rem = typeof res?.remaining_batches === 'number' ? res.remaining_batches : 0;
+					setRemainingBatches((prev) => ({ ...prev, [kind]: rem }));
+					if (res?.skipped_completed) {
+						notify('当前范围已全部覆盖，无需续跑', 'info');
+					} else if (res?.pilot && rem > 0) {
+						notify(`${label}完成，剩余 ${rem} 批可一键续跑`, 'pass', 5000);
+					}
+				}
 				if (nextTab) setTab(nextTab);
 				loadAll();
 			}
@@ -713,6 +726,19 @@ export function RequirementsStep() {
 				h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
 					tab === 'facts' && facts.length > 0 ? h('button', { type: 'button', className: 'cts-btn sm', disabled: !canEdit, onClick: () => handleGenerateStage('facts', '重抽产品事实', 'facts') }, '重抽事实') : null,
 					tab === 'features' && facts.length > 0 ? h('button', { type: 'button', className: 'cts-btn sm', disabled: !canEdit, onClick: () => handleGenerateStage('features', '重归纳功能点', 'features') }, '重归纳功能') : null,
+					(tab === 'facts' || (tab === 'features' && facts.length > 0)) ? h(React.Fragment, null,
+						h('button', {
+							type: 'button',
+							className: 'cts-btn sm',
+							onClick: () => setPilotOpen((v) => !v)
+						}, `⚡ 试跑 / 续跑 ${pilotOpen ? '▴' : '▾'}`),
+						remainingBatches[tab] > 0 ? h('button', {
+							type: 'button',
+							className: 'cts-btn sm primary',
+							disabled: !canEdit,
+							onClick: () => handleGenerateStage(tab, tab === 'facts' ? '续跑剩余产品事实' : '续跑剩余功能点', tab, { replace: false })
+						}, `▶ 续跑剩余 (${remainingBatches[tab]} 批)`) : null
+					) : null,
 					tab === 'bindings' && facts.length > 0 ? h('button', { type: 'button', className: 'cts-btn sm', disabled: !canEdit || busy === 'suggest', onClick: handleSuggestBindings }, busy === 'suggest' ? '匹配中…' : '建议信号绑定') : null,
 					tab === 'states' && facts.length > 0 ? h('button', { type: 'button', className: 'cts-btn sm', disabled: !canEdit, onClick: () => handleGenerateStage('states', '推导状态机', 'states') }, states.length ? '重推状态机' : '推导状态机') : null,
 					tab === 'contracts' && features.length > 0 ? h('button', { type: 'button', className: 'cts-btn sm', disabled: !canEdit, onClick: () => handleGenerateStage('contracts', '重生成需求合同', 'contracts') }, '重生成合同') : null,
@@ -725,6 +751,47 @@ export function RequirementsStep() {
 				),
 				h('input', { className: 'cts-input', style: { width: 220 }, value: search, onChange: (e) => setSearch(e.target.value), placeholder: '搜索编号 / 标题 / 动作…' })
 			),
+
+			pilotOpen && (tab === 'facts' || (tab === 'features' && facts.length > 0)) ? h('div', { className: 'cts-pilot-bar' },
+				h('span', { className: 'cts-pilot-tag' }, tab === 'facts' ? '事实试跑' : '功能试跑'),
+				h('div', { className: 'cts-pilot-field' },
+					h('span', null, '批次'),
+					h('div', { className: 'cts-seg' },
+						[1, 2, 3].map((n) => h('button', {
+							key: n,
+							type: 'button',
+							className: `cts-seg-btn${pilotBatches === n ? ' active' : ''}`,
+							onClick: () => setPilotBatches(n)
+						}, `${n} 批`))
+					)
+				),
+				h('input', {
+					className: 'cts-input',
+					style: { width: 200, height: 28, fontSize: 12 },
+					value: pilotSection,
+					onChange: (e) => setPilotSection(e.target.value),
+					placeholder: '按章节关键词试跑（可选）'
+				}),
+				h('div', { className: 'cts-pilot-actions' },
+					h('button', {
+						type: 'button',
+						className: 'cts-btn sm primary',
+						disabled: !canEdit,
+						onClick: () => handleGenerateStage(
+							tab,
+							`${tab === 'facts' ? '试跑提取事实' : '试跑归纳功能'} (${pilotBatches} 批)`,
+							tab,
+							{ max_batches: pilotBatches, replace: false, ...(pilotSection.trim() ? { section_filter: pilotSection.trim() } : {}) }
+						)
+					}, `⚡ 试跑 ${pilotBatches} 批`),
+					h('button', {
+						type: 'button',
+						className: 'cts-btn sm',
+						disabled: !canEdit,
+						onClick: () => handleGenerateStage(tab, tab === 'facts' ? '续跑剩余产品事实' : '续跑剩余功能点', tab, { replace: false })
+					}, `▶ 续跑剩余${remainingBatches[tab] > 0 ? ` (${remainingBatches[tab]} 批)` : ''}`)
+				)
+			) : null,
 
 			loading ? h('div', { className: 'cts-panel', style: { padding: 16 } }, h('div', { className: 'cts-skeleton', style: { height: 140 } }))
 				: !filteredList.length ? h(EmptyState, emptyGuide())
