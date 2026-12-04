@@ -15,10 +15,23 @@ export function ProjectsHome() {
 
 	const [addingModFor, setAddingModFor] = React.useState('');
 	const [newModName, setNewModName] = React.useState('');
+	const [scopeFilter, setScopeFilter] = React.useState('all'); // all | writable | readonly
+	const [search, setSearch] = React.useState('');
 
 	const totalModules = projects.reduce((sum, p) => sum + (p.modules?.length || 0), 0);
 	const writableCount = projects.filter((p) => !p.readonly).length;
 	const readonlyCount = projects.length - writableCount;
+
+	const filteredProjects = React.useMemo(() => {
+		const q = search.trim().toLowerCase();
+		return projects.filter((p) => {
+			if (scopeFilter === 'writable' && p.readonly) return false;
+			if (scopeFilter === 'readonly' && !p.readonly) return false;
+			if (!q) return true;
+			const modNames = (p.modules || []).map((m) => `${m.name || ''} ${m.id || ''}`).join(' ');
+			return `${p.name || ''} ${p.id || ''} ${modNames}`.toLowerCase().includes(q);
+		});
+	}, [projects, scopeFilter, search]);
 
 	const handleCreateProject = async (e) => {
 		e.preventDefault();
@@ -114,71 +127,119 @@ export function ProjectsHome() {
 				)
 			) : null,
 
+			projects.length > 0 ? h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginBottom: 16 } },
+				h('div', { className: 'cts-asset-pills', style: { marginBottom: 0 } },
+					[
+						{ key: 'all', label: '全部', count: projects.length },
+						{ key: 'writable', label: '可编辑', count: writableCount },
+						{ key: 'readonly', label: '只读基准', count: readonlyCount }
+					].map((c) => h('button', {
+						key: c.key,
+						type: 'button',
+						className: `cts-asset-pill${scopeFilter === c.key ? ' active' : ''}`,
+						onClick: () => setScopeFilter(c.key)
+					},
+						h('span', null, c.label),
+						h('span', { className: 'cts-asset-pill-count tnum' }, c.count)
+					))
+				),
+				h('input', {
+					className: 'cts-input',
+					style: { width: 220 },
+					value: search,
+					onChange: (e) => setSearch(e.target.value),
+					placeholder: '搜索项目或模块…'
+				})
+			) : null,
+
 			!projects.length ? h(EmptyState, {
 				title: '尚未创建任何测试项目',
 				detail: '先创建一个项目与模块，随后上传 PRD、DBC 信号矩阵或关联设计稿。',
 				primaryLabel: '+ 新建第一个项目',
 				onPrimary: () => setCreating(true)
-			}) : h('div', { className: 'cts-table-wrap' },
-				h('table', { className: 'cts-table' },
-					h('thead', null,
-						h('tr', null,
-							h('th', null, '项目名称'),
-							h('th', null, '属性'),
-							h('th', null, '模块（点击直达工位）'),
-							h('th', { style: { textAlign: 'right' } }, '操作')
-						)
-					),
-					h('tbody', null,
-						projects.map((p) => h('tr', { key: p.id, className: p.id === projectId ? 'selected' : '' },
-							h('td', null,
-								h('div', { style: { fontWeight: 600 } }, p.name),
-								h('div', { className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)' } }, p.id)
-							),
-							h('td', null,
-								p.readonly
-									? h('span', { className: 'cts-badge warn' }, '只读基准')
-									: h('span', { className: 'cts-badge pass' }, '可编辑')
-							),
-							h('td', null,
-								h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' } },
-									(p.modules || []).map((m) => h('button', {
-										key: m.id,
-										type: 'button',
-										className: 'cts-btn sm',
-										onClick: () => selectScope(p.id, m.id, 'testing')
-									}, m.name || m.id)),
-									!p.readonly ? (addingModFor === p.id
-										? h('div', { style: { display: 'inline-flex', gap: 4 } },
-											h('input', {
-												className: 'cts-input',
-												style: { width: 130, padding: '3px 8px' },
-												value: newModName,
-												onChange: (e) => setNewModName(e.target.value),
-												placeholder: '新模块名'
-											}),
-											h('button', { type: 'button', className: 'cts-btn sm primary', disabled: busy, onClick: () => handleAddModule(p.id) }, '确定'),
-											h('button', { type: 'button', className: 'cts-btn sm', onClick: () => setAddingModFor('') }, '取消')
-										)
-										: h('button', { type: 'button', className: 'cts-btn sm', onClick: () => { setAddingModFor(p.id); setNewModName(''); } }, '+ 模块')
-									) : null
+			}) : !filteredProjects.length ? h(EmptyState, {
+				title: '没有匹配的项目',
+				detail: '可清空搜索条件或切换筛选标签查看全部项目。',
+				primaryLabel: '显示全部项目',
+				onPrimary: () => { setScopeFilter('all'); setSearch(''); }
+			}) : h('div', { className: 'cts-asset-grid' },
+				filteredProjects.map((p) => {
+					const mods = p.modules || [];
+					const firstModId = mods[0]?.id || '';
+					const modTone = (str) => {
+						let sum = 0;
+						const s = String(str || '');
+						for (let i = 0; i < s.length; i += 1) sum += s.charCodeAt(i);
+						return `c${sum % 4}`;
+					};
+					const stop = (fn) => (e) => { e.stopPropagation(); fn(e); };
+					const metaText = [
+						p.readonly ? '只读基准' : '可编辑',
+						`${mods.length} 个模块`,
+						p.updatedAt ? `更新 ${String(p.updatedAt).slice(0, 10)}` : null
+					].filter(Boolean).join(' · ');
+
+					return h('div', {
+						key: p.id,
+						className: `cts-asset-card clickable${p.id === projectId ? ' selected' : ''}`,
+						title: `${p.name}\n${p.id}`,
+						onClick: () => selectScope(p.id, firstModId, 'materials')
+					},
+						h('div', { className: 'cts-asset-card-main' },
+							h('div', { className: `cts-asset-icon${p.readonly ? '' : ' prd'}` }, p.readonly ? 'REF' : 'PRJ'),
+							h('div', { className: 'cts-asset-card-info' },
+								h('div', { className: 'cts-asset-title' }, p.name),
+								h('div', { className: 'cts-asset-meta' }, metaText)
+							)
+						),
+						h('div', { className: 'cts-asset-projs', onClick: (e) => e.stopPropagation() },
+							mods.map((m) => h('button', {
+								key: m.id,
+								type: 'button',
+								className: `cts-asset-proj-chip ${modTone(m.name || m.id)}`,
+								title: `直达「${m.name || m.id}」测试工位`,
+								onClick: stop(() => selectScope(p.id, m.id, 'testing'))
+							},
+								h('span', { className: 'cts-asset-proj-dot' }),
+								h('span', { className: 'cts-asset-proj-name' }, m.name || m.id)
+							)),
+							!p.readonly ? (addingModFor === p.id
+								? h('div', { style: { display: 'inline-flex', gap: 4, alignItems: 'center', width: '100%', marginTop: 4 } },
+									h('input', {
+										className: 'cts-input',
+										style: { flex: 1, minWidth: 100, padding: '3px 8px', fontSize: 12 },
+										value: newModName,
+										onChange: (e) => setNewModName(e.target.value),
+										placeholder: '新模块名',
+										autoFocus: true
+									}),
+									h('button', { type: 'button', className: 'cts-btn sm primary', disabled: busy, onClick: stop(() => handleAddModule(p.id)) }, '确定'),
+									h('button', { type: 'button', className: 'cts-btn sm', onClick: stop(() => setAddingModFor('')) }, '取消')
 								)
-							),
-							h('td', { style: { textAlign: 'right', whiteSpace: 'nowrap' } },
+								: h('button', {
+									type: 'button',
+									className: 'cts-asset-proj-chip add',
+									onClick: stop(() => { setAddingModFor(p.id); setNewModName(''); })
+								}, '+ 模块')
+							) : null
+						),
+						h('div', { className: 'cts-asset-foot' },
+							h('span', { className: 'cts-asset-meta', style: { marginTop: 0 } }, '点击进入工作台'),
+							h('div', { className: 'cts-asset-actions' },
 								h('button', {
 									type: 'button',
-									className: 'cts-btn sm primary',
-									onClick: () => selectScope(p.id, p.modules?.[0]?.id || '', 'materials')
+									className: 'cts-asset-link primary',
+									onClick: stop(() => selectScope(p.id, firstModId, 'materials'))
 								}, '进入工作台'),
 								!p.readonly ? h('button', {
 									type: 'button',
-									className: 'cts-btn sm danger joined',
-									onClick: () => handleDeleteProject(p)
+									className: 'cts-asset-link danger',
+									onClick: stop(() => handleDeleteProject(p))
 								}, '删除') : null
 							)
-						))
-					)
-				)
+						)
+					);
+				})
 			)
 		)
 	);

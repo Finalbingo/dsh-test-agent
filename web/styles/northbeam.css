@@ -1214,6 +1214,30 @@
 .cts-asset-proj-chip.c2 { background: #F3EEFF; color: #6941C6; }
 .cts-asset-proj-chip.c3 { background: #FEF6E8; color: #9A6700; }
 .cts-asset-proj-chip.more { background: #F1F5F9; color: #64748B; }
+.cts-asset-card.selected {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px rgba(45, 91, 255, 0.14);
+}
+button.cts-asset-proj-chip {
+  border: 0;
+  font-family: inherit;
+  cursor: pointer;
+  transition: filter 120ms ease, transform 120ms ease;
+}
+button.cts-asset-proj-chip:hover {
+  filter: brightness(0.95);
+  transform: translateY(-1px);
+}
+.cts-asset-proj-chip.add {
+  background: transparent;
+  border: 1px dashed var(--border-strong);
+  color: var(--ink-secondary);
+}
+.cts-asset-proj-chip.add:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: #EEF3FF;
+}
 .cts-asset-foot {
   margin-top: auto;
   padding-top: 8px;
