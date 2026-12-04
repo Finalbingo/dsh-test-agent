@@ -26,25 +26,37 @@ const QUICK_PROMPTS = [
 
 export function CopilotDrawer() {
 	const {
-		projectId, moduleId, drawer, setDrawer, notify, refreshWorkbench, bumpRevision
+		projectId, moduleId, route, subTab, drawer, setDrawer, notify, refreshWorkbench, bumpRevision
 	} = useWorkspace();
 
 	const open = drawer === 'copilot';
 	const [messages, setMessages] = React.useState([]);
+	const messagesRef = React.useRef([]);
 	const [draft, setDraft] = React.useState('');
 	const [running, setRunning] = React.useState(false);
 	const abortRef = React.useRef(null);
 	const listEndRef = React.useRef(null);
 
+	const updateMessages = React.useCallback((updater) => {
+		setMessages((prev) => {
+			const next = typeof updater === 'function' ? updater(prev) : updater;
+			messagesRef.current = next;
+			return next;
+		});
+	}, []);
+
 	const loadHistory = React.useCallback(async () => {
-		if (!open || !projectId) return;
+		if (!projectId) {
+			updateMessages([]);
+			return;
+		}
 		try {
 			const res = await apiCall('chat.history', { project: projectId, module: moduleId });
-			setMessages(Array.isArray(res?.messages) ? res.messages : []);
+			updateMessages(Array.isArray(res?.messages) ? res.messages : []);
 		} catch {
-			setMessages([]);
+			updateMessages([]);
 		}
-	}, [open, projectId, moduleId]);
+	}, [projectId, moduleId, updateMessages]);
 
 	React.useEffect(() => { loadHistory(); }, [loadHistory]);
 
@@ -68,7 +80,7 @@ export function CopilotDrawer() {
 		if (overrideText === undefined) setDraft('');
 		const userMsg = { id: `u-${Date.now()}`, role: 'user', text };
 		const agentMsg = { id: `a-${Date.now()}`, role: 'agent', text: '', tools: [] };
-		setMessages((prev) => [...prev, userMsg, agentMsg]);
+		updateMessages((prev) => [...prev, userMsg, agentMsg]);
 		setRunning(true);
 		const ctrl = new AbortController();
 		abortRef.current = ctrl;
@@ -76,9 +88,10 @@ export function CopilotDrawer() {
 			await streamSse('/cts/api/chat', {
 				project: projectId || undefined,
 				module: moduleId || undefined,
+				ui_context: { view: route, tab: subTab },
 				message: text
 			}, (event, data) => {
-				setMessages((prev) => {
+				updateMessages((prev) => {
 					const next = [...prev];
 					const last = { ...next[next.length - 1] };
 					if (event === 'text.delta') last.text += data.text || '';
@@ -97,6 +110,9 @@ export function CopilotDrawer() {
 			if (!ctrl.signal.aborted) notify(e.message || 'Copilot 请求失败', 'fail');
 		} finally {
 			setRunning(false);
+			if (projectId && messagesRef.current.length > 0) {
+				apiCall('chat.save', { project: projectId, module: moduleId, messages: messagesRef.current }).catch(() => {});
+			}
 		}
 	};
 
@@ -113,9 +129,9 @@ export function CopilotDrawer() {
 	};
 
 	const handleClear = async () => {
-		if (!projectId) { setMessages([]); return; }
+		if (!projectId) { updateMessages([]); return; }
 		await apiCall('chat.clear', { project: projectId, module: moduleId }).catch(() => {});
-		setMessages([]);
+		updateMessages([]);
 	};
 
 	return h(React.Fragment, null,
