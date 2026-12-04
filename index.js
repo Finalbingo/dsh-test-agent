@@ -2454,8 +2454,8 @@ export function apply(ctx, config) {
 		enterSkillScope(root);
 		const projectId = typeof body.project === 'string' ? body.project : '';
 		const userMessage = typeof body.message === 'string' ? body.message.trim() : '';
-		if (projectId === '' || userMessage === '') {
-			sendJson(res, 400, { ok: false, error: '缺少项目或消息' });
+		if (userMessage === '') {
+			sendJson(res, 400, { ok: false, error: '缺少消息' });
 			return;
 		}
 
@@ -2468,12 +2468,12 @@ export function apply(ctx, config) {
 			if (!res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 		};
 		const runId = `R-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
-		const log = createLog(config, projectId, runId);
-		const record = activityFor(projectId, 'Agent 对话');
+		const log = projectId ? createLog(config, projectId, runId) : null;
+		const record = projectId ? activityFor(projectId, 'Agent 对话') : () => {};
 		const activeTools = new Map();
 		const emit = (event, data) => {
 			send(event, data);
-			log.write({ type: event, ...data });
+			if (log) log.write({ type: event, ...data });
 			if (event === 'tool.start') {
 				activeTools.set(data.callId, data.tool);
 				record('tool', data.tool);
@@ -2484,7 +2484,7 @@ export function apply(ctx, config) {
 				activeTools.delete(data.callId);
 			} else if (event === 'gate.request') record('progress', '等待确认');
 			else if (event === 'gate.answered') record('progress', '收到确认');
-			else trackStream(record, event, data);
+			else if (projectId) trackStream(record, event, data);
 		};
 
 		let callSeq = 0;
@@ -2504,6 +2504,57 @@ export function apply(ctx, config) {
 			defaults = { provider: model.provider, model: model.model };
 			emit('run.start', { runId, provider: model.provider, model: model.model });
 			emit('user', { text: userMessage });
+
+			if (!projectId) {
+				const [allProjects, pool] = await Promise.all([
+					listProjects(config).catch(() => []),
+					poolAssetList().catch(() => null)
+				]);
+				const projLines = allProjects.map((p) => {
+					const mods = (p.modules || []).map((m) => m.name || m.id).join('、') || '默认模块';
+					return `- ${p.name}（${p.readonly ? '只读基准' : '可编辑'}，模块：${mods}，更新：${String(p.updatedAt || '').slice(0, 10) || '—'}）`;
+				}).join('\n') || '暂无项目';
+				const poolItems = Array.isArray(pool?.assets) ? pool.assets : [];
+				const globalItems = Array.isArray(pool?.global) ? pool.global : [];
+				const uiCtx = body.ui_context && typeof body.ui_context === 'object' ? body.ui_context : {};
+				const uiDesc = uiCtx.view === 'assets' ? '全局资产库（支持分类卡片、MD/PDF/Excel/设计稿树状预览、上传与回收站）' : '项目与模块总览首页';
+				const globalPrompt = [
+					'你是 CTS 测试工作台的全局智能助手，负责解答跨项目概览、全局资产库资料以及工作台 UI 流程使用问题。',
+					'请用简洁清晰的中文回答（支持标准 Markdown 排版），不要编造未在下方列出的项目或文件。',
+					'',
+					`【当前界面】${uiDesc}`,
+					`【全部项目 (${allProjects.length})】\n${projLines}`,
+					`【全局资产库】资产池共 ${poolItems.length} 项（代表资料：${poolItems.slice(0, 10).map((a) => a.name).join('、') || '无'}）；全局共享目录 ${globalItems.length} 项。`,
+					'【工作台 4 阶段主流程】1. 资料范围与 UI 接入（选资料、接入即时设计/Pixso、解析证据）→ 2. 需求核对与基线冻结（产品事实/功能点/信号绑定/状态机/需求合同/冲突裁决与基线冻结）→ 3. 测试设计与用例（测试大纲与组合预算/测试点/测试用例与配图）→ 4. 质量体检与交付（信号审计/AI 审阅/绿灯签收/冻结交付包与多格式导出）。'
+				].join('\n');
+				let globalAnswer = '';
+				for await (const chunk of model.llm.stream({
+					provider: model.provider,
+					model: model.model,
+					maxTokens: 2000,
+					reasoningEffort: 'off',
+					messages: [
+						message('system', globalPrompt),
+						message('user', userMessage)
+					]
+				})) {
+					if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') {
+						globalAnswer += chunk.text;
+						send('text.delta', { text: chunk.text });
+					} else if (chunk?.type === 'finish') {
+						const kind = chunk.reason?.kind || 'stop';
+						if (kind === 'error' || kind === 'aborted') {
+							throw Object.assign(new Error(chunk.reason?.failure?.message || `模型调用未完成（${kind}）`), {
+								code: chunk.reason?.failure?.code || kind
+							});
+						}
+					}
+				}
+				send('final', { text: globalAnswer });
+				send('run.end', { runId });
+				res.end();
+				return;
+			}
 
 			// Ground every run in the inventory; it is cheap and always relevant.
 			const callId = `t${++callSeq}`;
@@ -4557,13 +4608,13 @@ export function apply(ctx, config) {
 				}
 				case 'chat.save': {
 					const mod = typeof body.module === 'string' && body.module ? body.module : currentModule();
-					if (body.project) await saveModuleChat(root, body.project, mod, body.messages || []);
+					await saveModuleChat(root, body.project || '', mod, body.messages || []);
 					sendJson(res, 200, { ok: true, state: { saved: true } });
 					return;
 				}
 				case 'chat.clear': {
 					const mod = typeof body.module === 'string' && body.module ? body.module : currentModule();
-					if (body.project) await saveModuleChat(root, body.project, mod, []);
+					await saveModuleChat(root, body.project || '', mod, []);
 					sendJson(res, 200, { ok: true, state: { cleared: true } });
 					return;
 				}
