@@ -7,9 +7,9 @@ function SparkleIcon({ size = 26, gradId = 'ctsSparkGrad' }) {
 	return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': 'true' },
 		h('defs', null,
 			h('linearGradient', { id: gradId, x1: '0%', y1: '0%', x2: '100%', y2: '100%' },
-				h('stop', { offset: '0%', stopColor: '#2D5BFF' }),
-				h('stop', { offset: '55%', stopColor: '#6D28D9' }),
-				h('stop', { offset: '100%', stopColor: '#06B6D4' })
+				h('stop', { offset: '0%', stopColor: '#1D4ED8' }),
+				h('stop', { offset: '55%', stopColor: '#2D5BFF' }),
+				h('stop', { offset: '100%', stopColor: '#38BDF8' })
 			)
 		),
 		h('path', {
