@@ -11,12 +11,14 @@ export function MaterialsStep() {
 
 	const [rows, setRows] = React.useState([]);
 	const [scopeVersion, setScopeVersion] = React.useState(0);
+	const [scopeUnresolved, setScopeUnresolved] = React.useState([]);
 	const [loading, setLoading] = React.useState(false);
 	const [busy, setBusy] = React.useState('');
 	const [designTab, setDesignTab] = React.useState('jsdesign'); // jsdesign | pixso
 	const [jsStatus, setJsStatus] = React.useState(null);
 	const [pixsoStatus, setPixsoStatus] = React.useState(null);
 	const [designStats, setDesignStats] = React.useState(null);
+	const [boardsList, setBoardsList] = React.useState([]);
 	const [treeOpen, setTreeOpen] = React.useState(false);
 
 	const fileInputRef = React.useRef(null);
@@ -25,16 +27,19 @@ export function MaterialsStep() {
 		if (!projectId) return;
 		setLoading(true);
 		try {
-			const [srcRes, scopeRes, dsRes, jsRes, pxRes] = await Promise.all([
+			const [srcRes, scopeRes, dsRes, boardsRes, jsRes, pxRes] = await Promise.all([
 				apiCall('sources.resolve', { project: projectId, module: moduleId || undefined }),
 				apiCall('sources.view', { project: projectId, module: moduleId || undefined }).catch(() => null),
 				apiCall('design.state', { project: projectId, module: moduleId || undefined }).catch(() => null),
+				apiCall('ui.boards', { project: projectId, module: moduleId || undefined }).catch(() => null),
 				apiCall('design.jsdesign.status', { project: projectId }).catch(() => null),
 				apiCall('design.oauthStatus', { project: projectId }).catch(() => null)
 			]);
 			setRows(Array.isArray(srcRes?.rows) ? srcRes.rows : []);
 			setScopeVersion(scopeRes?.version ?? 0);
+			setScopeUnresolved(Array.isArray(scopeRes?.unresolved) ? scopeRes.unresolved : []);
 			setDesignStats(dsRes);
+			setBoardsList(Array.isArray(boardsRes?.boards) ? boardsRes.boards : []);
 			setJsStatus(jsRes);
 			setPixsoStatus(pxRes);
 		} catch (e) {
@@ -167,8 +172,12 @@ export function MaterialsStep() {
 	}
 
 	const selectedCount = rows.filter((r) => r.selected).length;
-	const failedCount = rows.filter((r) => r.selected && /解析失败/.test(r.exclusion || '')).length;
+	const failedCount = rows.filter((r) => /解析失败/.test(r.exclusion || r.error || '')).length;
 	const evidenceCount = workbench?.basis?.evidence_items ?? 0;
+	const pendingRenderCount = Array.isArray(designStats?.pending) ? designStats.pending.length : 0;
+	const missingBoardCount = boardsList.filter((b) => !b.preview && !b.hasPreview && !b.image && b.missingAsset).length || pendingRenderCount;
+	const roleLabel = (role) => ({ requirement: '需求', interface: '接口', design: '设计', reference: '参考' }[role] || role || '参考');
+	const tagScopeLabel = (scope) => ({ module: '本模块', shared: '共享', other_module: '其他模块', untagged: '未打标' }[scope] || scope || '');
 
 	return h('div', null,
 		h(KpiStrip, {
@@ -176,7 +185,7 @@ export function MaterialsStep() {
 				{ label: '已选本轮资料', value: selectedCount, delta: `共发现 ${rows.length} 份` },
 				{ label: '已解析证据片段', value: evidenceCount, delta: evidenceCount ? '可追溯引用' : '待解析', tone: evidenceCount ? 'pass' : 'warn' },
 				{ label: '解析异常文件', value: failedCount, delta: failedCount ? '需排查' : '正常', tone: failedCount ? 'fail' : 'pass' },
-				{ label: 'UI 设计画板', value: designStats?.boards ?? 0, delta: `缺图 ${designStats?.missingAssets ?? 0}`, tone: (designStats?.missingAssets ?? 0) > 0 ? 'warn' : 'muted' }
+				{ label: 'UI 设计画板', value: boardsList.length, delta: `待渲染 ${missingBoardCount}`, tone: missingBoardCount > 0 ? 'warn' : (boardsList.length ? 'pass' : 'muted') }
 			]
 		}),
 		h('main', { className: 'cts-main' },
@@ -203,6 +212,11 @@ export function MaterialsStep() {
 				)
 			),
 
+			scopeUnresolved.length > 0 ? h('div', {
+				className: 'cts-badge warn',
+				style: { display: 'flex', width: '100%', padding: '8px 12px', marginBottom: 12, whiteSpace: 'normal' }
+			}, `提示：当前有 ${scopeUnresolved.length} 条已提取事实引用了未选入或已变更的证据，建议重新解析资料以保持追溯一致。`) : null,
+
 			h('div', { className: 'cts-split' },
 				h('div', null,
 					loading ? h('div', { className: 'cts-panel', style: { padding: 16 } }, h('div', { className: 'cts-skeleton', style: { height: 120 } }))
@@ -218,30 +232,40 @@ export function MaterialsStep() {
 								h('thead', null,
 									h('tr', null,
 										h('th', { style: { width: 42 } }, '选用'),
-										h('th', null, '文件路径'),
-										h('th', null, '状态')
+										h('th', null, '文件路径与用途'),
+										h('th', { style: { width: 78 } }, '证据数'),
+										h('th', { style: { width: 136 } }, '状态')
 									)
 								),
 								h('tbody', null,
-									rows.map((row) => h('tr', { key: row.path, onClick: () => toggleRow(row) },
-										h('td', null,
-											h('input', {
-												type: 'checkbox',
-												checked: Boolean(row.selected),
-												disabled: !canEdit || busy === row.path,
-												onChange: () => {}
-											})
-										),
-										h('td', null,
-											h('div', { className: 'font-mono', style: { fontSize: 12 } }, row.path),
-											row.selected && row.exclusion ? h('div', { style: { fontSize: 11, color: 'var(--state-warn)', marginTop: 2 } }, row.exclusion) : null
-										),
-										h('td', null,
-											row.selected
-												? h('span', { className: 'cts-badge pass' }, '已选入本模块（已打标）')
-												: h('span', { className: 'cts-badge' }, '未选入（Agent 不读取）')
-										)
-									))
+									rows.map((row) => {
+										const warnText = [row.exclusion, row.design_issue, row.error].filter(Boolean).join(' · ');
+										return h('tr', { key: row.path, onClick: () => toggleRow(row) },
+											h('td', null,
+												h('input', {
+													type: 'checkbox',
+													checked: Boolean(row.selected),
+													disabled: !canEdit || busy === row.path,
+													onChange: () => {}
+												})
+											),
+											h('td', null,
+												h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+													h('span', { className: 'font-mono', style: { fontSize: 12, fontWeight: 500 } }, row.path),
+													h('span', { className: 'cts-badge' }, roleLabel(row.role || row.usage || inferRole(row.path))),
+													row.tag_scope ? h('span', { className: 'cts-badge' }, tagScopeLabel(row.tag_scope)) : null,
+													row.used ? h('span', { className: 'cts-badge pass' }, '已参与') : null
+												),
+												warnText ? h('div', { style: { fontSize: 11, color: 'var(--state-warn)', marginTop: 3 } }, warnText) : null
+											),
+											h('td', { className: 'font-mono tnum', style: { fontSize: 12, color: 'var(--ink-secondary)' } }, row.items ?? 0),
+											h('td', null,
+												row.selected
+													? h('span', { className: 'cts-badge pass' }, '已选入本模块')
+													: h('span', { className: 'cts-badge' }, '未选入')
+											)
+										);
+									})
 								)
 							)
 						)
@@ -263,10 +287,14 @@ export function MaterialsStep() {
 								h('span', { className: `cts-badge ${jsStatus?.connected ? 'pass' : 'warn'}` }, jsStatus?.connected ? '已连接' : '未连接')
 							),
 							h('div', { className: 'font-mono', style: { fontSize: 11, padding: '8px 10px', background: 'var(--bg-canvas)', border: '1px solid var(--border-hair)' } },
-								'固定桥接地址：http://127.0.0.1:38123/cts/api/jsdesign/bridge'
+								jsStatus?.url || '固定桥接地址：http://127.0.0.1:38123/cts/api/jsdesign/bridge'
 							),
 							jsStatus?.document?.name ? h('div', { style: { fontSize: 12, color: 'var(--ink-secondary)' } },
 								`当前画布：${jsStatus.document.name}`
+							) : null,
+							!jsStatus?.connected && jsStatus?.hint ? h('div', { style: { fontSize: 11.5, color: 'var(--ink-secondary)' } }, jsStatus.hint) : null,
+							Array.isArray(jsStatus?.importedSources) && jsStatus.importedSources.length ? h('div', { style: { fontSize: 11.5, color: 'var(--ink-secondary)' } },
+								`已导入：${jsStatus.importedSources.map((s) => s.name || s.id).join('、')}`
 							) : null,
 							h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
 								h('button', { type: 'button', className: 'cts-btn primary sm', disabled: !canEdit || busy === 'jsdesign', onClick: handleImportJsDesign },
@@ -277,7 +305,9 @@ export function MaterialsStep() {
 						) : h(React.Fragment, null,
 							h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
 								h('span', { style: { fontSize: 12.5 } }, 'Pixso MCP 授权状态'),
-								h('span', { className: `cts-badge ${pixsoStatus?.authorized ? 'pass' : 'warn'}` }, pixsoStatus?.authorized ? '已授权' : '未授权')
+								h('span', { className: `cts-badge ${pixsoStatus?.hasToken ? 'pass' : 'warn'}` },
+									pixsoStatus?.hasToken ? '已授权' : (pixsoStatus?.pending ? '授权等待回调…' : '未授权')
+								)
 							),
 							h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
 								h('button', { type: 'button', className: 'cts-btn primary sm', disabled: !canEdit || busy === 'pixsoImport', onClick: handleImportPixsoCurrent },
@@ -289,7 +319,7 @@ export function MaterialsStep() {
 						),
 						h('div', { style: { borderTop: '1px solid var(--border-hair)', paddingTop: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
 							h('span', { className: 'font-mono tnum', style: { fontSize: 11.5, color: 'var(--ink-secondary)' } },
-								`画板 ${designStats?.boards ?? 0} · 缺图 ${designStats?.missingAssets ?? 0}`
+								`画板 ${boardsList.length} · 待渲染 ${missingBoardCount}`
 							),
 							h('div', { style: { display: 'flex', gap: 6 } },
 								h('button', { type: 'button', className: 'cts-btn sm', onClick: () => setTreeOpen(true) }, '树状浏览设计稿'),

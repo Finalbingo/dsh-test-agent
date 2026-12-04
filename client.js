@@ -1817,12 +1817,14 @@ function MaterialsStep() {
 
 	const [rows, setRows] = React.useState([]);
 	const [scopeVersion, setScopeVersion] = React.useState(0);
+	const [scopeUnresolved, setScopeUnresolved] = React.useState([]);
 	const [loading, setLoading] = React.useState(false);
 	const [busy, setBusy] = React.useState('');
 	const [designTab, setDesignTab] = React.useState('jsdesign'); // jsdesign | pixso
 	const [jsStatus, setJsStatus] = React.useState(null);
 	const [pixsoStatus, setPixsoStatus] = React.useState(null);
 	const [designStats, setDesignStats] = React.useState(null);
+	const [boardsList, setBoardsList] = React.useState([]);
 	const [treeOpen, setTreeOpen] = React.useState(false);
 
 	const fileInputRef = React.useRef(null);
@@ -1831,16 +1833,19 @@ function MaterialsStep() {
 		if (!projectId) return;
 		setLoading(true);
 		try {
-			const [srcRes, scopeRes, dsRes, jsRes, pxRes] = await Promise.all([
+			const [srcRes, scopeRes, dsRes, boardsRes, jsRes, pxRes] = await Promise.all([
 				apiCall('sources.resolve', { project: projectId, module: moduleId || undefined }),
 				apiCall('sources.view', { project: projectId, module: moduleId || undefined }).catch(() => null),
 				apiCall('design.state', { project: projectId, module: moduleId || undefined }).catch(() => null),
+				apiCall('ui.boards', { project: projectId, module: moduleId || undefined }).catch(() => null),
 				apiCall('design.jsdesign.status', { project: projectId }).catch(() => null),
 				apiCall('design.oauthStatus', { project: projectId }).catch(() => null)
 			]);
 			setRows(Array.isArray(srcRes?.rows) ? srcRes.rows : []);
 			setScopeVersion(scopeRes?.version ?? 0);
+			setScopeUnresolved(Array.isArray(scopeRes?.unresolved) ? scopeRes.unresolved : []);
 			setDesignStats(dsRes);
+			setBoardsList(Array.isArray(boardsRes?.boards) ? boardsRes.boards : []);
 			setJsStatus(jsRes);
 			setPixsoStatus(pxRes);
 		} catch (e) {
@@ -1973,8 +1978,12 @@ function MaterialsStep() {
 	}
 
 	const selectedCount = rows.filter((r) => r.selected).length;
-	const failedCount = rows.filter((r) => r.selected && /解析失败/.test(r.exclusion || '')).length;
+	const failedCount = rows.filter((r) => /解析失败/.test(r.exclusion || r.error || '')).length;
 	const evidenceCount = workbench?.basis?.evidence_items ?? 0;
+	const pendingRenderCount = Array.isArray(designStats?.pending) ? designStats.pending.length : 0;
+	const missingBoardCount = boardsList.filter((b) => !b.preview && !b.hasPreview && !b.image && b.missingAsset).length || pendingRenderCount;
+	const roleLabel = (role) => ({ requirement: '需求', interface: '接口', design: '设计', reference: '参考' }[role] || role || '参考');
+	const tagScopeLabel = (scope) => ({ module: '本模块', shared: '共享', other_module: '其他模块', untagged: '未打标' }[scope] || scope || '');
 
 	return h('div', null,
 		h(KpiStrip, {
@@ -1982,7 +1991,7 @@ function MaterialsStep() {
 				{ label: '已选本轮资料', value: selectedCount, delta: `共发现 ${rows.length} 份` },
 				{ label: '已解析证据片段', value: evidenceCount, delta: evidenceCount ? '可追溯引用' : '待解析', tone: evidenceCount ? 'pass' : 'warn' },
 				{ label: '解析异常文件', value: failedCount, delta: failedCount ? '需排查' : '正常', tone: failedCount ? 'fail' : 'pass' },
-				{ label: 'UI 设计画板', value: designStats?.boards ?? 0, delta: `缺图 ${designStats?.missingAssets ?? 0}`, tone: (designStats?.missingAssets ?? 0) > 0 ? 'warn' : 'muted' }
+				{ label: 'UI 设计画板', value: boardsList.length, delta: `待渲染 ${missingBoardCount}`, tone: missingBoardCount > 0 ? 'warn' : (boardsList.length ? 'pass' : 'muted') }
 			]
 		}),
 		h('main', { className: 'cts-main' },
@@ -2009,6 +2018,11 @@ function MaterialsStep() {
 				)
 			),
 
+			scopeUnresolved.length > 0 ? h('div', {
+				className: 'cts-badge warn',
+				style: { display: 'flex', width: '100%', padding: '8px 12px', marginBottom: 12, whiteSpace: 'normal' }
+			}, `提示：当前有 ${scopeUnresolved.length} 条已提取事实引用了未选入或已变更的证据，建议重新解析资料以保持追溯一致。`) : null,
+
 			h('div', { className: 'cts-split' },
 				h('div', null,
 					loading ? h('div', { className: 'cts-panel', style: { padding: 16 } }, h('div', { className: 'cts-skeleton', style: { height: 120 } }))
@@ -2024,30 +2038,40 @@ function MaterialsStep() {
 								h('thead', null,
 									h('tr', null,
 										h('th', { style: { width: 42 } }, '选用'),
-										h('th', null, '文件路径'),
-										h('th', null, '状态')
+										h('th', null, '文件路径与用途'),
+										h('th', { style: { width: 78 } }, '证据数'),
+										h('th', { style: { width: 136 } }, '状态')
 									)
 								),
 								h('tbody', null,
-									rows.map((row) => h('tr', { key: row.path, onClick: () => toggleRow(row) },
-										h('td', null,
-											h('input', {
-												type: 'checkbox',
-												checked: Boolean(row.selected),
-												disabled: !canEdit || busy === row.path,
-												onChange: () => {}
-											})
-										),
-										h('td', null,
-											h('div', { className: 'font-mono', style: { fontSize: 12 } }, row.path),
-											row.selected && row.exclusion ? h('div', { style: { fontSize: 11, color: 'var(--state-warn)', marginTop: 2 } }, row.exclusion) : null
-										),
-										h('td', null,
-											row.selected
-												? h('span', { className: 'cts-badge pass' }, '已选入本模块（已打标）')
-												: h('span', { className: 'cts-badge' }, '未选入（Agent 不读取）')
-										)
-									))
+									rows.map((row) => {
+										const warnText = [row.exclusion, row.design_issue, row.error].filter(Boolean).join(' · ');
+										return h('tr', { key: row.path, onClick: () => toggleRow(row) },
+											h('td', null,
+												h('input', {
+													type: 'checkbox',
+													checked: Boolean(row.selected),
+													disabled: !canEdit || busy === row.path,
+													onChange: () => {}
+												})
+											),
+											h('td', null,
+												h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+													h('span', { className: 'font-mono', style: { fontSize: 12, fontWeight: 500 } }, row.path),
+													h('span', { className: 'cts-badge' }, roleLabel(row.role || row.usage || inferRole(row.path))),
+													row.tag_scope ? h('span', { className: 'cts-badge' }, tagScopeLabel(row.tag_scope)) : null,
+													row.used ? h('span', { className: 'cts-badge pass' }, '已参与') : null
+												),
+												warnText ? h('div', { style: { fontSize: 11, color: 'var(--state-warn)', marginTop: 3 } }, warnText) : null
+											),
+											h('td', { className: 'font-mono tnum', style: { fontSize: 12, color: 'var(--ink-secondary)' } }, row.items ?? 0),
+											h('td', null,
+												row.selected
+													? h('span', { className: 'cts-badge pass' }, '已选入本模块')
+													: h('span', { className: 'cts-badge' }, '未选入')
+											)
+										);
+									})
 								)
 							)
 						)
@@ -2069,10 +2093,14 @@ function MaterialsStep() {
 								h('span', { className: `cts-badge ${jsStatus?.connected ? 'pass' : 'warn'}` }, jsStatus?.connected ? '已连接' : '未连接')
 							),
 							h('div', { className: 'font-mono', style: { fontSize: 11, padding: '8px 10px', background: 'var(--bg-canvas)', border: '1px solid var(--border-hair)' } },
-								'固定桥接地址：http://127.0.0.1:38123/cts/api/jsdesign/bridge'
+								jsStatus?.url || '固定桥接地址：http://127.0.0.1:38123/cts/api/jsdesign/bridge'
 							),
 							jsStatus?.document?.name ? h('div', { style: { fontSize: 12, color: 'var(--ink-secondary)' } },
 								`当前画布：${jsStatus.document.name}`
+							) : null,
+							!jsStatus?.connected && jsStatus?.hint ? h('div', { style: { fontSize: 11.5, color: 'var(--ink-secondary)' } }, jsStatus.hint) : null,
+							Array.isArray(jsStatus?.importedSources) && jsStatus.importedSources.length ? h('div', { style: { fontSize: 11.5, color: 'var(--ink-secondary)' } },
+								`已导入：${jsStatus.importedSources.map((s) => s.name || s.id).join('、')}`
 							) : null,
 							h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
 								h('button', { type: 'button', className: 'cts-btn primary sm', disabled: !canEdit || busy === 'jsdesign', onClick: handleImportJsDesign },
@@ -2083,7 +2111,9 @@ function MaterialsStep() {
 						) : h(React.Fragment, null,
 							h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
 								h('span', { style: { fontSize: 12.5 } }, 'Pixso MCP 授权状态'),
-								h('span', { className: `cts-badge ${pixsoStatus?.authorized ? 'pass' : 'warn'}` }, pixsoStatus?.authorized ? '已授权' : '未授权')
+								h('span', { className: `cts-badge ${pixsoStatus?.hasToken ? 'pass' : 'warn'}` },
+									pixsoStatus?.hasToken ? '已授权' : (pixsoStatus?.pending ? '授权等待回调…' : '未授权')
+								)
 							),
 							h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
 								h('button', { type: 'button', className: 'cts-btn primary sm', disabled: !canEdit || busy === 'pixsoImport', onClick: handleImportPixsoCurrent },
@@ -2095,7 +2125,7 @@ function MaterialsStep() {
 						),
 						h('div', { style: { borderTop: '1px solid var(--border-hair)', paddingTop: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
 							h('span', { className: 'font-mono tnum', style: { fontSize: 11.5, color: 'var(--ink-secondary)' } },
-								`画板 ${designStats?.boards ?? 0} · 缺图 ${designStats?.missingAssets ?? 0}`
+								`画板 ${boardsList.length} · 待渲染 ${missingBoardCount}`
 							),
 							h('div', { style: { display: 'flex', gap: 6 } },
 								h('button', { type: 'button', className: 'cts-btn sm', onClick: () => setTreeOpen(true) }, '树状浏览设计稿'),
@@ -2151,6 +2181,10 @@ function RequirementsStep() {
 	const [pilotBatches, setPilotBatches] = React.useState(1);
 	const [pilotSection, setPilotSection] = React.useState('');
 	const [remainingBatches, setRemainingBatches] = React.useState({ facts: 0, features: 0 });
+	const [conflictsVersion, setConflictsVersion] = React.useState(0);
+	const [conflictSuggestions, setConflictSuggestions] = React.useState([]);
+	const [bindingStats, setBindingStats] = React.useState(null);
+	const [conflictDraft, setConflictDraft] = React.useState({ conclusion: '', rationale: '', reviewer: '需求评审人' });
 	const pendingFocusContractRef = React.useRef('');
 
 	const loadAll = React.useCallback(async () => {
@@ -2168,7 +2202,10 @@ function RequirementsStep() {
 			setArtData(artRes);
 			setQuestions(toArray(qRes?.document?.items || qRes?.items));
 			setConflicts(toArray(cRes?.items));
+			setConflictsVersion(cRes?.version ?? 0);
+			setConflictSuggestions(toArray(cRes?.suggestions));
 			setBindings(toArray(bRes?.document?.items || bRes?.items));
+			setBindingStats(bRes?.stats || null);
 			let focusId = '';
 			try {
 				focusId = sessionStorage.getItem('cts.nb.focusContract') || '';
@@ -2220,6 +2257,12 @@ function RequirementsStep() {
 
 	const factById = React.useMemo(() => new Map(facts.map((f) => [f.fact_id, f])), [facts]);
 	const featureById = React.useMemo(() => new Map(features.map((f) => [f.feature_id, f])), [features]);
+	const ecsmFeatureMap = React.useMemo(
+		() => new Map(toArray(ecsmData?.model?.features).map((f) => [f.feature_id, f])),
+		[ecsmData]
+	);
+	const changedStateSet = React.useMemo(() => new Set(toArray(ecsmData?.changedStateSources)), [ecsmData]);
+	const contractTriageById = artData?.triage?.contracts?.byId || {};
 
 	const incompleteContracts = React.useMemo(
 		() => contracts.filter((c) => c.status !== 'approved' && missingContractFields(c).length > 0),
@@ -2292,11 +2335,13 @@ function RequirementsStep() {
 			title: c.title || '',
 			feature_id: c.feature_id || '',
 			transition_ref: c.transition_ref || '',
+			rule_ids: toArray(c.rule_ids).join(', '),
 			fact_refs: toArray(c.fact_refs).join(', '),
 			condition: c.condition || '',
 			trigger: c.trigger || '',
 			expected: c.expected || '',
 			verification: c.verification || '',
+			interactions: c.interactions || '',
 			recovery: c.recovery || ''
 		});
 	};
@@ -2308,6 +2353,11 @@ function RequirementsStep() {
 			if (typeof normalizedOverrides.fact_refs === 'string') {
 				normalizedOverrides.fact_refs = Array.from(new Set(
 					normalizedOverrides.fact_refs.split(/[,，、\s]+/).map((s) => s.trim()).filter(Boolean)
+				));
+			}
+			if (typeof normalizedOverrides.rule_ids === 'string') {
+				normalizedOverrides.rule_ids = Array.from(new Set(
+					normalizedOverrides.rule_ids.split(/[,，、\s]+/).map((s) => s.trim()).filter(Boolean)
 				));
 			}
 			const patch = {
@@ -2413,10 +2463,39 @@ function RequirementsStep() {
 		}
 	};
 
-	const handleBindingAction = async (bindingId, action) => {
+	const handleResolveConflict = async (conflictId) => {
+		const conclusion = String(conflictDraft.conclusion || '').trim();
+		const reviewer = String(conflictDraft.reviewer || '').trim();
+		if (!conclusion || !reviewer) {
+			notify('请填写裁决结论与评审人', 'warn');
+			return;
+		}
+		setBusy(conflictId);
+		try {
+			await apiCall('conflict.save', {
+				project: projectId,
+				module: moduleId,
+				version: conflictsVersion,
+				id: conflictId,
+				conclusion,
+				rationale: String(conflictDraft.rationale || '').trim(),
+				reviewer
+			});
+			setConflictDraft({ conclusion: '', rationale: '', reviewer });
+			await loadAll();
+			await refreshWorkbench();
+			notify('冲突裁决已保存', 'pass');
+		} catch (e) {
+			notify(e.message, 'fail');
+		} finally {
+			setBusy('');
+		}
+	};
+
+	const handleBindingAction = async (bindingId, action, candidateIndex = 0) => {
 		setBusy(bindingId);
 		try {
-			await apiCall(action, { project: projectId, module: moduleId, id: bindingId });
+			await apiCall(action, { project: projectId, module: moduleId, binding_id: bindingId, candidate: candidateIndex });
 			await loadAll();
 			notify(action === 'binding.confirm' ? '已确认信号绑定' : '已驳回绑定', 'pass');
 		} catch (e) {
@@ -2519,6 +2598,16 @@ function RequirementsStep() {
 				return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
 					h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '合同标题'),
 					h('input', { className: 'cts-input', value: contractDraft.title || '', onChange: (e) => setContractDraft({ ...contractDraft, title: e.target.value }) }),
+					h('div', { style: { display: 'flex', gap: 8 } },
+						h('div', { style: { flex: 1 } },
+							h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '状态转移引用 (transition_ref)'),
+							h('input', { className: 'cts-input font-mono', value: contractDraft.transition_ref || '', onChange: (e) => setContractDraft({ ...contractDraft, transition_ref: e.target.value }) })
+						),
+						h('div', { style: { flex: 1 } },
+							h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '规则标签 (rule_ids，逗号分隔)'),
+							h('input', { className: 'cts-input font-mono', value: contractDraft.rule_ids || '', placeholder: 'baseline, transition', onChange: (e) => setContractDraft({ ...contractDraft, rule_ids: e.target.value }) })
+						)
+					),
 					h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '前置条件 (condition) *'),
 					h('textarea', { className: 'cts-textarea', value: contractDraft.condition || '', onChange: (e) => setContractDraft({ ...contractDraft, condition: e.target.value }) }),
 					h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '触发动作 (trigger) *'),
@@ -2527,6 +2616,8 @@ function RequirementsStep() {
 					h('textarea', { className: 'cts-textarea', value: contractDraft.expected || '', onChange: (e) => setContractDraft({ ...contractDraft, expected: e.target.value }) }),
 					h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '判定方式 (verification)'),
 					h('input', { className: 'cts-input', value: contractDraft.verification || '', onChange: (e) => setContractDraft({ ...contractDraft, verification: e.target.value }) }),
+					h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '交互联动 (interactions)'),
+					h('input', { className: 'cts-input', value: contractDraft.interactions || '', onChange: (e) => setContractDraft({ ...contractDraft, interactions: e.target.value }) }),
 					h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '恢复条件 (recovery)'),
 					h('input', { className: 'cts-input', value: contractDraft.recovery || '', onChange: (e) => setContractDraft({ ...contractDraft, recovery: e.target.value }) }),
 					h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '关联事实编号 (fact_refs，逗号分隔)'),
@@ -2539,15 +2630,21 @@ function RequirementsStep() {
 			}
 			const miss = missingContractFields(selected);
 			const feat = featureById.get(selected.feature_id);
+			const contractTriage = contractTriageById[selected.contract_id];
 			return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
 				h('div', { style: { fontSize: 14, fontWeight: 600 } }, selected.title),
 				miss.length ? h('div', { className: 'cts-badge fail', style: { whiteSpace: 'normal', padding: '6px 8px' } },
 					`缺失必填项：${miss.join('、')}。点击右上角「修订」补齐，或点「排除」移除非测试条目。`
 				) : null,
+				toArray(contractTriage?.reasons).length ? h('div', { className: `cts-badge ${contractTriage.bucket === 'red' ? 'fail' : 'warn'}`, style: { whiteSpace: 'normal', padding: '6px 8px' } },
+					`门禁提示：${toArray(contractTriage.reasons).join('；')}`
+				) : null,
 				h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
 					h('span', { className: 'cts-badge accent' }, `${selected.feature_id || '—'}${feat?.name ? ` · ${feat.name}` : ''}`),
 					selected.transition_ref ? h('span', { className: 'cts-badge' }, `转移 ${selected.transition_ref}`) : null,
-					toArray(selected.rule_ids).map((r) => h('span', { key: r, className: 'cts-badge' }, r))
+					toArray(selected.rule_ids).map((r) => h('span', { key: r, className: 'cts-badge' }, r)),
+					toArray(selected.tkr_rule_refs).map((r, i) => h('span', { key: i, className: 'cts-badge font-mono' }, `${r.rule_id || r}${r.revision ? `@${r.revision}` : ''}`)),
+					selected.approved_at ? h('span', { className: 'cts-badge pass font-mono' }, `批准于 ${String(selected.approved_at).slice(0, 10)}`) : null
 				),
 				h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12.5 } },
 					h('div', null, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '前置条件'), selected.condition || '（缺失）'),
@@ -2576,13 +2673,50 @@ function RequirementsStep() {
 			const isConflict = selected._kind === 'conflict';
 			return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
 				h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
-					h('span', { className: `cts-badge ${isConflict ? 'fail' : 'accent'}` }, isConflict ? '冲突' : `问题 · ${selected.kind || ''}`),
+					h('span', { className: `cts-badge ${isConflict ? 'fail' : 'accent'}` }, isConflict ? `冲突 · ${selected.kind || 'conflict'}` : `问题 · ${selected.kind || ''}`),
+					selected.scope ? h('span', { className: 'cts-badge' }, selected.scope) : null,
+					selected.contract_id ? h('span', { className: 'cts-badge font-mono' }, selected.contract_id) : null,
+					selected.ref ? h('span', { className: 'cts-badge font-mono' }, selected.ref) : null,
 					selected.subject ? h('span', { className: 'cts-badge' }, selected.subject) : null,
-					h('span', { className: 'cts-badge' }, selected.status || 'open')
+					h('span', { className: 'cts-badge' }, selected.status || 'open'),
+					selected.applied ? h('span', { className: 'cts-badge pass' }, '已回写事实') : null
 				),
-				h('div', { style: { fontSize: 13.5, fontWeight: 600, lineHeight: 1.5 } }, selected.question || selected.title || selected.detail || selected.description),
+				h('div', { style: { fontSize: 13.5, fontWeight: 600, lineHeight: 1.5 } },
+					selected.reason || selected.question || selected.title || selected.detail || selected.description || '—'
+				),
+				isConflict && selected.related ? h('div', { style: { border: '1px solid var(--border-hair)', padding: 8, background: 'var(--bg-canvas)', fontSize: 12 } },
+					h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block', marginBottom: 4 } }, `对照合同 · ${selected.related.id || ''}`),
+					h('div', { style: { fontWeight: 500 } }, selected.related.title || ''),
+					selected.related.expected ? h('div', { style: { color: 'var(--ink-secondary)', marginTop: 2 } }, `预期：${selected.related.expected}`) : null
+				) : null,
+				isConflict && (toArray(selected.points).length || toArray(selected.cases).length) ? h('div', { className: 'font-mono', style: { fontSize: 11.5, color: 'var(--ink-secondary)' } },
+					`受影响下游：测试点 ${toArray(selected.points).length} 条 · 用例 ${toArray(selected.cases).length} 条`
+				) : null,
+				toArray(selected.evidence_refs).length ? h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' } },
+					h('span', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '相关证据：'),
+					toArray(selected.evidence_refs).map((eid) => h('button', { key: eid, type: 'button', className: 'cts-btn sm', onClick: () => openEvidence(eid) }, eid))
+				) : null,
+				isConflict && selected.conclusion ? h('div', { style: { border: '1px solid var(--border-hair)', padding: 8, background: 'var(--state-pass-soft)', fontSize: 12.5 } },
+					h('div', { style: { fontWeight: 600 } }, `裁决结论：${selected.conclusion}`),
+					selected.rationale ? h('div', { style: { marginTop: 4 } }, `依据：${selected.rationale}`) : null,
+					(selected.reviewer || selected.resolved_at) ? h('div', { className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)', marginTop: 4 } },
+						`${selected.reviewer || ''}${selected.resolved_at ? ` · ${String(selected.resolved_at).slice(0, 10)}` : ''}`
+					) : null
+				) : null,
+				isConflict && selected.status === 'open' ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, borderTop: '1px solid var(--border-hair)', paddingTop: 10 } },
+					h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '裁决结论 *'),
+					h('textarea', { className: 'cts-textarea', value: conflictDraft.conclusion, onChange: (e) => setConflictDraft({ ...conflictDraft, conclusion: e.target.value }), placeholder: '填写最终采信的需求口径或处理结论…' }),
+					h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '裁决依据（选填）'),
+					h('input', { className: 'cts-input', value: conflictDraft.rationale, onChange: (e) => setConflictDraft({ ...conflictDraft, rationale: e.target.value }), placeholder: '例如：以最新版 PRD v1.2 第 4.2 节为准' }),
+					h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '评审人 *'),
+					h('input', { className: 'cts-input', value: conflictDraft.reviewer, onChange: (e) => setConflictDraft({ ...conflictDraft, reviewer: e.target.value }) }),
+					h('button', { type: 'button', className: 'cts-btn primary sm', disabled: !canEdit || busy === selected.id, onClick: () => handleResolveConflict(selected.id) }, '提交冲突裁决')
+				) : null,
 				selected.answer ? h('div', { style: { border: '1px solid var(--border-hair)', padding: 8, background: 'var(--state-pass-soft)', fontSize: 12.5 } },
-					`已答复：${selected.answer}`
+					h('div', null, `已答复：${selected.answer}`),
+					(selected.answeredAt || selected.dismissedAt) ? h('div', { className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)', marginTop: 4 } },
+						String(selected.answeredAt || selected.dismissedAt).slice(0, 10)
+					) : null
 				) : null,
 				!isConflict && selected.status !== 'answered' ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, borderTop: '1px solid var(--border-hair)', paddingTop: 10 } },
 					toArray(selected.options).length ? h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
@@ -2608,9 +2742,17 @@ function RequirementsStep() {
 				h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
 					h('span', { className: 'cts-badge accent' }, selected.fact_id),
 					h('span', { className: 'cts-badge' }, selected.type || 'fact'),
-					ownerFeatures.map((f) => h('span', { key: f.feature_id, className: 'cts-badge pass' }, `${f.feature_id} ${f.name}`))
+					selected.review_status ? h('span', { className: `cts-badge ${selected.review_status === 'approved' ? 'pass' : 'warn'}` }, selected.review_status) : null,
+					ownerFeatures.length
+						? ownerFeatures.map((f) => h('span', { key: f.feature_id, className: 'cts-badge pass' }, `${f.feature_id} ${f.name}`))
+						: h('span', { className: 'cts-badge warn' }, '未归属功能点')
 				),
 				h('div', { style: { fontSize: 13.5, lineHeight: 1.65, whiteSpace: 'pre-wrap' } }, selected.statement),
+				selected.human_decision ? h('div', { style: { border: '1px solid var(--border-hair)', padding: 8, background: 'var(--state-pass-soft)', fontSize: 12 } },
+					h('strong', { style: { display: 'block', marginBottom: 4 } }, '人工澄清定论'),
+					selected.human_decision.question ? h('div', { style: { color: 'var(--ink-secondary)' } }, `问题：${selected.human_decision.question}`) : null,
+					selected.human_decision.answer ? h('div', null, `定论：${selected.human_decision.answer}`) : null
+				) : null,
 				toArray(selected.evidence_refs).length ? h('div', { style: { borderTop: '1px solid var(--border-hair)', paddingTop: 10 } },
 					h('div', { style: { fontSize: 11, color: 'var(--ink-secondary)', marginBottom: 6 } }, '原文证据溯源（点击弹窗查看 PDF/DBC 原文）'),
 					h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
@@ -2625,8 +2767,13 @@ function RequirementsStep() {
 
 		// 4. 功能点详情（展开全部关联事实正文与原文按钮）
 		if (tab === 'features') {
+			const ef = ecsmFeatureMap.get(selected.feature_id);
 			return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
 				h('div', { style: { fontSize: 14, fontWeight: 600 } }, selected.name),
+				ef ? h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+					h('span', { className: 'cts-badge font-mono tnum' }, `状态机 ${toArray(ef.states).length} 状态 / ${toArray(ef.transitions).length} 转移`),
+					ef.impact ? h('span', { className: 'cts-badge accent font-mono tnum' }, `影响测试点 ${ef.impact.points ?? 0} · 用例 ${ef.impact.cases ?? 0}`) : null
+				) : null,
 				selected.summary ? h('div', { style: { fontSize: 12.5, color: 'var(--ink-secondary)', whiteSpace: 'pre-wrap', lineHeight: 1.55 } }, selected.summary) : null,
 				renderFactCards(selected.fact_refs, '归纳依据的产品事实')
 			);
@@ -2638,6 +2785,8 @@ function RequirementsStep() {
 			const stateList = toArray(selected.states);
 			const transList = toArray(selected.transitions);
 			const issueList = toArray(selected.issues);
+			const rejectedList = toArray(selected.rejected);
+			const stateStale = changedStateSet.has(selected.feature_id);
 			return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
 				h('div', null,
 					h('div', { style: { fontSize: 14, fontWeight: 600 } }, selected.name || feat?.name || selected.feature_id),
@@ -2645,16 +2794,20 @@ function RequirementsStep() {
 						`${selected.feature_id} · ${stateList.length} 个状态 · ${transList.length} 条转移`
 					)
 				),
+				stateStale ? h('div', { className: 'cts-badge warn', style: { whiteSpace: 'normal', padding: '6px 8px' } }, '上游产品事实已变更，建议重新推导该功能的状态机') : null,
 				issueList.length ? h('div', { className: 'cts-badge warn', style: { whiteSpace: 'normal', padding: '6px 8px', flexDirection: 'column', alignItems: 'flex-start' } },
 					issueList.map((iss, i) => h('div', { key: i }, `⚠ ${iss.code || ''}: ${iss.message || iss}`))
 				) : null,
 				stateList.length ? h('div', null,
 					h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block', marginBottom: 6 } }, `状态定义 (${stateList.length})`),
 					h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
-						stateList.map((st, i) => h('div', { key: i, style: { border: '1px solid var(--border-hair)', padding: '6px 8px', background: 'var(--bg-canvas)', fontSize: 12 } },
-							h('div', { style: { fontWeight: 600 } }, st.name || st),
+						stateList.map((st, i) => h('div', { key: st.state_id || i, style: { border: '1px solid var(--border-hair)', padding: '6px 8px', background: 'var(--bg-canvas)', fontSize: 12 } },
+							h('div', { style: { fontWeight: 600 } }, st.state_id ? h('span', { className: 'font-mono', style: { color: 'var(--accent)', marginRight: 6 } }, st.state_id) : null, st.name || st),
 							st.entry ? h('div', { style: { fontSize: 11.5, color: 'var(--ink-secondary)' } }, `进入：${st.entry}`) : null,
-							st.exit ? h('div', { style: { fontSize: 11.5, color: 'var(--ink-secondary)' } }, `离开：${st.exit}`) : null
+							st.exit ? h('div', { style: { fontSize: 11.5, color: 'var(--ink-secondary)' } }, `离开：${st.exit}`) : null,
+							toArray(st.evidence_refs).length ? h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 4 } },
+								toArray(st.evidence_refs).map((eid) => h('button', { key: eid, type: 'button', className: 'cts-btn sm', onClick: () => openEvidence(eid) }, eid))
+							) : null
 						))
 					)
 				) : null,
@@ -2667,9 +2820,21 @@ function RequirementsStep() {
 							),
 							tr.trigger ? h('div', null, `触发：${tr.trigger}`) : null,
 							toArray(tr.conditions).length ? h('div', { style: { color: 'var(--ink-secondary)' } }, `条件：${toArray(tr.conditions).join('；')}`) : null,
-							toArray(tr.actions).length ? h('div', { style: { color: 'var(--state-pass)' } }, `动作：${toArray(tr.actions).join('；')}`) : null
+							toArray(tr.actions).length ? h('div', { style: { color: 'var(--state-pass)' } }, `动作：${toArray(tr.actions).join('；')}`) : null,
+							toArray(tr.unbound_signals).length ? h('div', { style: { color: 'var(--state-fail)', fontSize: 11.5, marginTop: 3 } },
+								`未绑定信号：${toArray(tr.unbound_signals).join('、')}`
+							) : null,
+							toArray(tr.evidence_refs).length ? h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 4 } },
+								toArray(tr.evidence_refs).map((eid) => h('button', { key: eid, type: 'button', className: 'cts-btn sm', onClick: () => openEvidence(eid) }, eid))
+							) : null
 						))
 					)
+				) : null,
+				rejectedList.length ? h('div', null,
+					h('strong', { style: { fontSize: 11, color: 'var(--state-warn)', display: 'block', marginBottom: 6 } }, `被过滤的非法转移 (${rejectedList.length})`),
+					rejectedList.map((rj, i) => h('div', { key: i, style: { fontSize: 11.5, color: 'var(--ink-secondary)', padding: '4px 6px', borderBottom: '1px solid var(--border-hair)' } },
+						`${rj.from || '?'} → ${rj.to || '?'}：${rj.reason || '不合法'}`
+					))
 				) : null
 			);
 		}
@@ -2681,26 +2846,37 @@ function RequirementsStep() {
 		return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
 			h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
 				h('span', { className: 'cts-badge accent' }, selected.kind === 'signal' ? '协议信号绑定' : 'UI 控件绑定'),
-				h('span', { className: `cts-badge ${selected.status === 'bound' ? 'pass' : 'warn'}` }, selected.status)
+				h('span', { className: `cts-badge ${selected.status === 'bound' ? 'pass' : 'warn'}` }, selected.status),
+				selected.method ? h('span', { className: 'cts-badge font-mono' }, selected.method) : null,
+				typeof selected.confidence === 'number' ? h('span', { className: 'cts-badge font-mono tnum' }, `置信度 ${Math.round(selected.confidence * 100)}%`) : null
 			),
 			h('div', { style: { fontSize: 14, fontWeight: 600 } }, subj.name || selected.binding_id),
 			subj.page ? h('div', { style: { fontSize: 12, color: 'var(--ink-secondary)' } }, `需求页面上下文：${subj.page}`) : null,
+			(selected.decided_by || selected.decided_at) ? h('div', { className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)' } },
+				`人工裁决：${selected.decided_by || '—'}${selected.decided_at ? ` · ${String(selected.decided_at).slice(0, 10)}` : ''}`
+			) : null,
 			tgt && Object.keys(tgt).length ? h('div', { style: { border: '1px solid var(--border-hair)', padding: 10, background: 'var(--bg-canvas)', fontSize: 12 } },
 				h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block', marginBottom: 4 } }, '已绑定目标'),
 				tgt.message ? h('div', { className: 'font-mono' }, `报文：${tgt.message} (${tgt.message_id || ''})`) : null,
 				tgt.valueDesc ? h('div', { style: { marginTop: 4 } }, `枚举值：${tgt.valueDesc}`) : null,
 				tgt.name ? h('div', null, `节点：${tgt.name}${tgt.page ? ` · ${tgt.page}` : ''}${tgt.board ? ` / ${tgt.board}` : ''}`) : null
 			) : null,
+			selected.rejected_target ? h('div', { style: { fontSize: 11.5, color: 'var(--state-fail)' } },
+				`已驳回目标：${selected.rejected_target.message || selected.rejected_target.name || JSON.stringify(selected.rejected_target)}`
+			) : null,
 			cands.length ? h('div', null,
 				h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block', marginBottom: 4 } }, `候选匹配 (${cands.length})`),
-				cands.slice(0, 8).map((c, i) => h('div', { key: i, className: 'font-mono', style: { fontSize: 11, padding: '4px 6px', borderBottom: '1px solid var(--border-hair)' } },
-					c.message ? `${c.name || ''} · ${c.message} (${c.message_id || ''})` : `${c.name || c.node_id || ''} (${[c.page, c.board].filter(Boolean).join(' / ')})`
+				cands.slice(0, 8).map((c, i) => h('div', { key: i, style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, padding: '4px 6px', borderBottom: '1px solid var(--border-hair)' } },
+					h('span', { className: 'font-mono', style: { fontSize: 11 } },
+						`${c.message ? `${c.name || ''} · ${c.message} (${c.message_id || ''})` : `${c.name || c.node_id || ''} (${[c.page, c.board].filter(Boolean).join(' / ')})`}${typeof c.score === 'number' ? ` · ${c.score.toFixed(2)}` : ''}`
+					),
+					canEdit ? h('button', { type: 'button', className: 'cts-btn sm', disabled: busy === selected.binding_id, onClick: () => handleBindingAction(selected.binding_id, 'binding.confirm', i) }, '选此项') : null
 				))
 			) : null,
 			renderFactCards(subj.fact_ids, '引用该对象的事实'),
 			h('div', { style: { display: 'flex', gap: 8, borderTop: '1px solid var(--border-hair)', paddingTop: 12 } },
-				h('button', { type: 'button', className: 'cts-btn primary sm', disabled: !canEdit || busy === selected.binding_id, onClick: () => handleBindingAction(selected.binding_id, 'binding.confirm') }, '确认绑定'),
-				h('button', { type: 'button', className: 'cts-btn danger sm', disabled: !canEdit || busy === selected.binding_id, onClick: () => handleBindingAction(selected.binding_id, 'binding.reject') }, '驳回')
+				h('button', { type: 'button', className: 'cts-btn primary sm', disabled: !canEdit || busy === selected.binding_id, onClick: () => handleBindingAction(selected.binding_id, 'binding.confirm', 0) }, '确认首项'),
+				h('button', { type: 'button', className: 'cts-btn danger sm', disabled: !canEdit || busy === selected.binding_id, onClick: () => handleBindingAction(selected.binding_id, 'binding.reject', 0) }, '驳回')
 			)
 		);
 	};
@@ -2903,6 +3079,18 @@ function RequirementsStep() {
 				)
 			) : null,
 
+			tab === 'bindings' && bindingStats ? h('div', {
+				className: 'cts-badge font-mono tnum',
+				style: { display: 'flex', width: '100%', padding: '6px 10px', marginBottom: 12, gap: 12, flexWrap: 'wrap' }
+			},
+				`绑定总计 ${bindingStats.total ?? bindings.length} · 已绑定 ${bindingStats.bound ?? 0} · 歧义 ${bindingStats.ambiguous ?? 0} · 未匹配 ${bindingStats.unmatched ?? 0}${bindingStats.signalRate != null ? ` · 信号绑定率 ${Math.round(bindingStats.signalRate * 100)}%` : ''}${bindingStats.controlRate != null ? ` · 控件绑定率 ${Math.round(bindingStats.controlRate * 100)}%` : ''}`
+			) : null,
+
+			tab === 'questions' && conflictSuggestions.length > 0 ? h('div', {
+				className: 'cts-badge warn',
+				style: { display: 'flex', width: '100%', padding: '8px 12px', marginBottom: 12, whiteSpace: 'normal' }
+			}, `系统检测到 ${conflictSuggestions.length} 条潜在合同冲突/缺项建议：${conflictSuggestions.slice(0, 3).map((s) => `${s.contract_id || ''} ${s.reason || ''}`).join('；')}${conflictSuggestions.length > 3 ? '…' : ''}`) : null,
+
 			loading ? h('div', { className: 'cts-panel', style: { padding: 16 } }, h('div', { className: 'cts-skeleton', style: { height: 140 } }))
 				: !filteredList.length ? h(EmptyState, emptyGuide())
 					: h('div', { className: 'cts-split' },
@@ -2920,7 +3108,7 @@ function RequirementsStep() {
 										pagedList.map((item, idx) => {
 											const id = item.contract_id || item.id || item.fact_id || item.feature_id || item.binding_id || String(idx);
 											const isSel = selected && (selected.contract_id || selected.id || selected.fact_id || selected.feature_id || selected.binding_id) === id;
-											let label = item.title || item.question || item.statement || item.name;
+											let label = item.title || item.reason || item.question || item.statement || item.name;
 											let sub = '';
 											if (tab === 'bindings') {
 												const tgtLabel = item.target?.message ? `${item.target.message} (${item.target.message_id || ''})` : (item.target?.name || '未绑定');
@@ -2934,6 +3122,10 @@ function RequirementsStep() {
 												sub = `${toArray(item.fact_refs).length} 条事实${item.summary ? ` · ${String(item.summary).slice(0, 60)}` : ''}`;
 											} else if (tab === 'facts') {
 												sub = `原文：${toArray(item.evidence_refs).join(', ') || '无'}`;
+											} else if (tab === 'contracts') {
+												sub = [item.feature_id, toArray(item.rule_ids).join(', ')].filter(Boolean).join(' · ');
+											} else if (tab === 'questions') {
+												sub = item._kind === 'conflict' ? `冲突 · ${item.contract_id || ''}` : `${item.kind || '问题'}${item.subject ? ` · ${item.subject}` : ''}`;
 											}
 											const miss = tab === 'contracts' ? missingContractFields(item) : [];
 											const status = item.status || item.type || (item.states ? `${toArray(item.states).length}状态` : 'pending');
@@ -3455,17 +3647,33 @@ function TestingStep() {
 		[cases]
 	);
 
+	const triageById = triageCases?.byId || {};
+	const redIds = React.useMemo(() => {
+		const s = new Set(toArray(triageCases?.red));
+		for (const [k, v] of Object.entries(triageById)) {
+			if (v?.bucket === 'red') s.add(k);
+		}
+		return s;
+	}, [triageCases, triageById]);
+	const yellowIds = React.useMemo(() => {
+		const s = new Set(toArray(triageCases?.yellow));
+		for (const [k, v] of Object.entries(triageById)) {
+			if (v?.bucket === 'yellow') s.add(k);
+		}
+		return s;
+	}, [triageCases, triageById]);
+
 	const filteredCases = React.useMemo(() => {
 		const q = search.trim().toLowerCase();
 		return cases.filter((c) => {
 			if (filterMode === 'pilot' && pointIdsFilter.length && !pointIdsFilter.includes(c.point_id)) return false;
 			if (filterMode === 'gaps' && !scopedGaps[c.case_id]) return false;
-			if (filterMode === 'issues' && !toArray(triageCases.red).includes(c.case_id)) return false;
+			if (filterMode === 'issues' && !redIds.has(c.case_id)) return false;
 			if (l3Filter !== 'all' && (c.prd_l3 || '') !== l3Filter) return false;
 			if (!q) return true;
 			return `${c.case_id} ${c.title || ''} ${c.point_id || ''} ${c.prd_l3 || ''} ${c.prd_l4 || ''} ${c.prd_l5 || ''} ${c.prd_clause || ''} ${toTextLines(c.expected).join(' ')} ${toArray(c.signals).join(' ')}`.toLowerCase().includes(q);
 		});
-	}, [cases, filterMode, l3Filter, pointIdsFilter, scopedGaps, triageCases, search]);
+	}, [cases, filterMode, l3Filter, pointIdsFilter, scopedGaps, redIds, search]);
 
 	const filteredPoints = React.useMemo(() => {
 		const q = search.trim().toLowerCase();
@@ -3509,8 +3717,13 @@ function TestingStep() {
 	}, [failedPoints, liveRun, caseByPoint, casesStale]);
 
 	const gapsCount = Object.keys(scopedGaps).length;
-	const redIds = new Set(toArray(triageCases.red));
-	const yellowIds = new Set(toArray(triageCases.yellow));
+	const outlineRowByScenario = React.useMemo(() => {
+		const map = new Map();
+		for (const r of toArray(outlineView?.rows)) {
+			if (r?.scenario_id) map.set(r.scenario_id, r);
+		}
+		return map;
+	}, [outlineView]);
 	const activeList = tab === 'outline' ? filteredOutlineItems : tab === 'points' ? filteredPoints : filteredCases;
 	const testPageSize = 80;
 	const testTotalPages = Math.max(1, Math.ceil(activeList.length / testPageSize));
@@ -3519,7 +3732,7 @@ function TestingStep() {
 
 	const renderCaseDetails = (item) => {
 		const gaps = toArray(scopedGaps[item.case_id]);
-		const preItems = toArray(item.precondition_items);
+		const preItems = toArray(item.prepare_items?.length ? item.prepare_items : item.precondition_items);
 		const expItems = toArray(item.expected_items);
 		const defItems = toArray(item.deferred_items);
 		const restoreItems = toArray(item.restore_items);
@@ -3527,32 +3740,55 @@ function TestingStep() {
 		const stepLines = toTextLines(item.steps);
 		const expLines = toTextLines(item.expected);
 		const figures = toArray(item.image_refs).filter((f) => f && f.role !== '信号参考' && f.role !== '需求参考');
+		const caseTriage = triageById[item.case_id];
 		const isRed = redIds.has(item.case_id);
 		const isYellow = yellowIds.has(item.case_id);
+		const sourceRefs = Array.from(new Set([
+			...toArray(item.evidence_refs),
+			...String(item.source_reference || '').split(/[;,\s]+/).map((s) => s.trim()).filter((s) => /^E-/i.test(s))
+		]));
 
 		return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
 			// 门禁分桶提示
 			item.review_status !== 'approved' && (isRed || isYellow) ? h('div', {
 				className: `cts-badge ${isRed ? 'fail' : 'warn'}`,
 				style: { whiteSpace: 'normal', padding: '6px 10px' }
-			}, isRed ? '阻断项：存在未通过校验的问题，请先核查修复' : '提示：建议人工重点复核判据与配图') : null,
+			}, toArray(caseTriage?.reasons).length
+				? `${isRed ? '阻断项' : '复核提示'}：${toArray(caseTriage.reasons).join('；')}`
+				: (isRed ? '阻断项：存在未通过校验的问题，请先核查修复' : '提示：建议人工重点复核判据与配图')
+			) : null,
+
+			// 审核意见卡片
+			(item.review_conclusion || item.review_comment || item.reviewer || item.reviewed_at) ? h('div', {
+				style: { border: '1px solid var(--border-hair)', padding: '8px 10px', background: item.review_status === 'approved' ? 'var(--state-pass-soft)' : 'var(--bg-canvas)', fontSize: 12 }
+			},
+				h('div', { style: { fontWeight: 600 } },
+					`评审记录${item.review_conclusion ? ` · ${item.review_conclusion}` : ''}`
+				),
+				item.review_comment ? h('div', { style: { marginTop: 4 } }, item.review_comment) : null,
+				(item.reviewer || item.reviewed_at) ? h('div', { className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)', marginTop: 4 } },
+					`${item.reviewer || ''}${item.reviewed_at ? ` · ${String(item.reviewed_at).slice(0, 10)}` : ''}`
+				) : null
+			) : null,
 
 			// 标题与元信息
 			h('div', null,
 				h('div', { style: { fontWeight: 600, fontSize: 14.5, lineHeight: 1.4 } }, item.title),
 				h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 } },
 					item.priority ? h('span', { className: 'cts-badge accent' }, item.priority) : null,
+					item.type ? h('span', { className: 'cts-badge' }, item.type) : null,
+					item.case_role ? h('span', { className: 'cts-badge font-mono' }, item.case_role) : null,
 					(item.prd_l3 || item.prd_l4 || item.prd_l5) ? h('span', { className: 'cts-badge' },
 						[currentModule?.name || item.module, item.prd_l3, item.prd_l4, item.prd_l5].filter(Boolean).join(' › ')
 					) : null,
-					item.prd_clause ? h('span', { className: 'cts-badge font-mono' }, `PRD §${item.prd_clause}`) : null,
+					item.prd_clause ? h('span', { className: 'cts-badge font-mono' }, `PRD §${item.prd_clause}${item.prd_page ? ` (p.${item.prd_page})` : ''}`) : null,
 					item.feature_id ? h('span', { className: 'cts-badge' }, item.feature_id) : null,
 					item.point_id ? h('button', { type: 'button', className: 'cts-btn sm', onClick: () => jumpToPoint(item.point_id) }, `测试点 ${item.point_id}`) : null,
 					item.variant_action ? h('span', { className: 'cts-badge' }, `触发：${item.variant_action}`) : null
 				)
 			),
 
-			// 前置 / 准备 / 判定 / 失败处理 / 依据 / 待验证信号
+			// 前置 / 准备 / 判定 / 失败处理 / 依据 / 待验证信号 / 控件
 			(item.precondition || toTextLines(item.preconditions).length) ? h('div', { style: { fontSize: 12.5 } },
 				h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '前置条件'),
 				h('div', { style: { whiteSpace: 'pre-wrap' } }, item.precondition || toTextLines(item.preconditions).join('\n'))
@@ -3571,6 +3807,12 @@ function TestingStep() {
 				h('span', { style: { fontSize: 11, color: 'var(--ink-secondary)', marginRight: 4 } }, '待验证信号：'),
 				toArray(item.signals).map((sig, i) => h('span', { key: i, className: 'cts-badge accent' }, sig))
 			) : null,
+			toArray(item.controls).length ? h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' } },
+				h('span', { style: { fontSize: 11, color: 'var(--ink-secondary)', marginRight: 4 } }, '关联控件：'),
+				toArray(item.controls).map((ctrl, i) => h('span', { key: i, className: 'cts-badge' },
+					`${ctrl.name || ctrl.node_id || ''}${ctrl.page ? ` (${ctrl.page})` : ''}`
+				))
+			) : null,
 
 			// 逐项判据卡片 (expected_items)
 			expItems.length ? h('div', null,
@@ -3580,7 +3822,7 @@ function TestingStep() {
 						const isAct = activeAnchor?.idx === idx;
 						return h('div', {
 							key: entry.id || idx,
-							onClick: () => setActiveAnchor(isAct ? null : { idx, trigger: entry.trigger, observe: entry.observe || entry.step_index }),
+							onClick: () => setActiveAnchor(isAct ? null : { idx, trigger: entry.trigger_step_index ?? entry.trigger, observe: entry.step_index ?? entry.observe }),
 							style: {
 								border: `1px solid ${isAct ? 'var(--accent)' : 'var(--border-hair)'}`,
 								background: isAct ? 'var(--accent-soft)' : 'var(--bg-canvas)',
@@ -3591,9 +3833,11 @@ function TestingStep() {
 							h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 4 } },
 								h('strong', { style: { fontSize: 12 } }, entry.object || `判据 ${idx + 1}`),
 								entry.kind ? h('span', { className: 'cts-badge accent' }, entry.kind) : null,
+								entry.signal ? h('span', { className: 'cts-badge font-mono' }, entry.signal) : null,
 								entry.assertion_ref ? h('span', { className: 'cts-badge' }, entry.assertion_ref) : null,
 								Number(entry.frames) > 0 ? h('span', { className: 'cts-badge warn' }, `连续 ${entry.frames} 帧`) : null,
-								Number(entry.delay_s) > 0 ? h('span', { className: 'cts-badge warn' }, `${entry.delay_s}s 窗口`) : null,
+								Number(entry.delay_s) > 0 ? h('span', { className: 'cts-badge warn' }, `${entry.delay_s}s 窗口${entry.since ? ` (${entry.since})` : ''}`) : null,
+								entry.unresolved ? h('span', { className: 'cts-badge fail' }, entry.unresolved) : null,
 								entry.evidence_ref ? h('button', {
 									type: 'button', className: 'cts-btn sm',
 									onClick: (e) => { e.stopPropagation(); openEvidence(entry.evidence_ref); }
@@ -3629,7 +3873,9 @@ function TestingStep() {
 			(restoreItems.length || restoreSteps.length) ? h('div', { style: { border: '1px solid var(--border-hair)', padding: 8, background: 'var(--bg-canvas)' } },
 				h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block', marginBottom: 4 } }, '恢复步骤'),
 				restoreItems.length
-					? restoreItems.map((r, i) => h('div', { key: r.id || i, style: { fontSize: 12, marginBottom: 3 } }, `${r.id || i + 1}. ${r.text}${r.baseline ? `（基线：${r.baseline}）` : ''}`))
+					? restoreItems.map((r, i) => h('div', { key: r.id || i, style: { fontSize: 12, marginBottom: 3 } },
+						`${r.id || i + 1}. ${r.text}${r.baseline ? `（基线：${r.baseline}）` : ''}${r.read_back ? ` · 读回：${r.read_back}` : ''}${r.on_failure ? ` · 失败：${r.on_failure}` : ''}`
+					))
 					: restoreSteps.map((r, i) => h('div', { key: i, style: { fontSize: 12 } }, `${i + 1}. ${r}`))
 			) : null,
 
@@ -3640,9 +3886,9 @@ function TestingStep() {
 			) : null,
 
 			// 证据溯源
-			toArray(item.evidence_refs).length ? h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' } },
+			sourceRefs.length ? h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' } },
 				h('span', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '原文溯源：'),
-				toArray(item.evidence_refs).map((eid) => h('button', { key: eid, type: 'button', className: 'cts-btn sm', onClick: () => openEvidence(eid) }, eid))
+				sourceRefs.map((eid) => h('button', { key: eid, type: 'button', className: 'cts-btn sm', onClick: () => openEvidence(eid) }, eid))
 			) : null,
 
 			// UI 视觉配图与候选挂图
@@ -3718,6 +3964,8 @@ function TestingStep() {
 			h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
 				item.priority ? h('span', { className: 'cts-badge accent' }, item.priority) : null,
 				item.type ? h('span', { className: 'cts-badge' }, item.type) : null,
+				item.feature_id ? h('span', { className: 'cts-badge font-mono' }, item.feature_id) : null,
+				item.classification ? h('span', { className: 'cts-badge' }, item.classification) : null,
 				item.transition_ref ? h('span', { className: 'cts-badge' }, `状态转移 ${item.transition_ref}`) : null,
 				h('span', { className: `cts-badge ${item.review_status === 'approved' ? (item.reviewed_at ? 'pass' : 'accent') : 'warn'}` }, approvalLabel)
 			),
@@ -3731,15 +3979,28 @@ function TestingStep() {
 			item.condition ? h('div', { style: { fontSize: 12.5 } }, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '触发条件'), item.condition) : null,
 			item.action ? h('div', { style: { fontSize: 12.5 } }, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '测试动作'), item.action) : null,
 			item.expected ? h('div', { style: { fontSize: 12.5, color: 'var(--state-pass)' } }, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '预期结果'), item.expected) : null,
+			item.verification ? h('div', { style: { fontSize: 12.5 } }, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '判定方式'), item.verification) : null,
+			item.recovery ? h('div', { style: { fontSize: 12.5 } }, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '恢复条件'), item.recovery) : null,
+			toArray(item.expected_items).length ? h('div', null,
+				h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block', marginBottom: 4 } }, `结构化判据 (${toArray(item.expected_items).length})`),
+				toArray(item.expected_items).map((ex, i) => h('div', { key: i, style: { border: '1px solid var(--border-hair)', padding: '6px 8px', background: 'var(--bg-canvas)', fontSize: 11.5, marginBottom: 4 } },
+					h('div', { style: { fontWeight: 600 } }, `${ex.object || `判据 ${i + 1}`}${ex.kind ? ` · ${ex.kind}` : ''}`),
+					ex.target ? h('div', null, ex.target) : null,
+					ex.unresolved ? h('div', { style: { color: 'var(--state-fail)' } }, `未解决：${ex.unresolved}`) : null
+				))
+			) : null,
 			toArray(item.fact_refs).length ? h('div', { className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)' } },
 				`来源事实：${toArray(item.fact_refs).join(', ')}`
 			) : null,
 			toArray(item.contract_refs).length ? h('div', { className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)' } },
 				`关联需求合同：${toArray(item.contract_refs).join(', ')}`
 			) : null,
-			item.source?.quote ? h('div', { style: { border: '1px solid var(--border-hair)', padding: 8, background: 'var(--bg-canvas)', fontSize: 12 } },
-				h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block', marginBottom: 4 } }, '原文摘录'),
-				item.source.quote
+			(item.source?.quote || item.source?.evidence_id || item.source?.location) ? h('div', { style: { border: '1px solid var(--border-hair)', padding: 8, background: 'var(--bg-canvas)', fontSize: 12 } },
+				h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4, gap: 6 } },
+					h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, `原文摘录${item.source?.location ? ` · ${item.source.location}` : ''}`),
+					item.source?.evidence_id ? h('button', { type: 'button', className: 'cts-btn sm', onClick: () => openEvidence(item.source.evidence_id) }, `查看原文 ${item.source.evidence_id}`) : null
+				),
+				item.source?.quote || null
 			) : null,
 			canEdit && item.review_status === 'approved' && outlineView?.digest ? h('div', { style: { borderTop: '1px solid var(--border-hair)', paddingTop: 10, display: 'flex', flexDirection: 'column', gap: 8 } },
 				h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
@@ -3871,7 +4132,7 @@ function TestingStep() {
 						h('option', { value: 'all' }, `全部用例 (${cases.length})`),
 						pointIdsFilter.length ? h('option', { value: 'pilot' }, `本轮试跑结果 (${pilotMatchedCount}/${pointIdsFilter.length})`) : null,
 						h('option', { value: 'gaps' }, `待补 UI 图 (${gapsCount})`),
-						h('option', { value: 'issues' }, `待修正质量项 (${toArray(triageCases.red).length})`)
+						h('option', { value: 'issues' }, `待修正质量项 (${redIds.size})`)
 					) : null,
 					tab === 'cases' && l3Options.length > 0 ? h('select', { className: 'cts-select', style: { width: 155 }, value: l3Filter, onChange: (e) => setL3Filter(e.target.value) },
 						h('option', { value: 'all' }, `全部三级模块 (${l3Options.length})`),
@@ -3908,7 +4169,9 @@ function TestingStep() {
 					h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 8, flexWrap: 'wrap' } },
 						h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
 							h('span', { className: `cts-badge ${outline.status === 'approved' ? 'pass' : 'accent'}` }, `状态：${outline.status === 'approved' ? '已批准' : '草稿'}`),
-							h('span', { className: 'cts-badge font-mono tnum' }, `纳入功能 ${toArray(outline.scope).length || eligibleFeatures.length} · 场景 ${toArray(outline.items).length}`)
+							h('span', { className: 'cts-badge font-mono tnum' }, `纳入功能 ${toArray(outline.scope).length || eligibleFeatures.length} · 场景 ${toArray(outline.items).length}`),
+							(outlineView?.stale || outlineView?.branchesStale) ? h('span', { className: 'cts-badge warn' }, '基线已更新，建议刷新大纲') : null,
+							outline.reviewer ? h('span', { className: 'cts-badge font-mono' }, `评审：${outline.reviewer}${outline.reviewed_at ? ` · ${String(outline.reviewed_at).slice(0, 10)}` : ''}`) : null
 						),
 						h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
 							eligibleFeatures.length > 0 ? h('button', {
@@ -3925,6 +4188,15 @@ function TestingStep() {
 							outline.status !== 'approved' ? h('button', { type: 'button', className: 'cts-btn primary sm', disabled: !canEdit || busy === 'outline', onClick: handleApproveOutline }, '批准大纲并进入测试点') : null
 						)
 					),
+					(outline.environment || outline.risk || toArray(outline.outside).length > 0) ? h('div', {
+						style: { border: '1px solid var(--border-hair)', background: 'var(--bg-canvas)', padding: '8px 12px', marginBottom: 12, fontSize: 12, display: 'flex', flexDirection: 'column', gap: 4 }
+					},
+						outline.environment ? h('div', null, `测试环境：${outline.environment}`) : null,
+						outline.risk ? h('div', null, `风险说明：${outline.risk}`) : null,
+						toArray(outline.outside).length > 0 ? h('div', { style: { color: 'var(--ink-secondary)' } },
+							`未纳入本轮范围 (${toArray(outline.outside).length})：${toArray(outline.outside).map((o) => o.name || o.id).join('、')}`
+						) : null
+					) : null,
 					renderOutlineScopePanel(),
 					h('div', { className: 'cts-table-wrap' },
 						h('table', { className: 'cts-table' },
@@ -3932,23 +4204,47 @@ function TestingStep() {
 								h('th', { style: { width: 110 } }, '场景编号'),
 								h('th', { style: { width: 180 } }, '所属功能'),
 								h('th', null, '测试需求 · 条件 / 动作 / 预期'),
-								h('th', { style: { width: 130 } }, '规则')
+								h('th', { style: { width: 130 } }, '规则'),
+								h('th', { style: { width: 120 } }, '覆盖对账')
 							)),
 							h('tbody', null,
-								pagedActiveList.map((row, idx) => h('tr', { key: row.scenario_id || idx },
-									h('td', { className: 'font-mono', style: { fontSize: 11.5 } }, row.scenario_id || `S-${idx + 1}`),
-									h('td', { style: { fontWeight: 500 } },
-										h('div', null, outlineFeatureNames[row.feature_id] || row.feature_id || '—'),
-										row.feature_id && outlineFeatureNames[row.feature_id] ? h('div', { className: 'font-mono', style: { fontSize: 10.5, color: 'var(--ink-secondary)' } }, row.feature_id) : null
-									),
-									h('td', null,
-										h('div', { style: { fontWeight: 500, marginBottom: 3 } }, row.requirement || row.title || '—'),
-										h('div', { style: { fontSize: 11.5, color: 'var(--ink-secondary)' } },
-											[row.condition && `前置：${row.condition}`, row.action && `动作：${row.action}`, row.expected && `预期：${row.expected}`].filter(Boolean).join(' ｜ ') || '—'
+								pagedActiveList.map((row, idx) => {
+									const cov = outlineRowByScenario.get(row.scenario_id);
+									const covLabel = ({ covered: '已覆盖', case_missing: '缺用例', case_incomplete: '判据未全', deferred: '已延期', missing: '未生成' }[cov?.state] || cov?.state || '—');
+									const covTone = cov?.state === 'covered' ? 'pass' : cov?.state === 'deferred' ? 'accent' : (cov?.state ? 'warn' : '');
+									return h('tr', { key: row.scenario_id || idx },
+										h('td', { className: 'font-mono', style: { fontSize: 11.5 } },
+											h('div', null, row.scenario_id || `S-${idx + 1}`),
+											row.priority ? h('div', { style: { fontSize: 10, color: 'var(--ink-secondary)' } }, row.priority) : null
+										),
+										h('td', { style: { fontWeight: 500 } },
+											h('div', null, outlineFeatureNames[row.feature_id] || row.feature_id || '—'),
+											row.feature_id && outlineFeatureNames[row.feature_id] ? h('div', { className: 'font-mono', style: { fontSize: 10.5, color: 'var(--ink-secondary)' } }, row.feature_id) : null
+										),
+										h('td', null,
+											h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginBottom: 3 } },
+												h('span', { style: { fontWeight: 500 } }, row.requirement || row.title || '—'),
+												row.budget_exceeded ? h('span', { className: 'cts-badge warn' }, '超预算未纳入') : null,
+												row.open_question ? h('span', { className: 'cts-badge fail' }, '待澄清') : null
+											),
+											h('div', { style: { fontSize: 11.5, color: 'var(--ink-secondary)' } },
+												[row.condition && `前置：${row.condition}`, row.action && `动作：${row.action}`, row.expected && `预期：${row.expected}`].filter(Boolean).join(' ｜ ') || '—'
+											),
+											(row.rule_reason || row.verification || row.recovery) ? h('div', { style: { fontSize: 11, color: 'var(--ink-secondary)', marginTop: 2 } },
+												[row.rule_reason, row.verification && `判定：${row.verification}`, row.recovery && `恢复：${row.recovery}`].filter(Boolean).join(' · ')
+											) : null
+										),
+										h('td', { className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)' } }, toArray(row.rule_ids).join(', ') || '—'),
+										h('td', null,
+											cov ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
+												h('span', { className: `cts-badge ${covTone}` }, covLabel),
+												cov.assertions_required ? h('span', { className: 'font-mono tnum', style: { fontSize: 10.5, color: 'var(--ink-secondary)' } },
+													`断言 ${cov.assertions_covered ?? 0}/${cov.assertions_required}`
+												) : null
+											) : '—'
 										)
-									),
-									h('td', { className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)' } }, toArray(row.rule_ids).join(', ') || '—')
-								))
+									);
+								})
 							)
 						)
 					),
@@ -4115,13 +4411,29 @@ function TestingStep() {
 											h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, `动作${contractLocked ? '（合同锁定）' : ''}`),
 											h('textarea', { className: 'cts-textarea', disabled: contractLocked, value: draft.action || '', onChange: (e) => setDraft({ ...draft, action: e.target.value }) }),
 											h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, `预期${contractLocked ? '（合同锁定）' : ''}`),
-											h('textarea', { className: 'cts-textarea', disabled: contractLocked, value: draft.expected || '', onChange: (e) => setDraft({ ...draft, expected: e.target.value }) })
+											h('textarea', { className: 'cts-textarea', disabled: contractLocked, value: draft.expected || '', onChange: (e) => setDraft({ ...draft, expected: e.target.value }) }),
+											h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, `状态转移引用 (transition_ref)${contractLocked ? '（合同锁定）' : ''}`),
+											h('input', { className: 'cts-input font-mono', disabled: contractLocked, value: draft.transition_ref || '', onChange: (e) => setDraft({ ...draft, transition_ref: e.target.value }) }),
+											h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, `来源事实编号 (fact_refs，逗号分隔)${contractLocked ? '（合同锁定）' : ''}`),
+											h('input', { className: 'cts-input font-mono', disabled: contractLocked, value: draft.fact_refs || '', onChange: (e) => setDraft({ ...draft, fact_refs: e.target.value }) })
 										);
 									})() : h(React.Fragment, null,
-										h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '标题'),
-										h('input', { className: 'cts-input', value: draft.title || '', onChange: (e) => setDraft({ ...draft, title: e.target.value }) }),
+										h('div', { style: { display: 'flex', gap: 8 } },
+											h('div', { style: { flex: 1 } },
+												h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '标题'),
+												h('input', { className: 'cts-input', value: draft.title || '', onChange: (e) => setDraft({ ...draft, title: e.target.value }) })
+											),
+											h('div', { style: { width: 96 } },
+												h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '优先级'),
+												h('select', { className: 'cts-select', value: draft.priority || 'P1', onChange: (e) => setDraft({ ...draft, priority: e.target.value }) },
+													['P0', 'P1', 'P2', 'P3'].map((p) => h('option', { key: p, value: p }, p))
+												)
+											)
+										),
 										h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '前置条件'),
 										h('textarea', { className: 'cts-textarea', value: draft.precondition || '', onChange: (e) => setDraft({ ...draft, precondition: e.target.value }) }),
+										h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '准备细节 (prepare_detail)'),
+										h('input', { className: 'cts-input', value: draft.prepare_detail || '', onChange: (e) => setDraft({ ...draft, prepare_detail: e.target.value }) }),
 										h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '操作步骤（每行一条）'),
 										h('textarea', { className: 'cts-textarea', value: draft.steps || '', onChange: (e) => setDraft({ ...draft, steps: e.target.value }) }),
 										h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '预期结果（每行一条）'),
@@ -4130,6 +4442,10 @@ function TestingStep() {
 										h('input', { className: 'cts-input', value: draft.signals || '', onChange: (e) => setDraft({ ...draft, signals: e.target.value }) }),
 										h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '判定方式'),
 										h('textarea', { className: 'cts-textarea', value: draft.verification || '', onChange: (e) => setDraft({ ...draft, verification: e.target.value }) }),
+										h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '失败处理 (failure_policy)'),
+										h('input', { className: 'cts-input', value: draft.failure_policy || '', onChange: (e) => setDraft({ ...draft, failure_policy: e.target.value }) }),
+										h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '设计依据 (basis)'),
+										h('input', { className: 'cts-input', value: draft.basis || '', onChange: (e) => setDraft({ ...draft, basis: e.target.value }) }),
 										h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '恢复步骤（每行一条）'),
 										h('textarea', { className: 'cts-textarea', value: draft.restore_steps || '', onChange: (e) => setDraft({ ...draft, restore_steps: e.target.value }) }),
 										toArray(draft.expected_items).length ? h('div', { style: { borderTop: '1px solid var(--border-hair)', paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 8 } },
@@ -4197,9 +4513,11 @@ function DeliveryStep() {
 
 	const [art, setArt] = React.useState(null);
 	const [pkgList, setPkgList] = React.useState([]);
+	const [currentPkg, setCurrentPkg] = React.useState(null);
 	const [auditData, setAuditData] = React.useState(null);
-	const [summaryText, setSummaryText] = React.useState('');
+	const [summaryInfo, setSummaryInfo] = React.useState(null);
 	const [downloads, setDownloads] = React.useState([]);
+	const [exportMeta, setExportMeta] = React.useState(null);
 	const [loading, setLoading] = React.useState(false);
 	const [busy, setBusy] = React.useState('');
 
@@ -4213,6 +4531,7 @@ function DeliveryStep() {
 			]);
 			setArt(artRes);
 			setPkgList(toArray(pkgRes?.packages || pkgRes?.items));
+			setCurrentPkg(pkgRes?.current || null);
 		} catch (e) {
 			notify(e.message || '加载交付数据失败', 'fail');
 		} finally {
@@ -4227,7 +4546,11 @@ function DeliveryStep() {
 	const facts = art?.facts?.items || [];
 	const approvedCases = cases.filter((c) => c.review_status === 'approved').length;
 	const triageCases = art?.triage?.cases || {};
-	const greenCount = (triageCases.green || []).length;
+	const triageCounts = triageCases.counts || {};
+	const greenCount = triageCounts.green ?? toArray(triageCases.green).length;
+	const deliveryInfo = art?.delivery || {};
+	const latestPkg = currentPkg || (pkgList.length ? pkgList[pkgList.length - 1] : null);
+	const orderedPkgs = [...pkgList].reverse();
 
 	const funnelStages = [
 		{ name: '证据片段', count: workbench?.basis?.evidence_items ?? 0 },
@@ -4278,7 +4601,7 @@ function DeliveryStep() {
 		try {
 			await apiCall('agents.run', { project: projectId, module: moduleId, stage: 'cases' });
 			const sumRes = await apiCall('agent.review.deliverySummary', { project: projectId, module: moduleId }).catch(() => null);
-			if (sumRes?.summary) setSummaryText(sumRes.summary);
+			if (sumRes) setSummaryInfo(sumRes);
 			await loadAll();
 			notify('AI 质量审阅已完成', 'pass');
 		} catch (e) {
@@ -4324,6 +4647,7 @@ function DeliveryStep() {
 			const res = await apiCall('artifacts.exportBundle', { project: projectId, module: moduleId });
 			const files = res?.files || res?.downloads || [];
 			setDownloads(Array.isArray(files) ? files : []);
+			setExportMeta(res ? { count: res.count, status: res.status, bench_verified: res.bench_verified } : null);
 			notify('已生成多格式交付包（xlsx / html / json / md）', 'pass');
 		} catch (e) {
 			notify(e.message, 'fail');
@@ -4337,8 +4661,8 @@ function DeliveryStep() {
 			items: [
 				{ label: '用例总规模', value: cases.length, delta: `测试点 ${points.length}` },
 				{ label: '已签收用例', value: approvedCases, delta: cases.length ? `${Math.round((approvedCases / cases.length) * 100)}%` : '0%', tone: approvedCases === cases.length && cases.length > 0 ? 'pass' : 'warn' },
-				{ label: '可绿灯签收', value: greenCount, delta: '门禁自动评估' },
-				{ label: '交付包版本', value: pkgList.length ? `v${pkgList[0].version || pkgList.length}` : '未冻结', delta: isFrozen ? '已冻结' : '草稿态', tone: isFrozen ? 'pass' : 'muted' }
+				{ label: '可绿灯签收', value: greenCount, delta: `红 ${triageCounts.red ?? 0} · 黄 ${triageCounts.yellow ?? 0}`, tone: (triageCounts.red ?? 0) > 0 ? 'warn' : 'pass' },
+				{ label: '交付包版本', value: latestPkg?.version ? `v${latestPkg.version}` : '未冻结', delta: isFrozen ? '已冻结' : '草稿态', tone: isFrozen ? 'pass' : 'muted' }
 			]
 		}),
 		h('main', { className: 'cts-main' },
@@ -4370,9 +4694,47 @@ function DeliveryStep() {
 						h(FunnelStrip, { stages: funnelStages })
 					),
 
+					// 质量门禁与交付体检
+					h('div', { className: 'cts-panel' },
+						h('div', { className: 'cts-panel-head' },
+							h('span', { className: 'cts-panel-title' }, '质量门禁与交付体检'),
+							h('span', { className: `cts-badge ${deliveryInfo.blocker ? 'warn' : 'pass'}` },
+								deliveryInfo.blocker ? '存在门禁阻断' : '门禁检查就绪'
+							)
+						),
+						h('div', { style: { padding: 14, display: 'flex', flexDirection: 'column', gap: 10 } },
+							deliveryInfo.blocker ? h('div', { className: 'cts-badge fail', style: { whiteSpace: 'normal', padding: '8px 10px', width: '100%' } },
+								`阻断项 (${deliveryInfo.blocker.step || 'gate'})：${deliveryInfo.blocker.message || '请先处理阻断问题'}`
+							) : null,
+							h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
+								h('span', { className: 'cts-badge pass font-mono tnum' }, `已签收 ${triageCounts.approved ?? approvedCases}`),
+								h('span', { className: 'cts-badge accent font-mono tnum' }, `绿灯待签 ${greenCount}`),
+								h('span', { className: `cts-badge ${(triageCounts.yellow ?? 0) > 0 ? 'warn' : ''} font-mono tnum` }, `黄灯复核 ${triageCounts.yellow ?? 0}`),
+								h('span', { className: `cts-badge ${(triageCounts.red ?? 0) > 0 ? 'fail' : ''} font-mono tnum` }, `红灯阻断 ${triageCounts.red ?? 0}`),
+								deliveryInfo.assertions ? h('span', { className: 'cts-badge font-mono tnum' },
+									`断言覆盖 ${deliveryInfo.assertions.covered ?? 0}/${deliveryInfo.assertions.required ?? 0}${deliveryInfo.assertions.deferred ? `（延期 ${deliveryInfo.assertions.deferred}）` : ''}`
+								) : null,
+								(deliveryInfo.missingCases || 0) > 0 ? h('span', { className: 'cts-badge warn font-mono tnum' }, `缺用例 ${deliveryInfo.missingCases}`) : null,
+								(deliveryInfo.incompleteCases || 0) > 0 ? h('span', { className: 'cts-badge warn font-mono tnum' }, `判据未全 ${deliveryInfo.incompleteCases}`) : null,
+								(deliveryInfo.deferralsPending || 0) > 0 ? h('span', { className: 'cts-badge warn font-mono tnum' }, `待批延期 ${deliveryInfo.deferralsPending}`) : null,
+								(deliveryInfo.staleImages || 0) > 0 ? h('span', { className: 'cts-badge warn font-mono tnum' }, `过期配图 ${deliveryInfo.staleImages}`) : null,
+								(deliveryInfo.failedPoints || 0) > 0 ? h('span', { className: 'cts-badge fail font-mono tnum' }, `失败测试点 ${deliveryInfo.failedPoints}`) : null,
+								(deliveryInfo.droppedPoints || 0) > 0 ? h('span', { className: 'cts-badge warn font-mono tnum' }, `被过滤测试点 ${deliveryInfo.droppedPoints}`) : null,
+								deliveryInfo.first_review?.denominator ? h('span', { className: 'cts-badge font-mono tnum' },
+									`一次通过 ${deliveryInfo.first_review.passed ?? 0}/${deliveryInfo.first_review.denominator}（退回 ${deliveryInfo.first_review.returned ?? 0}）`
+								) : null
+							)
+						)
+					),
+
 					// 导出下载列表
 					downloads.length ? h('div', { className: 'cts-panel' },
-						h('div', { className: 'cts-panel-head' }, h('span', { className: 'cts-panel-title' }, '本轮导出文件')),
+						h('div', { className: 'cts-panel-head' },
+							h('span', { className: 'cts-panel-title' }, '本轮导出文件'),
+							exportMeta ? h('span', { className: 'font-mono tnum', style: { fontSize: 11.5, color: 'var(--ink-secondary)' } },
+								`共 ${exportMeta.count ?? cases.length} 条 · ${exportMeta.status || 'draft'}${exportMeta.bench_verified ? ' · 台架已验' : ''}`
+							) : null
+						),
 						h('div', { style: { padding: 14, display: 'flex', gap: 10, flexWrap: 'wrap' } },
 							downloads.map((d, idx) => h('a', {
 								key: idx,
@@ -4380,29 +4742,47 @@ function DeliveryStep() {
 								href: d.url || downloadUrl({ project: projectId, file: d.file || d.path }),
 								target: '_blank',
 								rel: 'noopener'
-							}, `下载 ${d.key || d.format || d.name || '文件'}`))
+							}, `下载 ${d.label || d.key || d.format || d.name || '文件'}`))
 						)
 					) : null,
 
 					// AI 交付总结 / 信号审计结果
-					(summaryText || auditData) ? h('div', { className: 'cts-panel', style: { padding: 16 } },
-						summaryText ? h('pre', { style: { margin: 0, whiteSpace: 'pre-wrap', fontFamily: 'var(--font-body)', fontSize: 12.5 } }, summaryText) : null,
-						auditData ? h('div', { className: 'font-mono', style: { fontSize: 12, marginTop: summaryText ? 12 : 0 } },
-							`信号审计：识别 ${auditData.seen ?? 0} 项 · DBC 匹配 ${auditData.known ?? 0} 项 · 未知 ${auditData.unknown ?? 0} 项${toArray(auditData.samples).length ? `（样例：${toArray(auditData.samples).slice(0, 5).join(', ')}）` : ''}`
+					(summaryInfo?.summary || auditData) ? h('div', { className: 'cts-panel', style: { padding: 16 } },
+						summaryInfo?.counts ? h('div', { className: 'font-mono tnum', style: { fontSize: 11.5, color: 'var(--ink-secondary)', marginBottom: 8 } },
+							`审阅统计：${Object.entries(summaryInfo.counts).map(([k, v]) => `${k} ${v}`).join(' · ')}${summaryInfo.versions ? ` ｜ 版本大纲 v${summaryInfo.versions.outline || 0} / 点 v${summaryInfo.versions.points || 0} / 用例 v${summaryInfo.versions.cases || 0}` : ''}`
+						) : null,
+						summaryInfo?.summary ? h('pre', { style: { margin: 0, whiteSpace: 'pre-wrap', fontFamily: 'var(--font-body)', fontSize: 12.5 } }, summaryInfo.summary) : null,
+						auditData ? h('div', { className: 'font-mono', style: { fontSize: 12, marginTop: summaryInfo?.summary ? 12 : 0 } },
+							`信号审计：识别 ${auditData.seen ?? 0} 项 · DBC 匹配 ${auditData.known ?? 0} 项 · 未知 ${auditData.unknown ?? 0} 项 · 可重映射 ${auditData.remappable ?? 0} 项 · 新增问题 ${auditData.created ?? 0} 条${toArray(auditData.samples).length ? `（样例：${toArray(auditData.samples).slice(0, 5).join(', ')}）` : ''}`
 						) : null
 					) : null,
 
 					// 历史冻结版本记录
-					pkgList.length ? h('div', { className: 'cts-table-wrap' },
+					orderedPkgs.length ? h('div', { className: 'cts-table-wrap' },
 						h('table', { className: 'cts-table' },
-							h('thead', null, h('tr', null, h('th', null, '交付包 ID'), h('th', null, '版本'), h('th', null, '状态'), h('th', null, '冻结时间'))),
+							h('thead', null, h('tr', null,
+								h('th', null, '交付包 ID'),
+								h('th', null, '版本'),
+								h('th', null, '需求基线'),
+								h('th', null, '产物快照'),
+								h('th', null, '备注'),
+								h('th', null, '状态'),
+								h('th', null, '冻结时间')
+							)),
 							h('tbody', null,
-								pkgList.map((pkg) => h('tr', { key: pkg.package_id },
-									h('td', { className: 'font-mono' }, pkg.package_id),
-									h('td', { className: 'font-mono tnum' }, `v${pkg.version}`),
-									h('td', null, h('span', { className: `cts-badge ${pkg.status === 'frozen' ? 'pass' : 'warn'}` }, pkg.status)),
-									h('td', { className: 'font-mono tnum', style: { color: 'var(--ink-secondary)' } }, pkg.frozen_at || '—')
-								))
+								orderedPkgs.map((pkg) => {
+									const snap = pkg.artifacts || {};
+									const snapText = ['facts', 'points', 'cases'].filter((k) => snap[k]).map((k) => `${k}:${snap[k].count ?? 0}`).join(' · ');
+									return h('tr', { key: pkg.package_id },
+										h('td', { className: 'font-mono' }, pkg.package_id),
+										h('td', { className: 'font-mono tnum' }, `v${pkg.version}`),
+										h('td', { className: 'font-mono tnum' }, pkg.ecsm?.version ? `v${pkg.ecsm.version}` : '—'),
+										h('td', { className: 'font-mono tnum', style: { fontSize: 11.5, color: 'var(--ink-secondary)' } }, snapText || '—'),
+										h('td', { style: { fontSize: 12, color: 'var(--ink-secondary)' } }, pkg.note || '—'),
+										h('td', null, h('span', { className: `cts-badge ${pkg.status === 'frozen' ? 'pass' : 'warn'}` }, pkg.status)),
+										h('td', { className: 'font-mono tnum', style: { color: 'var(--ink-secondary)' } }, pkg.frozen_at || '—')
+									);
+								})
 							)
 						)
 					) : null
