@@ -1,6 +1,7 @@
 import { apiCall } from '../api/rpc.js';
 import { streamSse } from '../api/sse.js';
 import { useWorkspace } from '../store/workspace.js';
+import { MarkdownContent } from '../components/MarkdownViewer.js';
 
 function SparkleIcon({ size = 26, gradId = 'ctsSparkGrad' }) {
 	return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': 'true' },
@@ -167,10 +168,16 @@ export function CopilotDrawer() {
 					key: m.id || i,
 					className: `cts-copilot-msg ${m.role === 'user' ? 'user' : 'agent'}`
 				},
-					(m.tools || []).map((t, ti) => h('div', { key: ti, className: 'font-mono', style: { fontSize: 11, color: 'var(--accent)', marginBottom: 4 } },
-						`${t.done ? '✓' : '…'} ${t.tool}${t.summary ? ` · ${t.summary}` : ''}`
-					)),
-					h('div', null, m.text || (running && i === messages.length - 1 ? '思考中…' : ''))
+					(m.tools || []).length ? h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: m.text ? 6 : 0 } },
+						(m.tools || []).map((t, ti) => h('span', { key: ti, className: 'cts-copilot-tool font-mono' },
+							`${t.done ? '✓' : '…'} ${t.tool}${t.summary ? ` · ${t.summary}` : ''}`
+						))
+					) : null,
+					m.role === 'user'
+						? h('div', null, m.text)
+						: (m.text
+							? h(MarkdownContent, { text: m.text, className: 'cts-md-chat' })
+							: (running && i === messages.length - 1 ? h('div', { style: { color: 'var(--ink-secondary)' } }, '思考中…') : null))
 				)),
 				h('div', { ref: listEndRef })
 			),

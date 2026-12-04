@@ -109,10 +109,10 @@ function parseMarkdownBlocks(text) {
 			continue;
 		}
 
-		// 标题 H1-H4
-		const headMatch = /^(#{1,4})\s+(.+?)\s*#*\s*$/.exec(line);
+		// 标题 H1-H6
+		const headMatch = /^(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
 		if (headMatch) {
-			const level = headMatch[1].length;
+			const level = Math.min(4, headMatch[1].length);
 			const title = headMatch[2].trim();
 			const id = `md-h-${toc.length + 1}`;
 			toc.push({ id, level, title });
@@ -197,6 +197,51 @@ function parseMarkdownBlocks(text) {
 	return { blocks, toc };
 }
 
+function renderMarkdownBlocks(blocks, q = '') {
+	return blocks.map((b, idx) => {
+		if (b.type === 'heading') {
+			const tag = b.level === 1 ? 'h1' : b.level === 2 ? 'h2' : b.level === 3 ? 'h3' : 'h4';
+			return h(tag, { key: idx, 'data-md-id': b.id, className: `cts-md-h cts-md-h${b.level}` }, renderInline(b.text, q));
+		}
+		if (b.type === 'hr') return h('hr', { key: idx, className: 'cts-md-hr' });
+		if (b.type === 'code') {
+			return h('div', { key: idx, className: 'cts-md-code-wrap' },
+				b.lang ? h('div', { className: 'cts-md-code-lang' }, b.lang) : null,
+				h('pre', { className: 'cts-md-code' }, highlightText(b.content, q))
+			);
+		}
+		if (b.type === 'quote') {
+			return h('blockquote', { key: idx, className: 'cts-md-quote' },
+				b.lines.map((ql, qi) => h('div', { key: qi }, renderInline(ql, q)))
+			);
+		}
+		if (b.type === 'ul' || b.type === 'ol') {
+			return h(b.type, { key: idx, className: 'cts-md-list' },
+				b.items.map((it, li) => h('li', { key: li }, renderInline(it, q)))
+			);
+		}
+		if (b.type === 'table') {
+			return h('div', { key: idx, className: 'cts-table-wrap', style: { margin: '10px 0' } },
+				h('table', { className: 'cts-table' },
+					h('thead', null, h('tr', null, b.headers.map((hd, hi) => h('th', { key: hi }, renderInline(hd, q))))),
+					h('tbody', null, b.rows.map((row, ri) => h('tr', { key: ri },
+						b.headers.map((_, ci) => h('td', { key: ci }, renderInline(row[ci] || '', q)))
+					)))
+				)
+			);
+		}
+		return h('p', { key: idx, className: 'cts-md-p' }, renderInline(b.text, q));
+	});
+}
+
+export function MarkdownContent({ text, query = '', className = '' }) {
+	const src = String(text || '');
+	const { blocks } = React.useMemo(() => parseMarkdownBlocks(src), [src]);
+	const q = String(query || '').trim();
+	if (!blocks.length) return null;
+	return h('div', { className: `cts-md-body ${className}`.trim() }, renderMarkdownBlocks(blocks, q));
+}
+
 export function MarkdownViewer({ text, query = '' }) {
 	const [rawMode, setRawMode] = React.useState(false);
 	const [tocOpen, setTocOpen] = React.useState(true);
@@ -274,40 +319,7 @@ export function MarkdownViewer({ text, query = '' }) {
 			: h('div', { className: 'cts-md-layout' },
 				h('div', { ref: scrollRef, className: 'cts-md-scroll cts-md-body' },
 					!blocks.length ? h('div', { style: { color: 'var(--ink-secondary)' } }, '（空文档）')
-						: blocks.map((b, idx) => {
-							if (b.type === 'heading') {
-								const tag = b.level === 1 ? 'h1' : b.level === 2 ? 'h2' : b.level === 3 ? 'h3' : 'h4';
-								return h(tag, { key: idx, 'data-md-id': b.id, className: `cts-md-h cts-md-h${b.level}` }, renderInline(b.text, q));
-							}
-							if (b.type === 'hr') return h('hr', { key: idx, className: 'cts-md-hr' });
-							if (b.type === 'code') {
-								return h('div', { key: idx, className: 'cts-md-code-wrap' },
-									b.lang ? h('div', { className: 'cts-md-code-lang' }, b.lang) : null,
-									h('pre', { className: 'cts-md-code' }, highlightText(b.content, q))
-								);
-							}
-							if (b.type === 'quote') {
-								return h('blockquote', { key: idx, className: 'cts-md-quote' },
-									b.lines.map((ql, qi) => h('div', { key: qi }, renderInline(ql, q)))
-								);
-							}
-							if (b.type === 'ul' || b.type === 'ol') {
-								return h(b.type, { key: idx, className: 'cts-md-list' },
-									b.items.map((it, li) => h('li', { key: li }, renderInline(it, q)))
-								);
-							}
-							if (b.type === 'table') {
-								return h('div', { key: idx, className: 'cts-table-wrap', style: { margin: '10px 0' } },
-									h('table', { className: 'cts-table' },
-										h('thead', null, h('tr', null, b.headers.map((hd, hi) => h('th', { key: hi }, renderInline(hd, q))))),
-										h('tbody', null, b.rows.map((row, ri) => h('tr', { key: ri },
-											b.headers.map((_, ci) => h('td', { key: ci }, renderInline(row[ci] || '', q)))
-										)))
-									)
-								);
-							}
-							return h('p', { key: idx, className: 'cts-md-p' }, renderInline(b.text, q));
-						})
+						: renderMarkdownBlocks(blocks, q)
 				),
 				toc.length >= 2 && tocOpen ? h('aside', { className: 'cts-md-toc' },
 					h('div', { className: 'cts-md-toc-title' }, '文档目录'),
