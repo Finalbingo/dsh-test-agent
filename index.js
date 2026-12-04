@@ -1479,6 +1479,24 @@ export function apply(ctx, config) {
 			}
 			statsSources = [...bySource.values()];
 		}
+		// 补充磁盘上新上传/刚导入但尚未执行 evidence.build 的资料，避免列表在解析前不可见
+		const knownPaths = new Set(statsSources.map((s) => s.path));
+		const diskAssets = await projectAssets(info).catch(() => []);
+		for (const asset of diskAssets) {
+			if (!knownPaths.has(asset.path)) {
+				statsSources.push({ path: asset.path, kind: asset.kind || inferKind(asset.path), items: 0, bytes: asset.bytes || 0, version: '', unparsed: true });
+				knownPaths.add(asset.path);
+			}
+		}
+		const modAssetDir = path.join(info.dir, 'modules', moduleId, 'assets');
+		const modFiles = await walkAssetFiles(modAssetDir).catch(() => []);
+		for (const rel of modFiles) {
+			const p = `modules/${moduleId}/assets/${rel.split(path.sep).join('/')}`;
+			if (!knownPaths.has(p)) {
+				statsSources.push({ path: p, kind: inferKind(rel), items: 0, bytes: 0, version: '', unparsed: true });
+				knownPaths.add(p);
+			}
+		}
 		const rows = [];
 		const selectedPaths = new Set();
 		// 只有一份需求文档时“共享”没有歧义；多份需求文档才要求按模块绑定。
@@ -1507,7 +1525,7 @@ export function apply(ctx, config) {
 			else if (explicitSelection && !scopeItems.has(path)) exclusion = '显式资料范围未选择';
 			else if (designVersionChanged) exclusion = '当前模块选用的设计稿版本已变化，请核对并重新导入本轮要用的设计稿';
 			else if (designEvidenceStale) exclusion = '设计稿证据版本未同步，请重新解析本轮资料';
-			else if (!items) exclusion = '未解析出证据条目';
+			else if (!items) exclusion = source.unparsed ? '待解析（点击上方「解析资料」生成证据）' : '未解析出证据条目';
 			else if (usage === 'reference') exclusion = '仅供浏览（参考用途不进入生成）';
 			if (selected && !error) selectedPaths.add(path);
 			let version = designBinding?.version || source.version || '';
@@ -1976,6 +1994,8 @@ export function apply(ctx, config) {
 		let sourceProjectId = '';
 		if (sourceStorage === 'inbox') {
 			sourceFile = path.join(root, 'assets', 'inbox', relative);
+		} else if (sourceStorage === 'global') {
+			sourceFile = path.join(root, 'assets', 'global', relative);
 		} else {
 			sourceProjectId = String(body.source_project || body.project);
 			const sourceInfo = await findProject(config, sourceProjectId);
