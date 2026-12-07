@@ -48,9 +48,10 @@ export function RequirementsStep() {
 	const [conflictDraft, setConflictDraft] = React.useState({ conclusion: '', rationale: '', reviewer: '需求评审人' });
 	const pendingFocusContractRef = React.useRef('');
 
+	const loadedRef = React.useRef(false);
 	const loadAll = React.useCallback(async () => {
 		if (!projectId) return;
-		setLoading(true);
+		if (!loadedRef.current) setLoading(true);
 		try {
 			const [ecsmRes, artRes, qRes, cRes, bRes] = await Promise.all([
 				apiCall('ecsm.view', { project: projectId, module: moduleId }).catch(() => null),
@@ -67,6 +68,7 @@ export function RequirementsStep() {
 			setConflictSuggestions(toArray(cRes?.suggestions));
 			setBindings(toArray(bRes?.document?.items || bRes?.items));
 			setBindingStats(bRes?.stats || null);
+			loadedRef.current = true;
 			let focusId = '';
 			try {
 				focusId = sessionStorage.getItem('cts.nb.focusContract') || '';
@@ -95,6 +97,7 @@ export function RequirementsStep() {
 		}
 	}, [projectId, moduleId, notify]);
 
+	React.useEffect(() => { loadedRef.current = false; }, [projectId, moduleId]);
 	React.useEffect(() => { loadAll(); }, [loadAll, revision]);
 	React.useEffect(() => {
 		setPage(1);

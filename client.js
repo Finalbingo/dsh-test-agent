@@ -345,6 +345,18 @@ function WorkspaceProvider({ children }) {
 		prevActiveJobsRef.current = hasActiveJobs;
 	}, [hasActiveJobs, projectId, moduleId, refreshWorkbench, bumpRevision]);
 
+	const lastJobProducedRef = React.useRef('');
+	React.useEffect(() => {
+		const sig = jobs
+			.filter((j) => ['running', 'pausing'].includes(j.status))
+			.map((j) => `${j.job_id}:${j.progress?.produced ?? 0}`)
+			.join('|');
+		if (sig && lastJobProducedRef.current && sig !== lastJobProducedRef.current) {
+			bumpRevision();
+		}
+		lastJobProducedRef.current = sig;
+	}, [jobs, bumpRevision]);
+
 	const selectScope = React.useCallback((nextPid, nextMid = '', nextRoute = '') => {
 		const proj = projects.find((p) => p.id === nextPid);
 		const resolvedMid = nextMid || proj?.modules?.[0]?.id || '';
@@ -426,12 +438,16 @@ function WorkspaceProvider({ children }) {
 						label: data.label || prev.label
 					} : prev);
 				} else if (event === 'artifact.updated') {
+					const prevCount = producedCount;
 					if (typeof data.count === 'number') producedCount = data.count;
 					setLiveRun((prev) => prev ? {
 						...prev,
 						produced: typeof data.count === 'number' ? data.count : prev.produced,
 						addedCount: typeof data.count === 'number' ? Math.max(0, data.count - (prev.baselineCount || 0)) : prev.addedCount
 					} : prev);
+					if (typeof data.count === 'number' && data.count > prevCount) {
+						bumpRevision();
+					}
 				} else if (event === 'progress') {
 					if (typeof data.produced === 'number') producedCount = data.produced;
 					setLiveRun((prev) => prev ? {
@@ -2510,9 +2526,10 @@ function RequirementsStep() {
 	const [conflictDraft, setConflictDraft] = React.useState({ conclusion: '', rationale: '', reviewer: '需求评审人' });
 	const pendingFocusContractRef = React.useRef('');
 
+	const loadedRef = React.useRef(false);
 	const loadAll = React.useCallback(async () => {
 		if (!projectId) return;
-		setLoading(true);
+		if (!loadedRef.current) setLoading(true);
 		try {
 			const [ecsmRes, artRes, qRes, cRes, bRes] = await Promise.all([
 				apiCall('ecsm.view', { project: projectId, module: moduleId }).catch(() => null),
@@ -2529,6 +2546,7 @@ function RequirementsStep() {
 			setConflictSuggestions(toArray(cRes?.suggestions));
 			setBindings(toArray(bRes?.document?.items || bRes?.items));
 			setBindingStats(bRes?.stats || null);
+			loadedRef.current = true;
 			let focusId = '';
 			try {
 				focusId = sessionStorage.getItem('cts.nb.focusContract') || '';
@@ -2557,6 +2575,7 @@ function RequirementsStep() {
 		}
 	}, [projectId, moduleId, notify]);
 
+	React.useEffect(() => { loadedRef.current = false; }, [projectId, moduleId]);
 	React.useEffect(() => { loadAll(); }, [loadAll, revision]);
 	React.useEffect(() => {
 		setPage(1);
@@ -3545,9 +3564,10 @@ function TestingStep() {
 	const [ctrlQuery, setCtrlQuery] = React.useState('');
 	const [ctrlHits, setCtrlHits] = React.useState([]);
 
+	const loadedRef = React.useRef(false);
 	const loadAll = React.useCallback(async () => {
 		if (!projectId) return;
-		setLoading(true);
+		if (!loadedRef.current) setLoading(true);
 		try {
 			const [res, ovRes] = await Promise.all([
 				apiCall('artifacts.load', { project: projectId, module: moduleId }),
@@ -3555,6 +3575,7 @@ function TestingStep() {
 			]);
 			setArt(res);
 			setOutlineView(ovRes);
+			loadedRef.current = true;
 			if (ovRes?.outline?.budget != null) {
 				setOutlineBudget(Number(ovRes.outline.budget) || 200);
 			}
@@ -3573,6 +3594,7 @@ function TestingStep() {
 
 	React.useEffect(() => { loadAll(); }, [loadAll, revision]);
 	React.useEffect(() => {
+		loadedRef.current = false;
 		setCtrlQuery('');
 		setCtrlHits([]);
 		setImgCandidates([]);

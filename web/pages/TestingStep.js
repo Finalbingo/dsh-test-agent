@@ -41,9 +41,10 @@ export function TestingStep() {
 	const [ctrlQuery, setCtrlQuery] = React.useState('');
 	const [ctrlHits, setCtrlHits] = React.useState([]);
 
+	const loadedRef = React.useRef(false);
 	const loadAll = React.useCallback(async () => {
 		if (!projectId) return;
-		setLoading(true);
+		if (!loadedRef.current) setLoading(true);
 		try {
 			const [res, ovRes] = await Promise.all([
 				apiCall('artifacts.load', { project: projectId, module: moduleId }),
@@ -51,6 +52,7 @@ export function TestingStep() {
 			]);
 			setArt(res);
 			setOutlineView(ovRes);
+			loadedRef.current = true;
 			if (ovRes?.outline?.budget != null) {
 				setOutlineBudget(Number(ovRes.outline.budget) || 200);
 			}
@@ -69,6 +71,7 @@ export function TestingStep() {
 
 	React.useEffect(() => { loadAll(); }, [loadAll, revision]);
 	React.useEffect(() => {
+		loadedRef.current = false;
 		setCtrlQuery('');
 		setCtrlHits([]);
 		setImgCandidates([]);
