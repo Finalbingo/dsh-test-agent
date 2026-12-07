@@ -109,6 +109,10 @@ export function DeliveryStep() {
 	};
 
 	const handleFreezePackage = async () => {
+		if (deliveryInfo?.blocker) {
+			notify(`存在门禁阻断，暂不可冻结：${deliveryInfo.blocker.message || deliveryInfo.blocker.step}`, 'warn', 6000);
+			return;
+		}
 		setBusy('freeze');
 		try {
 			await apiCall('package.freeze', { project: projectId, module: moduleId, note: '工作台交付冻结' });

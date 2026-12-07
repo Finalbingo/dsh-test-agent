@@ -411,7 +411,11 @@ export function TestingStep() {
 		setImgGap({ role, step });
 		try {
 			const res = await apiCall('cases.imageCandidates', { project: projectId, module: moduleId, id: caseItem.case_id, role, step });
-			setImgCandidates(toArray(res?.candidates));
+			const list = toArray(res?.candidates);
+			setImgCandidates(list);
+			if (!list.length) {
+				notify('未自动匹配到候选 UI 图，可在下方输入控件名搜索挂图', 'info');
+			}
 		} catch (e) {
 			setImgCandidates([]);
 			notify(e.message, 'warn');
@@ -741,26 +745,26 @@ export function TestingStep() {
 						onClick: () => loadCandidatesForCase(item, gaps[0]?.role || '预期界面参考', gaps[0]?.step || Math.max(1, stepLines.length))
 					}, imgLoading ? '加载候选中…' : '挑选候选 UI 图') : null
 				),
-				figures.length ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(2, 1fr)', gap: 8 } },
-					figures.map((fig, idx) => h('div', { key: idx, style: { border: '1px solid var(--border-hair)', padding: 6, background: 'var(--bg-canvas)' } },
+				figures.length ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 8 } },
+					figures.map((fig, idx) => h('div', { key: idx, style: { border: '1px solid var(--border-hair)', padding: 6, background: 'var(--bg-canvas)', minWidth: 0, overflow: 'hidden' } },
 						h('img', {
 							src: fileUrl({ project: projectId, path: fig.file }),
 							alt: fig.name || 'UI 图',
 							style: { width: '100%', height: 90, objectFit: 'contain', display: 'block', background: '#fff', cursor: 'zoom-in' },
 							onClick: () => setZoomImg(fileUrl({ project: projectId, path: fig.file }))
 						}),
-						h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4, gap: 4 } },
-							h('span', { className: 'font-mono', style: { fontSize: 10, color: 'var(--ink-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+						h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 4, gap: 4, minWidth: 0 } },
+							h('span', { className: 'font-mono', style: { fontSize: 10, color: 'var(--ink-secondary)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1, minWidth: 0 } },
 								`${fig.role || ''}${fig.step ? ` S${fig.step}` : ''} · ${fig.name || fig.file}`
 							),
-							canEdit ? h('button', { type: 'button', className: 'cts-btn sm danger', style: { padding: '1px 5px', fontSize: 10 }, onClick: () => removeCaseImage(item.case_id, fig) }, '移除') : null
+							canEdit ? h('button', { type: 'button', className: 'cts-btn sm danger', style: { padding: '1px 5px', fontSize: 10, flexShrink: 0 }, onClick: () => removeCaseImage(item.case_id, fig) }, '移除') : null
 						)
 					))
 				) : h('div', { style: { fontSize: 12, color: 'var(--ink-secondary)' } }, '暂无配图，可点击「挑选候选 UI 图」或搜索设计控件。'),
 
-				canEdit ? h('div', { style: { display: 'flex', gap: 6, marginTop: 8 } },
-					h('input', { className: 'cts-input', value: ctrlQuery, onChange: (e) => setCtrlQuery(e.target.value), placeholder: '按控件名称搜索设计稿节点…' }),
-					h('button', { type: 'button', className: 'cts-btn sm', onClick: searchDesignControls }, '搜控件')
+				canEdit ? h('div', { style: { display: 'flex', gap: 6, marginTop: 8, minWidth: 0 } },
+					h('input', { className: 'cts-input', style: { flex: 1, minWidth: 0 }, value: ctrlQuery, onChange: (e) => setCtrlQuery(e.target.value), placeholder: '按控件名称搜索设计稿节点…' }),
+					h('button', { type: 'button', className: 'cts-btn sm', style: { flexShrink: 0 }, onClick: searchDesignControls }, '搜控件')
 				) : null,
 
 				ctrlHits.length ? h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 } },

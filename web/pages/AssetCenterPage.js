@@ -36,6 +36,7 @@ function canPreviewAsset(asset) {
 
 function assetCategory(asset) {
 	if (isDesignAsset(asset)) return 'design';
+	if (/\.(pdf|docx?|md|markdown|txt)$/i.test(String(asset?.name || ''))) return 'prd';
 	if (isSignalAsset(asset)) return 'signals';
 	if (isPrdAsset(asset)) return 'prd';
 	return 'other';
