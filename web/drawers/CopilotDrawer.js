@@ -33,12 +33,22 @@ const GLOBAL_PROMPTS = [
 
 export function CopilotDrawer() {
 	const {
-		projectId, moduleId, currentProject, currentModule, route, subTab, drawer, setDrawer, notify, refreshWorkbench, bumpRevision
+		projectId, moduleId, currentProject, currentModule, route, subTab, drawer, setDrawer, notify,
+		refreshWorkbench, bumpRevision, liveRun, jobs, refreshJobs
 	} = useWorkspace();
 
 	const inModule = Boolean(projectId && !['projects', 'assets'].includes(route));
 	const activeProjectId = inModule ? projectId : '';
 	const activeModuleId = inModule ? moduleId : '';
+	const activeBgJob = React.useMemo(
+		() => (jobs || []).find((j) => ['running', 'queued', 'pausing'].includes(j.status)) || null,
+		[jobs]
+	);
+	const activeRunCtx = liveRun?.running
+		? { run_id: liveRun.runId || '', label: liveRun.label || liveRun.kind || '生成中', source: 'live' }
+		: activeBgJob
+			? { run_id: activeBgJob.job_id, label: activeBgJob.progress?.label || activeBgJob.kind || '后台任务', source: 'job' }
+			: null;
 
 	const open = drawer === 'copilot';
 	const [messages, setMessages] = React.useState([]);
@@ -95,7 +105,7 @@ export function CopilotDrawer() {
 			await streamSse('/cts/api/chat', {
 				project: activeProjectId || undefined,
 				module: activeModuleId || undefined,
-				ui_context: { view: route, tab: subTab },
+				ui_context: { view: route, tab: subTab, ...(activeRunCtx ? { active_run: activeRunCtx } : {}) },
 				message: text
 			}, (event, data) => {
 				if (ctrl.signal.aborted) return;
@@ -142,6 +152,7 @@ export function CopilotDrawer() {
 			}, ctrl.signal);
 			if (activeProjectId) {
 				await refreshWorkbench();
+				refreshJobs(activeProjectId);
 				bumpRevision();
 			}
 		} catch (e) {
@@ -186,7 +197,9 @@ export function CopilotDrawer() {
 		}
 	};
 
-	const quickPrompts = inModule ? MODULE_PROMPTS : GLOBAL_PROMPTS;
+	const quickPrompts = inModule
+		? (activeRunCtx ? ['后续批次把前置条件补齐点火状态', '帮我安全暂停当前生成任务', ...MODULE_PROMPTS.slice(0, 2)] : MODULE_PROMPTS)
+		: GLOBAL_PROMPTS;
 	const subtitle = inModule
 		? `${currentProject?.name || activeProjectId} / ${currentModule?.name || activeModuleId || '默认'}`
 		: '全局工作台 · 全项目与 UI 助手';

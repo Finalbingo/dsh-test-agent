@@ -1218,6 +1218,40 @@ export function apply(ctx, config) {
 			const loaded = await callInternalApi({ ...withMod, action: 'artifacts.load' }, headers);
 			return { _mutated: true, _undo: undo, kind, count: loaded?.[kind]?.items?.length || 0 };
 		}
+		if (name === 'pipeline.steer') {
+			const clean = String(args.note || '').trim();
+			if (!clean) throw new Error('请提供具体的纠偏指令 note');
+			const requestedId = String(args.run_id || args.job_id || '').trim();
+			const activeJobs = listJobs(root, projectId).filter((j) => ['running', 'queued', 'pausing'].includes(j.status));
+			const targetJob = requestedId ? getJob(root, projectId, requestedId) : activeJobs[0];
+			const targetRunId = requestedId || targetJob?.job_id || (activeGenRuns.size === 1 ? [...activeGenRuns.keys()][0] : '');
+			const runState = targetRunId ? activeGenRuns.get(targetRunId) : null;
+			if (!runState && !targetJob) {
+				return { steered: false, note: '当前没有正在运行的生成任务' };
+			}
+			if (runState) runState.steering_notes.push({ text: clean, at: new Date().toISOString() });
+			let jobNotes = null;
+			if (targetJob) {
+				const steeredJob = steerJob(root, projectId, targetJob.job_id, clean);
+				jobNotes = steeredJob?.steering_notes || [];
+				const linkedRun = activeGenRuns.get(targetJob.job_id);
+				if (linkedRun && jobNotes) linkedRun.steering_notes = jobNotes;
+			}
+			return { steered: true, target_id: targetJob?.job_id || targetRunId, note: clean, effect: '下一批生效' };
+		}
+		if (name === 'pipeline.pause') {
+			const requestedId = String(args.run_id || args.job_id || '').trim();
+			const activeJobs = listJobs(root, projectId).filter((j) => ['running', 'queued'].includes(j.status));
+			const targetJob = requestedId ? getJob(root, projectId, requestedId) : activeJobs[0];
+			const targetRunId = requestedId || targetJob?.job_id || (activeGenRuns.size === 1 ? [...activeGenRuns.keys()][0] : '');
+			const runState = targetRunId ? activeGenRuns.get(targetRunId) : null;
+			if (!runState && !targetJob) {
+				return { paused: false, note: '当前没有正在运行的生成任务' };
+			}
+			if (runState) runState.pauseRequested = true;
+			if (targetJob) pauseJob(root, projectId, targetJob.job_id);
+			return { paused: true, target_id: targetJob?.job_id || targetRunId, note: '当前批完成后安全暂停' };
+		}
 		if (name === 'pipeline.review') {
 			const stage = String(args.stage || 'cases');
 			const payload = { ...withMod, stage, ...(Array.isArray(args.case_ids) && args.case_ids.length ? { object_ids: args.case_ids } : {}) };
@@ -2615,6 +2649,9 @@ export function apply(ctx, config) {
 			if (uiCtx.tab) uiSummaryParts.push(`当前标签=${uiCtx.tab}`);
 			if (uiCtx.selected?.id) uiSummaryParts.push(`当前选中=${uiCtx.selected.kind || ''}:${uiCtx.selected.id}`);
 			if (Array.isArray(uiCtx.checkedIds) && uiCtx.checkedIds.length) uiSummaryParts.push(`已勾选 ${uiCtx.checkedIds.length} 项：${uiCtx.checkedIds.slice(0, 12).join(', ')}`);
+			if (uiCtx.active_run?.label) {
+				uiSummaryParts.push(`正在运行任务=${uiCtx.active_run.label}${uiCtx.active_run.run_id ? ` (run_id=${uiCtx.active_run.run_id})` : ''}`);
+			}
 
 			const messages = [
 				message('system', `${SYSTEM}\n\n${COPILOT_TOOL_HELP}`),
