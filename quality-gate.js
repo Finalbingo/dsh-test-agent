@@ -11,10 +11,12 @@ import { digestOf, isPointCopy } from './artifacts.js';
  * review record written against this exact content can approve it.
  */
 export const REVIEW_FIELDS = ['review_status', 'reviewed_at', 'review_conclusion', 'review_comment', 'reviewer', 'lint_passed', 'review_digest', 'review_kind'];
+const DERIVED_DISPLAY_FIELDS = ['prd_clause', 'prd_l2', 'prd_l3', 'prd_l4', 'prd_l5', 'prd_location', 'prd_page'];
 
 export function caseContentDigest(item) {
 	const content = { ...item };
 	for (const key of REVIEW_FIELDS) delete content[key];
+	for (const key of DERIVED_DISPLAY_FIELDS) delete content[key];
 	return crypto.createHash('sha256').update(JSON.stringify(content)).digest('hex');
 }
 
