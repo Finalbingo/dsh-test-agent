@@ -5907,11 +5907,39 @@ function CopilotDrawer() {
 				updateMessages((prev) => {
 					const next = [...prev];
 					const last = { ...next[next.length - 1] };
-					if (event === 'text.delta') last.text += data.text || '';
-					else if (event === 'final') last.text = data.text || last.text;
-					else if (event === 'tool.start') last.tools = [...(last.tools || []), { callId: data.callId, tool: data.tool, done: false }];
-					else if (event === 'tool.end') {
+					if (event === 'text.delta') {
+						last.text += data.text || '';
+						last.status = '';
+					} else if (event === 'final') {
+						last.text = data.text || last.text;
+						last.status = '';
+					} else if (event === 'agent.status') {
+						last.status = data?.label || '';
+					} else if (event === 'tool.start') {
+						last.status = '';
+						last.tools = [...(last.tools || []), { callId: data.callId, tool: data.tool, done: false }];
+					} else if (event === 'tool.progress') {
+						last.status = data?.label || '';
+						if (data?.callId) {
+							last.tools = (last.tools || []).map((t) => t.callId === data.callId ? { ...t, summary: data?.label || t.summary } : t);
+						}
+					} else if (event === 'tool.end') {
+						last.status = '';
 						last.tools = (last.tools || []).map((t) => t.callId === data.callId ? { ...t, done: true, summary: data.summary } : t);
+					} else if (event === 'gate.request') {
+						last.status = '';
+						last.gate = {
+							gateId: data.gateId,
+							title: data.title || '需要你确认',
+							summary: data.summary || '',
+							question: data.question || '',
+							options: Array.isArray(data.options) && data.options.length ? data.options : ['确认', '取消'],
+							answered: ''
+						};
+					} else if (event === 'gate.answered') {
+						if (last.gate && last.gate.gateId === data.gateId) {
+							last.gate = { ...last.gate, answered: data.answer || '已回复' };
+						}
 					}
 					next[next.length - 1] = last;
 					return next;
@@ -5952,6 +5980,15 @@ function CopilotDrawer() {
 		setRunning(false);
 		updateMessages([]);
 		await apiCall('chat.clear', { project: activeProjectId, module: activeModuleId }).catch(() => {});
+	};
+
+	const answerGate = async (gateId, choice) => {
+		try {
+			await apiCall('gate.answer', { project: activeProjectId, gate_id: gateId, answer: choice });
+			updateMessages((prev) => prev.map((m) => (m.gate?.gateId === gateId ? { ...m, gate: { ...m.gate, answered: choice } } : m)));
+		} catch (e) {
+			notify(e.message || '提交确认失败', 'fail');
+		}
 	};
 
 	const quickPrompts = inModule ? MODULE_PROMPTS : GLOBAL_PROMPTS;
@@ -5999,9 +6036,36 @@ function CopilotDrawer() {
 					) : null,
 					m.role === 'user'
 						? h('div', null, m.text)
-						: (m.text
-							? h(MarkdownContent, { text: m.text, className: 'cts-md-chat' })
-							: (running && i === messages.length - 1 ? h('div', { style: { color: 'var(--ink-secondary)' } }, '思考中…') : null))
+						: h(React.Fragment, null,
+							m.gate ? h('div', {
+								style: {
+									padding: '10px 12px',
+									marginBottom: m.text ? 8 : 0,
+									border: '1px solid var(--border-strong)',
+									borderRadius: 8,
+									background: 'var(--bg-canvas)'
+								}
+							},
+								h('div', { style: { fontWeight: 600, fontSize: 12.5, marginBottom: 4 } }, m.gate.title),
+								m.gate.summary ? h('div', { className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)', marginBottom: 6 } }, m.gate.summary) : null,
+								m.gate.question ? h('div', { style: { fontSize: 12, lineHeight: 1.5, marginBottom: 8 } }, m.gate.question) : null,
+								m.gate.answered
+									? h('div', { className: 'cts-badge pass' }, `已选择：${m.gate.answered}`)
+									: h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
+										m.gate.options.map((opt, oi) => h('button', {
+											key: opt,
+											type: 'button',
+											className: oi === 0 ? 'cts-btn sm primary' : 'cts-btn sm',
+											onClick: () => answerGate(m.gate.gateId, opt)
+										}, opt))
+									)
+							) : null,
+							m.text
+								? h(MarkdownContent, { text: m.text, className: 'cts-md-chat' })
+								: (!m.gate || m.gate.answered) && running && i === messages.length - 1
+									? h('div', { style: { color: 'var(--ink-secondary)' } }, m.status || '思考中…')
+									: null
+						)
 				)),
 				h('div', { ref: listEndRef })
 			),
