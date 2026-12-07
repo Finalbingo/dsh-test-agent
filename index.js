@@ -190,7 +190,7 @@ const JSDESIGN_BRIDGE = '/cts/api/jsdesign/bridge';
 const FACT_BATCH = 8;
 const FACT_MAX_BATCHES = 90;
 const POINT_BATCH = 20;
-const CASE_BATCH = 8;
+const CASE_BATCH = 4;
 const MAX_BATCHES = 60;
 const CASE_MAX_BATCHES = 240;
 
@@ -405,15 +405,19 @@ function chunk(list, size) {
 	return out;
 }
 
-/** 通用顺序提交并发池：最多 concurrency 路并发执行 worker，结果按原批次顺序串行提交。 */
-async function runPool(list, concurrency, worker, { shouldStop = () => false, onResult = null } = {}) {
+/** 通用并发池：最多 concurrency 路并发执行 worker；默认按原批次顺序串行提交，unordered=true 时谁先完谁先提交。 */
+async function runPool(list, concurrency, worker, { shouldStop = () => false, onResult = null, unordered = false } = {}) {
 	const limit = Math.max(1, Math.min(6, Number(concurrency) || 4));
 	const results = new Array(list.length);
 	let next = 0;
 	let nextCommit = 0;
 	let commitChain = Promise.resolve();
-	const flushCommitted = () => {
+	const flushCommitted = (doneIdx) => {
 		if (!onResult) return;
+		if (unordered) {
+			commitChain = commitChain.then(() => onResult(results[doneIdx], doneIdx));
+			return;
+		}
 		commitChain = commitChain.then(async () => {
 			while (nextCommit < list.length && results[nextCommit] !== undefined) {
 				const idx = nextCommit;
@@ -428,7 +432,7 @@ async function runPool(list, concurrency, worker, { shouldStop = () => false, on
 			if (idx >= list.length) break;
 			next += 1;
 			results[idx] = await worker(list[idx], idx);
-			flushCommitted();
+			flushCommitted(idx);
 		}
 	});
 	await Promise.all(runners);
@@ -4122,6 +4126,7 @@ export function apply(ctx, config) {
 				}
 			}, {
 				shouldStop: () => aborted || Boolean(stopped) || isRunPaused(),
+				unordered: true,
 				onResult: async ({ batchPoints, rawAdded, rawDrops, hints, visualsByPoint, diagnostics = [], error }, index) => {
 					if (stopped) return;
 					if (isRunPaused()) {

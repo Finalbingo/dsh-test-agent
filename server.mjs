@@ -159,11 +159,18 @@ function createOpenAiCompatibleLlm() {
 				return;
 			}
 			const endpoint = `${cfg.baseUrl}/chat/completions`;
+			const IDLE_TIMEOUT_MS = 90_000;
 			const baseBody = {
 				model: model || cfg.model || DEFAULT_MODEL,
 				messages: toOpenAiMessages(messages),
 				max_tokens: maxTokens,
 				stream: true
+			};
+			const ctrl = new AbortController();
+			let timer = null;
+			const resetTimer = () => {
+				if (timer) clearTimeout(timer);
+				timer = setTimeout(() => ctrl.abort(new Error('LLM_TIMEOUT')), IDLE_TIMEOUT_MS);
 			};
 			const sendReq = (extra = {}) => fetch(endpoint, {
 				method: 'POST',
@@ -171,50 +178,68 @@ function createOpenAiCompatibleLlm() {
 					'content-type': 'application/json',
 					authorization: `Bearer ${cfg.apiKey}`
 				},
+				signal: ctrl.signal,
 				body: JSON.stringify({ ...baseBody, ...extra })
 			});
-			let res = await sendReq(reasoningEffort === 'off' ? { thinking: { type: 'disabled' } } : {});
-			if (res.status === 400 && reasoningEffort === 'off') {
-				res = await sendReq({});
-			}
-			if (!res.ok || !res.body) {
-				const errBody = await res.text().catch(() => '');
-				yield {
-					type: 'finish',
-					reason: { kind: 'error', failure: { code: `HTTP_${res.status}`, message: `模型接口请求失败 (${res.status}): ${errBody.slice(0, 300)}` } }
-				};
-				return;
-			}
-			const reader = res.body.getReader();
-			const decoder = new TextDecoder();
-			let buf = '';
-			while (true) {
-				const { done, value } = await reader.read();
-				if (done) break;
-				buf += decoder.decode(value, { stream: true });
-				const lines = buf.split(/\r?\n/);
-				buf = lines.pop() || '';
-				for (const line of lines) {
-					const trimmed = line.trim();
-					if (!trimmed.startsWith('data:')) continue;
-					const dataStr = trimmed.slice(5).trim();
-					if (!dataStr) continue;
-					if (dataStr === '[DONE]') {
-						yield { type: 'finish', reason: { kind: 'stop' } };
-						return;
-					}
-					try {
-						const payload = JSON.parse(dataStr);
-						const delta = payload?.choices?.[0]?.delta?.content;
-						if (typeof delta === 'string' && delta.length > 0) {
-							yield { type: 'text-delta', text: delta };
+			try {
+				resetTimer();
+				let res = await sendReq(reasoningEffort === 'off' ? { thinking: { type: 'disabled' } } : {});
+				if (res.status === 400 && reasoningEffort === 'off') {
+					resetTimer();
+					res = await sendReq({});
+				}
+				resetTimer();
+				if (!res.ok || !res.body) {
+					const errBody = await res.text().catch(() => '');
+					yield {
+						type: 'finish',
+						reason: { kind: 'error', failure: { code: `HTTP_${res.status}`, message: `模型接口请求失败 (${res.status}): ${errBody.slice(0, 300)}` } }
+					};
+					return;
+				}
+				const reader = res.body.getReader();
+				const decoder = new TextDecoder();
+				let buf = '';
+				while (true) {
+					const { done, value } = await reader.read();
+					if (done) break;
+					resetTimer();
+					buf += decoder.decode(value, { stream: true });
+					const lines = buf.split(/\r?\n/);
+					buf = lines.pop() || '';
+					for (const line of lines) {
+						const trimmed = line.trim();
+						if (!trimmed.startsWith('data:')) continue;
+						const dataStr = trimmed.slice(5).trim();
+						if (!dataStr) continue;
+						if (dataStr === '[DONE]') {
+							yield { type: 'finish', reason: { kind: 'stop' } };
+							return;
 						}
-					} catch {
-						// 忽略不完整的 SSE 分片行
+						try {
+							const payload = JSON.parse(dataStr);
+							const delta = payload?.choices?.[0]?.delta?.content;
+							if (typeof delta === 'string' && delta.length > 0) {
+								yield { type: 'text-delta', text: delta };
+							}
+						} catch {
+							// 忽略不完整的 SSE 分片行
+						}
 					}
 				}
+				yield { type: 'finish', reason: { kind: 'stop' } };
+			} catch (err) {
+				if (ctrl.signal.aborted) {
+					yield {
+						type: 'finish',
+						reason: { kind: 'error', failure: { code: 'LLM_TIMEOUT', message: '模型响应超时（90s 无新数据）' } }
+					};
+					return;
+				}
+				throw err;
+			} finally {
+				if (timer) clearTimeout(timer);
 			}
-			yield { type: 'finish', reason: { kind: 'stop' } };
 		}
 	};
 }
