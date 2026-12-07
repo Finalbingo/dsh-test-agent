@@ -326,6 +326,27 @@ export function TestingStep() {
 		}
 	};
 
+	const handleApproveAllPoints = async () => {
+		setBusy('approveAllPoints');
+		try {
+			const res = await apiCall('points.approveAll', { project: projectId, module: moduleId });
+			await loadAll();
+			await refreshWorkbench();
+			const approved = Number(res?.approved || 0);
+			const skipped = Number(res?.skipped || 0);
+			notify(
+				approved > 0
+					? `已批准 ${approved} 条测试点${skipped > 0 ? `（跳过 ${skipped} 条非必需项）` : ''}`
+					: '没有待批准的测试点',
+				approved > 0 ? 'pass' : 'info'
+			);
+		} catch (e) {
+			notify(e.message || '批量批准失败', 'fail');
+		} finally {
+			setBusy('');
+		}
+	};
+
 	const handleDecision = async (kind, id, decision) => {
 		setBusy(id);
 		try {
@@ -476,6 +497,11 @@ export function TestingStep() {
 		setEditingId('');
 		if (found) setActiveItem(found);
 	};
+
+	const pendingApprovePoints = React.useMemo(
+		() => points.filter((p) => p.review_status !== 'approved' && (!p.classification || p.classification === 'required')).length,
+		[points]
+	);
 
 	const l3Options = React.useMemo(
 		() => Array.from(new Set(cases.map((c) => c.prd_l3).filter(Boolean))),
@@ -955,6 +981,12 @@ export function TestingStep() {
 				h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
 					tab === 'points' ? h(React.Fragment, null,
 						h('button', { type: 'button', className: 'cts-btn', disabled: !canEdit, onClick: handleGeneratePoints }, '生成测试点'),
+						h('button', {
+							type: 'button',
+							className: `cts-btn${pendingApprovePoints > 0 ? ' primary' : ''}`,
+							disabled: !canEdit || !pendingApprovePoints || busy === 'approveAllPoints',
+							onClick: handleApproveAllPoints
+						}, busy === 'approveAllPoints' ? '批准中…' : pendingApprovePoints > 0 ? `✓ 一键批准全部测试点 (${pendingApprovePoints})` : '✓ 测试点已全部批准'),
 						h('button', { type: 'button', className: 'cts-btn', disabled: !canEdit || !points.length, onClick: selectFirst20Pending }, '☑ 选前 20 条未生成项'),
 						h('button', { type: 'button', className: 'cts-btn', disabled: !canEdit || busy === 'points.dedupe', onClick: () => handlePointOp('points.dedupe', '测试点去重') }, '去重')
 					) : null,

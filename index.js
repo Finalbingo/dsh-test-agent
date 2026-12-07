@@ -5246,6 +5246,28 @@ export function apply(ctx, config) {
 					sendJson(res, 200, { ok: true, state: { version: saved.version, count: doc.items.length } });
 					return;
 				}
+				case 'points.approveAll': {
+					assertWritable(body.project);
+					const doc = await loadArtifact(root, body.project, 'points');
+					const now = new Date().toISOString();
+					let approved = 0;
+					let skipped = 0;
+					const nextItems = doc.items.map((item) => {
+						if (item.classification && item.classification !== 'required') {
+							skipped += 1;
+							return item;
+						}
+						if (item.review_status === 'approved') return item;
+						approved += 1;
+						return { ...item, review_status: 'approved', reviewed_at: now };
+					});
+					if (approved > 0) {
+						const { items: _oldItems, version, updatedAt: _oldUpd, digest: _oldDig, ...meta } = doc;
+						await saveArtifact(root, body.project, 'points', { version, items: nextItems, meta });
+					}
+					sendJson(res, 200, { ok: true, state: { approved, skipped, total: doc.items.length } });
+					return;
+				}
 				case 'artifact.approve':
 				case 'artifact.reject': {
 					assertWritable(body.project);

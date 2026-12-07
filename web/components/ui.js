@@ -114,12 +114,28 @@ export function TopBar() {
 				}, '日志 · 设置')
 			)
 		),
-		liveRun?.running ? h('div', { className: 'cts-run-strip', title: liveRun.label },
-			h('div', {
-				className: 'cts-run-strip-fill',
-				style: { width: liveRun.total > 0 ? `${Math.min(100, Math.round((liveRun.batch / liveRun.total) * 100))}%` : '45%' }
-			})
-		) : null
+		liveRun?.running ? (() => {
+			const pct = liveRun.total > 0 ? Math.min(100, Math.round((liveRun.batch / liveRun.total) * 100)) : 35;
+			return h('div', { className: 'cts-run-banner', role: 'status', 'aria-live': 'polite' },
+				h('div', { className: 'cts-run-banner-inner' },
+					h('div', { className: 'cts-run-meta' },
+						h('span', { className: 'cts-run-dot', 'aria-hidden': 'true' }),
+						h('strong', { className: 'cts-run-label' }, liveRun.label || '生成中…'),
+						h('span', { className: 'font-mono tnum cts-run-stat' },
+							`批次 ${liveRun.batch}${liveRun.total ? `/${liveRun.total}` : ''}`
+							+ (liveRun.selectedCount ? ` · 新增 ${liveRun.addedCount ?? 0}` : ` · 已产出 ${liveRun.produced ?? 0} 条`)
+						)
+					),
+					h('div', { className: 'cts-run-bar-wrap' },
+						h('div', { className: 'cts-run-track' },
+							h('div', { className: 'cts-run-fill', style: { width: `${pct}%` } })
+						),
+						h('span', { className: 'font-mono tnum cts-run-pct' }, liveRun.total > 0 ? `${pct}%` : '处理中…')
+					),
+					h('button', { type: 'button', className: 'cts-btn sm', onClick: () => setDrawer('jobs') }, '查看 / 纠偏')
+				)
+			);
+		})() : null
 	);
 }
 
