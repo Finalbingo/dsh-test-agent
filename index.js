@@ -2992,11 +2992,32 @@ export function apply(ctx, config) {
 						boundCtx.controls.length ? '已确认控件参考：' + JSON.stringify(boundCtx.controls) : '',
 						boundCtx.signals.length ? '已确认信号参考（含方向与枚举，不得把反馈当请求）：' + JSON.stringify(boundCtx.signals) : ''
 					].filter(Boolean).join('\n');
-					if (!raw) raw = parseJson(await author(model,
-						'将下面功能「' + feature.name + '」的事实拆成独立、可观察的需求合同（一条合同对应一个独立的前置条件+触发/事件+可观察预期分支；相反初态、不同入口、不同反馈/异常分支拆开，同一触发下的多个同时结果保留在同一合同）。\n'
-						+ '逐一保留来源 fact_refs；条件、预期无法确定时留空，不编造。只用给出的事实与已确认参考。\n'
-						+ '输出 JSON：{"contracts":[{"title":"","trigger":"","condition":"","expected":"","fact_refs":[],"rule_ids":[]}]}。可用测试方法编号：'
-						+ JSON.stringify(methods) + (contextLines ? '\n' + contextLines : '') + '\n' + JSON.stringify(batch), 6000));
+					const normalizeContracts = (parsed) => {
+						if (Array.isArray(parsed)) return { contracts: parsed };
+						if (Array.isArray(parsed?.contracts)) return parsed;
+						if (Array.isArray(parsed?.items)) return { contracts: parsed.items };
+						return null;
+					};
+					const runContractBatch = async (subBatch) => {
+						const rawOut = await author(model,
+							'将下面功能「' + feature.name + '」的事实拆成独立、可观察的需求合同（一条合同对应一个独立的前置条件+触发/事件+可观察预期分支；相反初态、不同入口、不同反馈/异常分支拆开，同一触发下的多个同时结果保留在同一合同）。\n'
+							+ '逐一保留来源 fact_refs；条件、预期无法确定时留空，不编造。只用给出的事实与已确认参考。\n'
+							+ '输出 JSON：{"contracts":[{"title":"","trigger":"","condition":"","expected":"","fact_refs":[],"rule_ids":[]}]}。可用测试方法编号：'
+							+ JSON.stringify(methods) + (contextLines ? '\n' + contextLines : '') + '\n' + JSON.stringify(subBatch), 8000);
+						return normalizeContracts(parseJson(rawOut));
+					};
+					if (!raw) {
+						raw = await runContractBatch(batch);
+						if (!raw && batch.length > 6) {
+							const mid = Math.ceil(batch.length / 2);
+							const [left, right] = await Promise.all([runContractBatch(batch.slice(0, mid)), runContractBatch(batch.slice(mid))]);
+							if (left && right) raw = { contracts: [...left.contracts, ...right.contracts] };
+						} else if (!raw) {
+							raw = await runContractBatch(batch);
+						}
+					} else {
+						raw = normalizeContracts(raw);
+					}
 					if (!Array.isArray(raw?.contracts)) throw new Error('未得到有效的合同草稿，重试时会复用已完成批次');
 					const staged = cache + '.' + crypto.randomUUID();
 					await fs.writeFile(staged, JSON.stringify(raw));
