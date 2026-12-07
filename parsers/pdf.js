@@ -45,6 +45,68 @@ function nativeText(filePath) {
 	}
 }
 
+function externalPdfText(filePath) {
+	if (!filePath) return null;
+	// 1. 优先尝试 pdftotext（Poppler，Windows/Linux/macOS 通用）
+	try {
+		const out = execFileSync('pdftotext', ['-layout', filePath, '-'], {
+			encoding: 'utf8',
+			timeout: 30000,
+			maxBuffer: 32 * 1024 * 1024,
+			stdio: ['ignore', 'pipe', 'ignore']
+		});
+		if (out && out.trim().length > 40) return out.replace(/\r\n?/g, '\n');
+	} catch {}
+	// 2. 自动探测 Python + 常见 PDF 库（fitz / pypdf / PyPDF2 / pdfplumber），按页输出
+	const pyScript = [
+		'import sys, io',
+		'sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")',
+		'p = sys.argv[1]',
+		'pages = None',
+		'try:',
+		'    import fitz',
+		'    doc = fitz.open(p)',
+		'    pages = [pg.get_text("text") or "" for pg in doc]',
+		'except Exception: pass',
+		'if pages is None:',
+		'    for mod_name in ("pypdf", "PyPDF2"):',
+		'        try:',
+		'            m = __import__(mod_name)',
+		'            r = m.PdfReader(p)',
+		'            pages = [(pg.extract_text() or "") for pg in r.pages]',
+		'            break',
+		'        except Exception: pass',
+		'if pages is None:',
+		'    try:',
+		'        import pdfplumber',
+		'        with pdfplumber.open(p) as pdf:',
+		'            pages = [(pg.extract_text() or "") for pg in pdf.pages]',
+		'    except Exception: pass',
+		'if not pages: sys.exit(2)',
+		'for i, t in enumerate(pages, 1):',
+		'    print(f"[[PAGE:{i}]]")',
+		'    print(t)'
+	].join('\n');
+	const candidates = [
+		...(process.env.CTS_PYTHON ? [[process.env.CTS_PYTHON, []]] : []),
+		...(process.platform === 'win32'
+			? [['python', []], ['py', ['-3']], ['python3', []]]
+			: [['python3', []], ['python', []]])
+	];
+	for (const [cmd, prefix] of candidates) {
+		try {
+			const out = execFileSync(cmd, [...prefix, '-c', pyScript, filePath], {
+				encoding: 'utf8',
+				timeout: 30000,
+				maxBuffer: 32 * 1024 * 1024,
+				stdio: ['ignore', 'pipe', 'ignore']
+			});
+			if (out && out.trim().length > 40) return out.replace(/\r\n?/g, '\n');
+		} catch {}
+	}
+	return null;
+}
+
 function decodeLatin(buffer) {
 	return buffer.toString('latin1');
 }
@@ -417,7 +479,7 @@ export function textToBlocks(raw) {
 }
 
 export function parsePdf(buffer, extension, filePath) {
-	const native = filePath ? nativeText(filePath) : null;
+	const native = filePath ? (nativeText(filePath) || externalPdfText(filePath)) : null;
 	const text = native && native.trim().length > 40 ? native : jsText(buffer);
 	if (text.trim().length === 0) {
 		throw new Error('PDF 里没有可抽取的文字（可能是扫描件）；请提供文字版 PDF 或转成 docx');

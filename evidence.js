@@ -59,7 +59,7 @@ async function walk(dir, base, out) {
 		if (!PARSERS[extension]) continue;
 		const stat = await fs.stat(full).catch(() => null);
 		if (!stat || stat.size > MAX_FILE_BYTES) continue;
-		out.push({ full, relative: path.relative(base, full), extension, bytes: stat.size });
+		out.push({ full, relative: path.relative(base, full).replace(/\\/g, '/'), extension, bytes: stat.size });
 	}
 }
 

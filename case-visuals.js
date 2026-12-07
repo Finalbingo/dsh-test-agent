@@ -1,13 +1,35 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import { existsSync, statSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { exactDesignNodes, layerSources, previewFile, previewNode } from './design.js';
 import { stepIds } from './steps.js';
 import { currentConfig } from './scope.js';
 
-const bundledPython = path.join(process.env.HOME || '', '.dsh', 'dsh-runtimes', 'dsh-primary-runtime', 'dependencies', 'python', 'bin', 'python3');
+const bundledPython = path.join(os.homedir(), '.dsh', 'dsh-runtimes', 'dsh-primary-runtime', 'dependencies', 'python', process.platform === 'win32' ? 'python.exe' : path.join('bin', 'python3'));
+
+let cachedPython = null;
+function resolvePython() {
+	if (cachedPython) return cachedPython;
+	const candidates = [
+		...(process.env.CTS_PYTHON ? [[process.env.CTS_PYTHON, []]] : []),
+		...(existsSync(bundledPython) ? [[bundledPython, []]] : []),
+		...(process.platform === 'win32'
+			? [['python', []], ['py', ['-3']], ['python3', []]]
+			: [['python3', []], ['python', []]])
+	];
+	for (const [cmd, prefix] of candidates) {
+		try {
+			execFileSync(cmd, [...prefix, '--version'], { stdio: 'ignore', timeout: 5000 });
+			cachedPython = [cmd, prefix];
+			return cachedPython;
+		} catch {}
+	}
+	cachedPython = [process.platform === 'win32' ? 'python' : 'python3', []];
+	return cachedPython;
+}
 
 /** 与 ui.js 保持同一状态词表；最长优先，避免“未激活”被识别成“激活”。 */
 const STATE_WORDS = /(未选中|未激活|未开启|不可用|加载中|选中|默认|禁用|置灰|变灰|开启|关闭|打开|成功|失败|错误|正常|异常|高亮|激活|灰)/g;
@@ -18,9 +40,9 @@ export function designEvidenceApplicable() {
 }
 
 export function renderVisual(mode, target, spec) {
-	const python = existsSync(bundledPython) ? bundledPython : 'python3';
+	const [python, pyPrefix] = resolvePython();
 	return new Promise((resolve, reject) => {
-		const child = spawn(python, [path.join(import.meta.dirname, 'case-visuals.py'), mode, target], {
+		const child = spawn(python, [...pyPrefix, path.join(import.meta.dirname, 'case-visuals.py'), mode, target], {
 			stdio: ['pipe', 'ignore', 'pipe'], timeout: 120000
 		});
 		let stderr = '';

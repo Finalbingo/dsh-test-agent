@@ -8,6 +8,7 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs';
+import os from 'node:os';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -17,10 +18,11 @@ import queryApi from './vendor/pixso/src/query.js';
 import pixsoUtil from './vendor/pixso/src/util.js';
 
 const CLI = path.join(import.meta.dirname, 'vendor', 'pixso', 'src', 'cli.js');
-const BUNDLED_NODE = path.join(process.env.HOME || '', '.dsh', 'dsh-runtimes', 'dsh-primary-runtime', 'dependencies', 'node', 'bin', 'node');
+const BUNDLED_NODE = path.join(os.homedir(), '.dsh', 'dsh-runtimes', 'dsh-primary-runtime', 'dependencies', 'node', 'bin', process.platform === 'win32' ? 'node.exe' : 'node');
 
 function nodeBinary() {
 	if (process.env.DSH_NODE && fs.existsSync(process.env.DSH_NODE)) return process.env.DSH_NODE;
+	if (process.execPath && fs.existsSync(process.execPath)) return process.execPath;
 	if (fs.existsSync(BUNDLED_NODE)) return BUNDLED_NODE;
 	return 'node';
 }
@@ -160,8 +162,17 @@ export function compile(projectDir, projectId, dataRoot, options = {}) {
 		fs.mkdirSync(old);
 		let nextId = 1;
 		const sources = files.map((file, index) => {
-			const relative = path.join('uploads', `${index + 1}-${path.basename(file)}`);
-			fs.symlinkSync(file, path.join(stage, relative));
+			const relative = `uploads/${index + 1}-${path.basename(file)}`;
+			const linkTarget = path.join(stage, relative);
+			if (process.platform === 'win32') {
+				fs.copyFileSync(file, linkTarget);
+			} else {
+				try {
+					fs.symlinkSync(file, linkTarget);
+				} catch {
+					fs.copyFileSync(file, linkTarget);
+				}
+			}
 			let id = byFile.get(file);
 			if (!id) {
 				do { id = `pixso.${projectId}.${nextId++}`; } while (usedIds.has(id));

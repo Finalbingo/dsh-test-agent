@@ -15,7 +15,10 @@ import { promisify } from 'node:util';
 
 const run = promisify(execFile);
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
+
+const toPosix = (p) => String(p || '').replace(/\\/g, '/');
 
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const CRC_TABLE = (() => {
@@ -1772,7 +1775,7 @@ export function apply(ctx, config) {
 		const entries = await fs.readdir(path.join(base, prefix), { withFileTypes: true }).catch(() => []);
 		for (const entry of entries) {
 			if (entry.name.startsWith('.')) continue;
-			const relative = prefix ? path.join(prefix, entry.name) : entry.name;
+			const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
 			if (entry.isDirectory()) found.push(...await walkAssetFiles(base, relative));
 			else found.push(relative);
 		}
@@ -2031,7 +2034,7 @@ export function apply(ctx, config) {
 				let dest = path.join(dir, name);
 				if (fsSync.existsSync(dest)) dest = path.join(dir, `${hash.slice(0, 6)}-${name}`);
 				await fs.copyFile(sourceFile, dest);
-				projectPath = path.join(bucket, path.basename(dest));
+				projectPath = `${bucket}/${path.basename(dest)}`;
 				target = { path: projectPath };
 				created = true;
 				await registerProjectAsset(info, projectPath, []);
@@ -2445,9 +2448,9 @@ export function apply(ctx, config) {
 			const uploadModule = moduleHeader || (info ? resolveModule(info) : '');
 			activityFor(projectId, '上传资料', 'platform', '', undefined, uploadModule)('completed', `${bucket}/${name}`);
 		}
-		if (scope === 'project' && info) await registerProjectAsset(info, path.join(bucket, name), []).catch(() => {});
+		if (scope === 'project' && info) await registerProjectAsset(info, `${bucket}/${name}`, []).catch(() => {});
 		if (isPix) startPreviews(info, projectId, name);
-		sendJson(res, 200, { ok: true, state: { added: path.join(bucket, name), bytes, readonly: false, scope } });
+		sendJson(res, 200, { ok: true, state: { added: `${bucket}/${name}`, bytes, readonly: false, scope } });
 	};
 
 	const runChat = async (req, res) => {
@@ -6435,12 +6438,13 @@ export function apply(ctx, config) {
 						const doc = await readAssetTags();
 						const entry = doc.projects?.[info.id]?.[relative] || null;
 						const metaRoot = path.join(trashRoot, '.meta');
-						const metaFile = path.join(metaRoot, path.relative(trashRoot, trash) + '.json');
+						const relTrash = toPosix(path.relative(trashRoot, trash));
+						const metaFile = path.join(metaRoot, relTrash + '.json');
 						await fs.mkdir(path.dirname(metaFile), { recursive: true });
 						await fs.writeFile(metaFile, JSON.stringify({ original: relative, entry }, null, 1), 'utf8');
 						if (doc.projects?.[info.id]) { delete doc.projects[info.id][relative]; await writeAssetTags(doc); }
 					}
-					sendJson(res, 200, { ok: true, state: { removed: relative, trash: path.relative(trashRoot, trash), scope } });
+					sendJson(res, 200, { ok: true, state: { removed: relative, trash: toPosix(path.relative(trashRoot, trash)), scope } });
 					return;
 				}
 				case 'assets.trashList': {
@@ -6459,10 +6463,10 @@ export function apply(ctx, config) {
 						const file = path.join(trashRoot, relative);
 						const stat = await fs.stat(file).catch(() => null);
 						if (!stat || !stat.isFile()) continue;
-						const parts = relative.split(path.sep);
+						const parts = toPosix(relative).split('/');
 						items.push({
-							trash: relative, name: path.basename(relative),
-							original_path: parts.slice(1).join(path.sep),
+							trash: toPosix(relative), name: path.posix.basename(toPosix(relative)),
+							original_path: parts.slice(1).join('/'),
 							trashed_at: parts[0], bytes: stat.size,
 							scope, project_id: info?.id || '', module_id: moduleId
 						});
@@ -6487,8 +6491,8 @@ export function apply(ctx, config) {
 					const trashRoot = assetTrashRoot(scope, info, moduleId);
 					const source = path.join(trashRoot, relative);
 					if (!fsSync.existsSync(source)) throw new Error('回收站条目不存在');
-					const parts = relative.split(path.sep);
-					const original = parts.slice(1).join(path.sep);
+					const parts = toPosix(relative).split('/');
+					const original = parts.slice(1).join('/');
 					if (!original || original.includes('..')) throw new Error('回收站条目缺少原路径');
 					const target = path.join(assetBase(scope, info, moduleId), original);
 					if (fsSync.existsSync(target)) throw new Error('原位置已有同名资产，请先处理');
@@ -6719,7 +6723,7 @@ export function apply(ctx, config) {
 							if (!stat || !stat.isFile()) continue;
 							assets.push({
 								name: entry,
-								path: path.join(bucket.dir, entry),
+								path: `${bucket.dir}/${entry}`,
 								kind: bucket.kind,
 								dir: bucket.dir,
 								bytes: stat.size,
@@ -6735,7 +6739,7 @@ export function apply(ctx, config) {
 					if (!info) throw new Error(`项目不存在：${body.project}`);
 					let source = String(body.path || '').trim().replace(/^file:\/\//, '');
 					if (/^['"].*['"]$/.test(source)) source = source.slice(1, -1).trim();
-					if (source.startsWith('~/')) source = path.join(process.env.HOME || '', source.slice(2));
+					if (source.startsWith('~/')) source = path.join(os.homedir(), source.slice(2));
 					if (source === '') throw new Error('路径为空');
 					if (!fsSync.existsSync(source)) throw new Error(`源文件不存在：${source}`);
 					if (fsSync.statSync(source).isDirectory()) throw new Error(`这是一个文件夹，请选择具体文件：${source}`);
@@ -6745,8 +6749,8 @@ export function apply(ctx, config) {
 					const name = path.basename(source);
 					const target = path.join(dir, name);
 					await fs.copyFile(source, target);
-					await registerProjectAsset(info, path.join(bucket, name), []).catch(() => {});
-					sendJson(res, 200, { ok: true, state: { added: path.join(bucket, name) } });
+					await registerProjectAsset(info, `${bucket}/${name}`, []).catch(() => {});
+					sendJson(res, 200, { ok: true, state: { added: `${bucket}/${name}` } });
 					return;
 				}
 				case 'assets.remove': {
@@ -8419,7 +8423,7 @@ export function apply(ctx, config) {
 						const file = path.join(rootDir, `${safeName}__${nodeId.replace(/[^0-9A-Za-z_-]/g, '_')}.png`);
 						if (fsSync.existsSync(file)) {
 							skipped.push(nodeId);
-							index.components[nodeId] = { ...(index.components[nodeId] || {}), name: item.name, page: item.containing_frame?.pageName || '', file: path.relative(info.dir, file), width: item.min_node_width, height: item.min_node_height, componentKey: item.component_key };
+							index.components[nodeId] = { ...(index.components[nodeId] || {}), name: item.name, page: item.containing_frame?.pageName || '', file: toPosix(path.relative(info.dir, file)), width: item.min_node_width, height: item.min_node_height, componentKey: item.component_key };
 							continue;
 						}
 						try {
@@ -8435,7 +8439,7 @@ export function apply(ctx, config) {
 							const buffer = Buffer.from(await response.arrayBuffer());
 							await fs.mkdir(path.dirname(file), { recursive: true });
 							await fs.writeFile(file, buffer);
-							index.components[nodeId] = { name: item.name, page: item.containing_frame?.pageName || '', file: path.relative(info.dir, file), width: item.min_node_width, height: item.min_node_height, componentKey: item.component_key, bytes: buffer.length };
+							index.components[nodeId] = { name: item.name, page: item.containing_frame?.pageName || '', file: toPosix(path.relative(info.dir, file)), width: item.min_node_width, height: item.min_node_height, componentKey: item.component_key, bytes: buffer.length };
 							rendered.push({ nodeId, name: item.name, page: item.containing_frame?.pageName || '', bytes: buffer.length });
 						} catch (error) {
 							failed.push({ nodeId, name: item.name, error: error instanceof Error ? error.message : String(error) });
@@ -8447,7 +8451,7 @@ export function apply(ctx, config) {
 					await fs.writeFile(path.join(rootDir, 'index.json'), JSON.stringify(index, null, 1), 'utf8');
 					const md = ['# 组件库索引', '', `文件：${fileKey}`, `组件数：${Object.keys(index.components).length}`, '', '| 页面 | 组件 | 尺寸 | 文件 |', '| --- | --- | --- | --- |', ...Object.values(index.components).map((entry) => `| ${entry.page} | ${entry.name} | ${Math.round(entry.width || 0)}×${Math.round(entry.height || 0)} | ${entry.file} |`)].join('\n');
 					await fs.writeFile(path.join(rootDir, 'components.md'), md, 'utf8');
-					sendJson(res, 200, { ok: true, state: { total: components.length, pool: pool.length, rendered: rendered.length, skipped: skipped.length, failed: failed.length, dir: path.relative(info.dir, rootDir), samples: rendered.slice(0, 3), errors: failed.slice(0, 3) } });
+					sendJson(res, 200, { ok: true, state: { total: components.length, pool: pool.length, rendered: rendered.length, skipped: skipped.length, failed: failed.length, dir: toPosix(path.relative(info.dir, rootDir)), samples: rendered.slice(0, 3), errors: failed.slice(0, 3) } });
 					return;
 				}
 				case 'design.componentDetail': {
@@ -8593,7 +8597,7 @@ export function apply(ctx, config) {
 						for (const id of ids) {
 							const cached = previewFile(info.dir, source, id, !source.historical && sources.filter((entry) => previewNode(entry, id)).length === 1);
 							if (cached.cached) {
-								rendered[id] = path.relative(info.dir, cached.file);
+								rendered[id] = toPosix(path.relative(info.dir, cached.file));
 								continue;
 							}
 							if (source.historical) {
@@ -8625,7 +8629,7 @@ export function apply(ctx, config) {
 									const cleanPng = normalizeJsDesignPng(Buffer.from(String(result.png), 'base64'), targetNode?.width, targetNode?.height);
 									await fs.mkdir(path.dirname(cached.file), { recursive: true });
 									await fs.writeFile(cached.file, cleanPng);
-									rendered[id] = path.relative(info.dir, cached.file);
+									rendered[id] = toPosix(path.relative(info.dir, cached.file));
 								} catch (error) {
 									failed[id] = error.message;
 								}
@@ -8639,7 +8643,7 @@ export function apply(ctx, config) {
 								};
 								await verify();
 								const file = await cachePreview(client, body.project, info.dir, source, id, verify, previewNode(source, id)?.node);
-								rendered[id] = path.relative(info.dir, file);
+								rendered[id] = toPosix(path.relative(info.dir, file));
 							} catch (error) {
 								failed[id] = error.message;
 							}
@@ -8658,14 +8662,14 @@ export function apply(ctx, config) {
 						const safe = id.replace(/[^0-9A-Za-z_-]/g, '_');
 						const existing = path.join(dir, `${safe}.png`);
 						if (fsSync.existsSync(existing)) {
-							rendered[id] = path.relative(info.dir, existing);
+							rendered[id] = toPosix(path.relative(info.dir, existing));
 							continue;
 						}
 						try {
 							await (connection ||= client.connect());
 							const shot = await client.screenshot(id, { scale: Number(body.scale) || 1 });
 							await fs.writeFile(existing, shot.buffer);
-							rendered[id] = path.relative(info.dir, existing);
+							rendered[id] = toPosix(path.relative(info.dir, existing));
 						} catch (error) {
 							failed[id] = error instanceof Error ? error.message : String(error);
 						}
@@ -8718,7 +8722,7 @@ export function apply(ctx, config) {
 							try {
 								const shot = await client.screenshot(nodeId, { scale });
 								const file = await savePng(dir, String(nodeId).replace(/[^0-9A-Za-z_-]/g, '_'), shot.buffer);
-								rendered.push({ nodeId, page: page.name || pageId, name: frame.name || '', file: path.relative(info.dir, file), bytes: shot.buffer.length });
+								rendered.push({ nodeId, page: page.name || pageId, name: frame.name || '', file: toPosix(path.relative(info.dir, file)), bytes: shot.buffer.length });
 							} catch (error) {
 								failed.push({ nodeId, name: frame.name || '', error: error instanceof Error ? error.message : String(error) });
 							}
