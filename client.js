@@ -336,6 +336,15 @@ function WorkspaceProvider({ children }) {
 		return () => clearInterval(timer);
 	}, [projectId, hasActiveJobs, refreshJobs]);
 
+	const prevActiveJobsRef = React.useRef(false);
+	React.useEffect(() => {
+		if (prevActiveJobsRef.current && !hasActiveJobs && projectId) {
+			refreshWorkbench(projectId, moduleId);
+			bumpRevision();
+		}
+		prevActiveJobsRef.current = hasActiveJobs;
+	}, [hasActiveJobs, projectId, moduleId, refreshWorkbench, bumpRevision]);
+
 	const selectScope = React.useCallback((nextPid, nextMid = '', nextRoute = '') => {
 		const proj = projects.find((p) => p.id === nextPid);
 		const resolvedMid = nextMid || proj?.modules?.[0]?.id || '';
@@ -564,6 +573,28 @@ function TopBar() {
 	const runningJobs = jobs.filter((j) => j.status === 'running' || j.status === 'pausing').length;
 	const queuedJobs = jobs.filter((j) => j.status === 'queued').length;
 
+	const activeJob = !liveRun?.running
+		? jobs.find((j) => ['running', 'queued', 'pausing'].includes(j.status))
+		: null;
+	const bannerRun = liveRun?.running ? {
+		label: liveRun.label || '生成中…',
+		statText: `批次 ${liveRun.batch}${liveRun.total ? `/${liveRun.total}` : ''}`
+			+ (liveRun.selectedCount ? ` · 新增 ${liveRun.addedCount ?? 0}` : ` · 已产出 ${liveRun.produced ?? 0} 条`),
+		hasTotal: liveRun.total > 0,
+		pct: liveRun.total > 0 ? Math.min(100, Math.round((liveRun.batch / liveRun.total) * 100)) : 35
+	} : activeJob ? (() => {
+		const prog = activeJob.progress || {};
+		const batch = Number(prog.batchDone || 0);
+		const total = Number(prog.batchTotal || 0);
+		const queued = activeJob.status === 'queued';
+		return {
+			label: prog.label || (queued ? '后台队列等待执行…' : `后台生成 ${activeJob.kind || '用例'}`),
+			statText: queued ? '排队中（刷新页面不中断）' : `批次 ${batch}${total ? `/${total}` : ''} · 已产出 ${prog.produced ?? 0} 条`,
+			hasTotal: total > 0,
+			pct: total > 0 ? Math.min(100, Math.round((batch / total) * 100)) : (queued ? 12 : 25)
+		};
+	})() : null;
+
 	const hasStaleInStep = (stepKey) => {
 		if (stepKey === 'testing') {
 			return blockers.some((b) => ['OUTLINE_STALE', 'POINTS_STALE', 'CASES_STALE', 'CASE_GENERATION_FAILED'].includes(b.code));
@@ -665,28 +696,22 @@ function TopBar() {
 				}, '日志 · 设置')
 			)
 		),
-		liveRun?.running ? (() => {
-			const pct = liveRun.total > 0 ? Math.min(100, Math.round((liveRun.batch / liveRun.total) * 100)) : 35;
-			return h('div', { className: 'cts-run-banner', role: 'status', 'aria-live': 'polite' },
-				h('div', { className: 'cts-run-banner-inner' },
-					h('div', { className: 'cts-run-meta' },
-						h('span', { className: 'cts-run-dot', 'aria-hidden': 'true' }),
-						h('strong', { className: 'cts-run-label' }, liveRun.label || '生成中…'),
-						h('span', { className: 'font-mono tnum cts-run-stat' },
-							`批次 ${liveRun.batch}${liveRun.total ? `/${liveRun.total}` : ''}`
-							+ (liveRun.selectedCount ? ` · 新增 ${liveRun.addedCount ?? 0}` : ` · 已产出 ${liveRun.produced ?? 0} 条`)
-						)
+		bannerRun ? h('div', { className: 'cts-run-banner', role: 'status', 'aria-live': 'polite' },
+			h('div', { className: 'cts-run-banner-inner' },
+				h('div', { className: 'cts-run-meta' },
+					h('span', { className: 'cts-run-dot', 'aria-hidden': 'true' }),
+					h('strong', { className: 'cts-run-label' }, bannerRun.label),
+					h('span', { className: 'font-mono tnum cts-run-stat' }, bannerRun.statText)
+				),
+				h('div', { className: 'cts-run-bar-wrap' },
+					h('div', { className: 'cts-run-track' },
+						h('div', { className: 'cts-run-fill', style: { width: `${bannerRun.pct}%` } })
 					),
-					h('div', { className: 'cts-run-bar-wrap' },
-						h('div', { className: 'cts-run-track' },
-							h('div', { className: 'cts-run-fill', style: { width: `${pct}%` } })
-						),
-						h('span', { className: 'font-mono tnum cts-run-pct' }, liveRun.total > 0 ? `${pct}%` : '处理中…')
-					),
-					h('button', { type: 'button', className: 'cts-btn sm', onClick: () => setDrawer('jobs') }, '查看 / 纠偏')
-				)
-			);
-		})() : null
+					h('span', { className: 'font-mono tnum cts-run-pct' }, bannerRun.hasTotal ? `${bannerRun.pct}%` : '处理中…')
+				),
+				h('button', { type: 'button', className: 'cts-btn sm', onClick: () => setDrawer('jobs') }, '查看 / 纠偏')
+			)
+		) : null
 	);
 }
 
@@ -3782,8 +3807,7 @@ function TestingStep() {
 			};
 			await apiCall('jobs.enqueue', { project: projectId, module: moduleId, kind: 'cases', draft: false, replace: casesStale, params });
 			await refreshJobs(projectId);
-			setDrawer('jobs');
-			notify('已加入后台 FIFO 任务队列', 'pass');
+			notify('已启动全量生成（顶部可看实时进度，刷新页面不中断）', 'pass');
 		} catch (e) {
 			notify(e.message, 'fail');
 		} finally {

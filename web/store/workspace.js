@@ -185,6 +185,15 @@ export function WorkspaceProvider({ children }) {
 		return () => clearInterval(timer);
 	}, [projectId, hasActiveJobs, refreshJobs]);
 
+	const prevActiveJobsRef = React.useRef(false);
+	React.useEffect(() => {
+		if (prevActiveJobsRef.current && !hasActiveJobs && projectId) {
+			refreshWorkbench(projectId, moduleId);
+			bumpRevision();
+		}
+		prevActiveJobsRef.current = hasActiveJobs;
+	}, [hasActiveJobs, projectId, moduleId, refreshWorkbench, bumpRevision]);
+
 	const selectScope = React.useCallback((nextPid, nextMid = '', nextRoute = '') => {
 		const proj = projects.find((p) => p.id === nextPid);
 		const resolvedMid = nextMid || proj?.modules?.[0]?.id || '';

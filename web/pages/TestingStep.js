@@ -303,8 +303,7 @@ export function TestingStep() {
 			};
 			await apiCall('jobs.enqueue', { project: projectId, module: moduleId, kind: 'cases', draft: false, replace: casesStale, params });
 			await refreshJobs(projectId);
-			setDrawer('jobs');
-			notify('已加入后台 FIFO 任务队列', 'pass');
+			notify('已启动全量生成（顶部可看实时进度，刷新页面不中断）', 'pass');
 		} catch (e) {
 			notify(e.message, 'fail');
 		} finally {
