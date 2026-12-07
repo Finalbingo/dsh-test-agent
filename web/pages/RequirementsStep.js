@@ -494,7 +494,9 @@ export function RequirementsStep() {
 			return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
 				h('div', { style: { fontSize: 14, fontWeight: 600 } }, selected.title),
 				miss.length ? h('div', { className: 'cts-badge fail', style: { whiteSpace: 'normal', padding: '6px 8px' } },
-					`缺失必填项：${miss.join('、')}。点击右上角「修订」补齐，或点「排除」移除非测试条目。`
+					canEdit
+						? `缺失必填项：${miss.join('、')}。点击右上角「修订」补齐，或点「排除」移除非测试条目。`
+						: `缺失必填项：${miss.join('、')}（当前版本已冻结或只读，需派生新版本后修订）。`
 				) : null,
 				toArray(contractTriage?.reasons).length ? h('div', { className: `cts-badge ${contractTriage.bucket === 'red' ? 'fail' : 'warn'}`, style: { whiteSpace: 'normal', padding: '6px 8px' } },
 					`门禁提示：${toArray(contractTriage.reasons).join('；')}`

@@ -138,7 +138,7 @@ export function KpiStrip({ items = [] }) {
 }
 
 export function BlockerBanner() {
-	const { workbench, navigate, setSubTab } = useWorkspace();
+	const { workbench, route, navigate, setSubTab } = useWorkspace();
 	const blockers = workbench?.blockers || [];
 	const next = workbench?.next_action;
 	if (!workbench || (!blockers.length && !next)) return null;
@@ -167,6 +167,10 @@ export function BlockerBanner() {
 				onClick: () => {
 					const dest = targetRoute || 'materials';
 					const tab = targetObj.tab || '';
+					if (dest === route && dest === 'delivery') {
+						document.getElementById('cts-delivery-packages')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+						return;
+					}
 					navigate(dest, tab);
 					if (tab) setSubTab(tab);
 				}
@@ -264,7 +268,7 @@ export function ConfirmModal() {
 		h('div', { className: 'cts-modal', role: 'dialog' },
 			h('div', { className: 'cts-panel-head' },
 				h('span', { className: 'cts-panel-title' }, confirmModal.title || '确认操作'),
-				h('button', { type: 'button', className: 'cts-btn sm', onClick: () => setConfirmModal(null) }, '取消')
+				h('button', { type: 'button', className: 'cts-btn sm', onClick: () => setConfirmModal(null), title: '关闭' }, '✕')
 			),
 			h('div', { style: { padding: 16, fontSize: 13 } }, confirmModal.message),
 			h('div', { style: { padding: '12px 16px', borderTop: '1px solid var(--border-hair)', display: 'flex', justifyContent: 'flex-end', gap: 8 } },

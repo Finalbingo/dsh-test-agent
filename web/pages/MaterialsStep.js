@@ -7,6 +7,7 @@ function classifyPoolAsset(item) {
 	const name = String(item?.name || item?.path || '').toLowerCase();
 	const kind = String(item?.kind || '');
 	if (item?.mcp || item?.dir === 'design' || /设计|UI/i.test(kind) || /\.(png|jpe?g|webp|svg|pix)$/i.test(name)) return 'design';
+	if (/\.(md|markdown|pdf|docx?|txt|html?)$/i.test(name)) return 'prd';
 	if (item?.dir === 'signals' || /信号|协议|矩阵/i.test(kind) || /\.(dbc|arxml|ldf|xlsx|xls|csv)$/i.test(name)) return 'signals';
 	return 'prd';
 }
@@ -268,6 +269,16 @@ export function MaterialsStep() {
 		}
 	};
 
+	const filteredPoolAssets = React.useMemo(() => {
+		const q = pickerQuery.trim().toLowerCase();
+		return poolAssets.filter((it) => {
+			if (pickerCat !== 'all' && classifyPoolAsset(it) !== pickerCat) return false;
+			if (!q) return true;
+			const copy = toArray(it.copies)[0] || it;
+			return `${it.name || ''} ${copy.path || it.path || ''} ${it.kind || ''}`.toLowerCase().includes(q);
+		});
+	}, [poolAssets, pickerCat, pickerQuery]);
+
 	if (treeOpen) {
 		return h(DesignTreeViewer, {
 			projectId,
@@ -285,16 +296,6 @@ export function MaterialsStep() {
 	const missingBoardCount = boardsList.filter((b) => !b.preview && !b.hasPreview && !b.image && b.missingAsset).length || pendingRenderCount;
 	const roleLabel = (role) => ({ requirement: '需求', interface: '接口', design: '设计', reference: '参考' }[role] || role || '参考');
 	const tagScopeLabel = (scope) => ({ module: '本模块', shared: '共享', other_module: '其他模块', untagged: '未打标' }[scope] || scope || '');
-
-	const filteredPoolAssets = React.useMemo(() => {
-		const q = pickerQuery.trim().toLowerCase();
-		return poolAssets.filter((it) => {
-			if (pickerCat !== 'all' && classifyPoolAsset(it) !== pickerCat) return false;
-			if (!q) return true;
-			const copy = toArray(it.copies)[0] || it;
-			return `${it.name || ''} ${copy.path || it.path || ''} ${it.kind || ''}`.toLowerCase().includes(q);
-		});
-	}, [poolAssets, pickerCat, pickerQuery]);
 
 	return h('div', null,
 		h(KpiStrip, {

@@ -1564,13 +1564,16 @@ export function apply(ctx, config) {
 	};
 	const moduleDesignRevisions = async (projectId) => {
 		const { rows } = await resolveMaterials(projectId, currentModule());
-		const scoped = new Map(rows.filter((row) => row.used && row.kind === 'pixso-mcp')
+		const scoped = new Map(rows.filter((row) => row.used && (row.usage === 'design' || row.path.startsWith('design/') || row.kind === 'pixso-mcp'))
 			.map((row) => [row.path.slice('design/'.length), row.content_version]));
 		return new Map(layerSources(root, projectId, false, scoped).filter((source) => !source.store || scoped.get(source.id) === source.revision)
 			.map((source) => [source.id, source.revision]));
 	};
 	const moduleCaseVisuals = async (info, projectId, bindings) => {
-		const allowed = await moduleDesignRevisions(projectId);
+		let allowed = await moduleDesignRevisions(projectId);
+		if (!allowed.size) {
+			allowed = new Map(layerSources(root, projectId).filter((s) => s.store).map((s) => [s.id, s.revision]));
+		}
 		return caseVisuals(root, projectId, info.dir, bindings, allowed);
 	};
 	const moduleLayerSources = async ({ project, module }) => {
@@ -8795,9 +8798,14 @@ export function apply(ctx, config) {
 				case 'design.search': {
 					if (body.module) {
 						const allowed = await moduleDesignRevisions(body.project);
-						const sources = layerSources(root, body.project, false, allowed).filter((source) => allowed.get(source.id) === source.revision);
-						sendJson(res, 200, { ok: true, state: queryLayers(sources, { action: 'search', source: body.source, text: String(body.query || ''), limit: body.limit }) });
-						return;
+						let sources = layerSources(root, body.project, false, allowed).filter((source) => allowed.get(source.id) === source.revision);
+						if (!sources.length) {
+							sources = layerSources(root, body.project).filter((source) => source.store);
+						}
+						if (sources.length) {
+							sendJson(res, 200, { ok: true, state: queryLayers(sources, { action: 'search', source: body.source, text: String(body.query || ''), limit: body.limit }) });
+							return;
+						}
 					}
 					const info = await findProject(config, body.project);
 					const current = designState(info.dir, body.project, root);

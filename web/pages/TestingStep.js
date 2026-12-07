@@ -68,6 +68,16 @@ export function TestingStep() {
 	}, [projectId, moduleId, notify]);
 
 	React.useEffect(() => { loadAll(); }, [loadAll, revision]);
+	React.useEffect(() => {
+		setCtrlQuery('');
+		setCtrlHits([]);
+		setImgCandidates([]);
+		setSearch('');
+		setActiveItem(null);
+		setEditingId('');
+		setDeferOpen(false);
+		setActiveAnchor(null);
+	}, [projectId, moduleId]);
 	React.useEffect(() => { setPage(1); }, [tab, filterMode, l3Filter, search]);
 
 	const points = art?.points?.items || [];
@@ -560,7 +570,14 @@ export function TestingStep() {
 		const restoreSteps = toTextLines(item.restore_steps);
 		const stepLines = toTextLines(item.steps);
 		const expLines = toTextLines(item.expected);
-		const figures = toArray(item.image_refs).filter((f) => f && f.role !== '信号参考' && f.role !== '需求参考');
+		const rawFigures = toArray(item.image_refs).filter((f) => f && f.role !== '信号参考' && f.role !== '需求参考');
+		const seenFigures = new Set();
+		const figures = rawFigures.filter((f) => {
+			const k = `${f.file || ''}|${f.role || ''}|${f.step || ''}`;
+			if (seenFigures.has(k)) return false;
+			seenFigures.add(k);
+			return true;
+		});
 		const caseTriage = triageById[item.case_id];
 		const isRed = redIds.has(item.case_id);
 		const isYellow = yellowIds.has(item.case_id);
@@ -659,10 +676,13 @@ export function TestingStep() {
 								Number(entry.frames) > 0 ? h('span', { className: 'cts-badge warn' }, `连续 ${entry.frames} 帧`) : null,
 								Number(entry.delay_s) > 0 ? h('span', { className: 'cts-badge warn' }, `${entry.delay_s}s 窗口${entry.since ? ` (${entry.since})` : ''}`) : null,
 								entry.unresolved ? h('span', { className: 'cts-badge fail' }, entry.unresolved) : null,
-								entry.evidence_ref ? h('button', {
-									type: 'button', className: 'cts-btn sm',
-									onClick: (e) => { e.stopPropagation(); openEvidence(entry.evidence_ref); }
-								}, entry.evidence_ref) : null
+								entry.evidence_ref ? (/^E-[A-Za-z0-9_-]+$/i.test(String(entry.evidence_ref).trim())
+									? h('button', {
+										type: 'button', className: 'cts-btn sm',
+										onClick: (e) => { e.stopPropagation(); openEvidence(entry.evidence_ref); }
+									}, entry.evidence_ref)
+									: h('span', { className: 'cts-badge' }, entry.evidence_ref)
+								) : null
 							),
 							h('div', { style: { fontSize: 12.5 } }, entry.target || '')
 						);
@@ -792,7 +812,7 @@ export function TestingStep() {
 			),
 			contractRefs.length ? h('div', { style: { border: '1px solid var(--border-hair)', padding: '8px 10px', background: 'var(--bg-canvas)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
 				h('span', { style: { fontSize: 12, color: 'var(--ink-secondary)' } }, `受冻结需求合同 (${contractRefs.join(', ')}) 约束，场景与来源需在上游修订`),
-				h('button', { type: 'button', className: 'cts-btn sm primary', onClick: () => openUpstreamContract(contractRefs[0]) }, '前往需求合同修订 →')
+				h('button', { type: 'button', className: 'cts-btn sm primary', onClick: () => openUpstreamContract(contractRefs[0]) }, canEdit ? '前往需求合同修订 →' : '查看上游需求合同 →')
 			) : null,
 			qualityWarnings.length ? h('div', { className: 'cts-badge warn', style: { whiteSpace: 'normal', padding: '6px 8px' } },
 				`质量提示：${qualityWarnings.join(' · ')}`

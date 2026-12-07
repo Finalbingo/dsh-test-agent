@@ -433,12 +433,22 @@
   max-height: calc(100vh - 180px);
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .cts-inspector-body {
   padding: 16px;
   overflow-y: auto;
+  overflow-x: hidden;
+  min-width: 0;
+  overflow-wrap: anywhere;
   flex: 1 1 auto;
+}
+.cts-inspector-body .cts-badge {
+  max-width: 100%;
+  white-space: normal;
+  word-break: break-word;
 }
 
 /* 发丝数据表 */
@@ -615,9 +625,9 @@
 /* Toast 提示 */
 .cts-toast-host {
   position: fixed;
-  right: 20px;
-  bottom: 48px;
-  z-index: 80;
+  right: 24px;
+  bottom: 92px;
+  z-index: 960;
   display: flex;
   flex-direction: column;
   gap: 8px;

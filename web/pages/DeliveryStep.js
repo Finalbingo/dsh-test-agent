@@ -159,7 +159,12 @@ export function DeliveryStep() {
 				{ label: '用例总规模', value: cases.length, delta: `测试点 ${points.length}` },
 				{ label: '已签收用例', value: approvedCases, delta: cases.length ? `${Math.round((approvedCases / cases.length) * 100)}%` : '0%', tone: approvedCases === cases.length && cases.length > 0 ? 'pass' : 'warn' },
 				{ label: '可绿灯签收', value: greenCount, delta: `红 ${triageCounts.red ?? 0} · 黄 ${triageCounts.yellow ?? 0}`, tone: (triageCounts.red ?? 0) > 0 ? 'warn' : 'pass' },
-				{ label: '交付包版本', value: latestPkg?.version ? `v${latestPkg.version}` : '未冻结', delta: isFrozen ? '已冻结' : '草稿态', tone: isFrozen ? 'pass' : 'muted' }
+				{
+					label: '交付包版本',
+					value: (loading && !art && !latestPkg) ? '加载中…' : (latestPkg?.version ? `v${latestPkg.version}` : '未冻结'),
+					delta: isFrozen ? '已冻结' : '草稿态',
+					tone: isFrozen ? 'pass' : 'muted'
+				}
 			]
 		}),
 		h('main', { className: 'cts-main' },
@@ -195,14 +200,16 @@ export function DeliveryStep() {
 					h('div', { className: 'cts-panel' },
 						h('div', { className: 'cts-panel-head' },
 							h('span', { className: 'cts-panel-title' }, '质量门禁与交付体检'),
-							h('span', { className: `cts-badge ${deliveryInfo.blocker ? 'warn' : 'pass'}` },
-								deliveryInfo.blocker ? '存在门禁阻断' : '门禁检查就绪'
+							h('span', { className: `cts-badge ${isFrozen ? 'pass' : (deliveryInfo.blocker ? 'warn' : 'pass')}` },
+								isFrozen ? '已冻结基线' : (deliveryInfo.blocker ? '存在门禁阻断' : '门禁检查就绪')
 							)
 						),
 						h('div', { style: { padding: 14, display: 'flex', flexDirection: 'column', gap: 10 } },
-							deliveryInfo.blocker ? h('div', { className: 'cts-badge fail', style: { whiteSpace: 'normal', padding: '8px 10px', width: '100%' } },
+							isFrozen ? h('div', { className: 'cts-badge pass', style: { whiteSpace: 'normal', padding: '8px 10px', width: '100%' } },
+								'当前交付包已签字冻结并可导出；如需继续调整用例或重新评审，请先点击右上角「派生新草稿版本」。'
+							) : (deliveryInfo.blocker ? h('div', { className: 'cts-badge fail', style: { whiteSpace: 'normal', padding: '8px 10px', width: '100%' } },
 								`阻断项 (${deliveryInfo.blocker.step || 'gate'})：${deliveryInfo.blocker.message || '请先处理阻断问题'}`
-							) : null,
+							) : null),
 							h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
 								h('span', { className: 'cts-badge pass font-mono tnum' }, `已签收 ${triageCounts.approved ?? approvedCases}`),
 								h('span', { className: 'cts-badge accent font-mono tnum' }, `绿灯待签 ${greenCount}`),
@@ -255,7 +262,7 @@ export function DeliveryStep() {
 					) : null,
 
 					// 历史冻结版本记录
-					orderedPkgs.length ? h('div', { className: 'cts-table-wrap' },
+					orderedPkgs.length ? h('div', { id: 'cts-delivery-packages', className: 'cts-table-wrap' },
 						h('table', { className: 'cts-table' },
 							h('thead', null, h('tr', null,
 								h('th', null, '交付包 ID'),

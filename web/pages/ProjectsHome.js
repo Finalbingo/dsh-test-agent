@@ -36,6 +36,10 @@ export function ProjectsHome() {
 	const handleCreateProject = async (e) => {
 		e.preventDefault();
 		const trimmed = name.trim();
+		if (!trimmed) {
+			notify('请输入项目名称', 'warn');
+			return;
+		}
 		if (!trimmed) return;
 		const dup = projects.find((p) => String(p.name || '').trim() === trimmed);
 		if (dup) {
@@ -113,7 +117,7 @@ export function ProjectsHome() {
 				)
 			),
 
-			creating ? h('form', { className: 'cts-panel', style: { padding: 16, marginBottom: 20 }, onSubmit: handleCreateProject },
+			creating ? h('form', { className: 'cts-panel', style: { padding: 16, marginBottom: 20 }, noValidate: true, onSubmit: handleCreateProject },
 				h('div', { style: { display: 'grid', gridTemplateColumns: '2fr 1.5fr auto', gap: 10, alignItems: 'end' } },
 					h('div', null,
 						h('label', { style: { display: 'block', fontSize: 11, color: 'var(--ink-secondary)', marginBottom: 4 } }, '项目名称'),
