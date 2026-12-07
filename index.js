@@ -151,7 +151,7 @@ import { listEntries, readText } from './parsers/zip.js';
 import { exportDelivery } from './delivery-export.js';
 import { contractBasis, editContract, contractPoints } from './contracts.js';
 import { skill, compose, enterSkillScope, listSkills, updateSkill, skillDigests } from './skills.js';
-import { listDomainSkills, importDomainSkill, rollbackDomainSkill, matchDomainSkills, formatDomainSkillPrompt } from './domain-skills.js';
+import { listDomainSkills, importDomainSkill, rollbackDomainSkill, toggleDomainSkill, validateDomainSkill, matchDomainSkills, formatDomainSkillPrompt } from './domain-skills.js';
 import { acquire as acquireLock } from './lock.js';
 import { parseXlsx, extractSignalMatrix } from './parsers/xlsx.js';
 import { parsePdf } from './parsers/pdf.js';
@@ -164,9 +164,9 @@ import { derive as deriveQuestions, load as loadQuestions, save as saveQuestions
 import { startRun, recordBatch, finishRun, loadRun, listRuns, pendingPoints } from './case-runs.js';
 import { parseDbc, auditCases, auditQuotes, locateSignal, directionOf, suggestSignals } from './signal-audit.js';
 import { auditMutationSensitivity } from './mutation-audit.js';
-import { enqueueJob, listJobs, getJob, pauseJob, resumeJob, steerJob, isJobPauseRequested, getJobSteeringNotes } from './job-runner.js';
+import { enqueueJob, listJobs, getJob, pauseJob, cancelJob, resumeJob, steerJob, isJobPauseRequested, getJobSteeringNotes } from './job-runner.js';
 import { caseContentDigest as caseDigest, REVIEW_FIELDS, loadReviews, recordReview, recordReviews, approvalGate, applyReviewExport, firstReviewStats, PASS, validateReceipts, loadReviewPages, saveReviewPage, reviewConfigKey, classifyApprovalBuckets } from './quality-gate.js';
-import { applyAuthority, applyCaseIds, attachReviewCard, buildGaps, buildRestore, normalizeCaseStructure, structureCase, enrichSignals, boundaryTargets, boundaryPrompt, buildCells, matrixPrompt, familyCoverage, digestOf, assignUnassigned, factPrompt, factTask, pointPrompt, casePrompt, caseVariant, parseJson, mergeFacts, mergePoints, checkPointQuality, mergeCases, mergeCasesDetailed, keepPointReviews, lint, isPointCopy, load as loadArtifact, save as saveArtifact, archive as archiveArtifact, exportCases, EXPORT_TEMPLATES, CASE_COLUMN_KEYS, applyPatch, removeItem, markReview, coverage, reviewPrompt, featurePrompt, mergeFeatures, attachFeatures, decorateCases, buildClosedLoopCoveragePlan, closedLoopForBatch, evaluateClosedLoopCoverage, closedLoopSupplementPrompt, buildExhaustiveExpansionHints, resolvePointFeedbackAttribution, enrichPrepareFeedbackReadback } from './artifacts.js';
+import { applyAuthority, applyCaseIds, attachReviewCard, buildGaps, buildRestore, normalizeCaseStructure, structureCase, enrichSignals, boundaryTargets, boundaryPrompt, buildCells, matrixPrompt, familyCoverage, digestOf, assignUnassigned, factPrompt, factTask, pointPrompt, casePrompt, caseVariant, parseJson, mergeFacts, mergePoints, checkPointQuality, mergeCases, mergeCasesDetailed, keepPointReviews, lint, isPointCopy, load as loadArtifact, save as saveArtifact, archive as archiveArtifact, exportCases, EXPORT_TEMPLATES, CASE_COLUMN_KEYS, applyPatch, removeItem, markReview, coverage, reviewPrompt, featurePrompt, mergeFeatures, attachFeatures, decorateCases, attachPrdTaxonomy, buildClosedLoopCoveragePlan, closedLoopForBatch, evaluateClosedLoopCoverage, closedLoopSupplementPrompt, buildExhaustiveExpansionHints, resolvePointFeedbackAttribution, enrichPrepareFeedbackReadback } from './artifacts.js';
 
 export const name = 'cts-agent';
 export const inject = ['webServer', 'connection', 'tools'];
@@ -1479,6 +1479,24 @@ export function apply(ctx, config) {
 			}
 			statsSources = [...bySource.values()];
 		}
+		// 补充磁盘上新上传/刚导入但尚未执行 evidence.build 的资料，避免列表在解析前不可见
+		const knownPaths = new Set(statsSources.map((s) => s.path));
+		const diskAssets = await projectAssets(info).catch(() => []);
+		for (const asset of diskAssets) {
+			if (!knownPaths.has(asset.path)) {
+				statsSources.push({ path: asset.path, kind: asset.kind || inferKind(asset.path), items: 0, bytes: asset.bytes || 0, version: '', unparsed: true });
+				knownPaths.add(asset.path);
+			}
+		}
+		const modAssetDir = path.join(info.dir, 'modules', moduleId, 'assets');
+		const modFiles = await walkAssetFiles(modAssetDir).catch(() => []);
+		for (const rel of modFiles) {
+			const p = `modules/${moduleId}/assets/${rel.split(path.sep).join('/')}`;
+			if (!knownPaths.has(p)) {
+				statsSources.push({ path: p, kind: inferKind(rel), items: 0, bytes: 0, version: '', unparsed: true });
+				knownPaths.add(p);
+			}
+		}
 		const rows = [];
 		const selectedPaths = new Set();
 		// 只有一份需求文档时“共享”没有歧义；多份需求文档才要求按模块绑定。
@@ -1507,7 +1525,7 @@ export function apply(ctx, config) {
 			else if (explicitSelection && !scopeItems.has(path)) exclusion = '显式资料范围未选择';
 			else if (designVersionChanged) exclusion = '当前模块选用的设计稿版本已变化，请核对并重新导入本轮要用的设计稿';
 			else if (designEvidenceStale) exclusion = '设计稿证据版本未同步，请重新解析本轮资料';
-			else if (!items) exclusion = '未解析出证据条目';
+			else if (!items) exclusion = source.unparsed ? '待解析（点击上方「解析资料」生成证据）' : '未解析出证据条目';
 			else if (usage === 'reference') exclusion = '仅供浏览（参考用途不进入生成）';
 			if (selected && !error) selectedPaths.add(path);
 			let version = designBinding?.version || source.version || '';
@@ -1976,6 +1994,8 @@ export function apply(ctx, config) {
 		let sourceProjectId = '';
 		if (sourceStorage === 'inbox') {
 			sourceFile = path.join(root, 'assets', 'inbox', relative);
+		} else if (sourceStorage === 'global') {
+			sourceFile = path.join(root, 'assets', 'global', relative);
 		} else {
 			sourceProjectId = String(body.source_project || body.project);
 			const sourceInfo = await findProject(config, sourceProjectId);
@@ -2454,8 +2474,8 @@ export function apply(ctx, config) {
 		enterSkillScope(root);
 		const projectId = typeof body.project === 'string' ? body.project : '';
 		const userMessage = typeof body.message === 'string' ? body.message.trim() : '';
-		if (projectId === '' || userMessage === '') {
-			sendJson(res, 400, { ok: false, error: '缺少项目或消息' });
+		if (userMessage === '') {
+			sendJson(res, 400, { ok: false, error: '缺少消息' });
 			return;
 		}
 
@@ -2468,12 +2488,12 @@ export function apply(ctx, config) {
 			if (!res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 		};
 		const runId = `R-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
-		const log = createLog(config, projectId, runId);
-		const record = activityFor(projectId, 'Agent 对话');
+		const log = projectId ? createLog(config, projectId, runId) : null;
+		const record = projectId ? activityFor(projectId, 'Agent 对话') : () => {};
 		const activeTools = new Map();
 		const emit = (event, data) => {
 			send(event, data);
-			log.write({ type: event, ...data });
+			if (log) log.write({ type: event, ...data });
 			if (event === 'tool.start') {
 				activeTools.set(data.callId, data.tool);
 				record('tool', data.tool);
@@ -2484,7 +2504,7 @@ export function apply(ctx, config) {
 				activeTools.delete(data.callId);
 			} else if (event === 'gate.request') record('progress', '等待确认');
 			else if (event === 'gate.answered') record('progress', '收到确认');
-			else trackStream(record, event, data);
+			else if (projectId) trackStream(record, event, data);
 		};
 
 		let callSeq = 0;
@@ -2504,6 +2524,57 @@ export function apply(ctx, config) {
 			defaults = { provider: model.provider, model: model.model };
 			emit('run.start', { runId, provider: model.provider, model: model.model });
 			emit('user', { text: userMessage });
+
+			if (!projectId) {
+				const [allProjects, pool] = await Promise.all([
+					listProjects(config).catch(() => []),
+					poolAssetList().catch(() => null)
+				]);
+				const projLines = allProjects.map((p) => {
+					const mods = (p.modules || []).map((m) => m.name || m.id).join('、') || '默认模块';
+					return `- ${p.name}（${p.readonly ? '只读基准' : '可编辑'}，模块：${mods}，更新：${String(p.updatedAt || '').slice(0, 10) || '—'}）`;
+				}).join('\n') || '暂无项目';
+				const poolItems = Array.isArray(pool?.assets) ? pool.assets : [];
+				const globalItems = Array.isArray(pool?.global) ? pool.global : [];
+				const uiCtx = body.ui_context && typeof body.ui_context === 'object' ? body.ui_context : {};
+				const uiDesc = uiCtx.view === 'assets' ? '全局资产库（支持分类卡片、MD/PDF/Excel/设计稿树状预览、上传与回收站）' : '项目与模块总览首页';
+				const globalPrompt = [
+					'你是 CTS 测试工作台的全局智能助手，负责解答跨项目概览、全局资产库资料以及工作台 UI 流程使用问题。',
+					'请用简洁清晰的中文回答（支持标准 Markdown 排版），不要编造未在下方列出的项目或文件。',
+					'',
+					`【当前界面】${uiDesc}`,
+					`【全部项目 (${allProjects.length})】\n${projLines}`,
+					`【全局资产库】资产池共 ${poolItems.length} 项（代表资料：${poolItems.slice(0, 10).map((a) => a.name).join('、') || '无'}）；全局共享目录 ${globalItems.length} 项。`,
+					'【工作台 4 阶段主流程】1. 资料范围与 UI 接入（选资料、接入即时设计/Pixso、解析证据）→ 2. 需求核对与基线冻结（产品事实/功能点/信号绑定/状态机/需求合同/冲突裁决与基线冻结）→ 3. 测试设计与用例（测试大纲与组合预算/测试点/测试用例与配图）→ 4. 质量体检与交付（信号审计/AI 审阅/绿灯签收/冻结交付包与多格式导出）。'
+				].join('\n');
+				let globalAnswer = '';
+				for await (const chunk of model.llm.stream({
+					provider: model.provider,
+					model: model.model,
+					maxTokens: 2000,
+					reasoningEffort: 'off',
+					messages: [
+						message('system', globalPrompt),
+						message('user', userMessage)
+					]
+				})) {
+					if (chunk?.type === 'text-delta' && typeof chunk.text === 'string') {
+						globalAnswer += chunk.text;
+						send('text.delta', { text: chunk.text });
+					} else if (chunk?.type === 'finish') {
+						const kind = chunk.reason?.kind || 'stop';
+						if (kind === 'error' || kind === 'aborted') {
+							throw Object.assign(new Error(chunk.reason?.failure?.message || `模型调用未完成（${kind}）`), {
+								code: chunk.reason?.failure?.code || kind
+							});
+						}
+					}
+				}
+				send('final', { text: globalAnswer });
+				send('run.end', { runId });
+				res.end();
+				return;
+			}
 
 			// Ground every run in the inventory; it is cheap and always relevant.
 			const callId = `t${++callSeq}`;
@@ -2769,6 +2840,7 @@ export function apply(ctx, config) {
 			summary: coverageReport.stats, statusCounts: coverageReport.statusCounts, casesVersion };
 	}
 
+	const activeGenRuns = new Map();
 	const runGenerate = async (req, res) => {
 		const rejection = ctx.connection?.requestRejection?.(req);
 		if (rejection !== undefined) {
@@ -2806,7 +2878,23 @@ export function apply(ctx, config) {
 		res.setHeader('cache-control', 'no-cache, no-transform');
 		res.setHeader('connection', 'keep-alive');
 		res.setHeader('x-accel-buffering', 'no');
-		const runId = `G-${Date.now().toString(36)}`;
+		const runId = body._job_id ? String(body._job_id) : `G-${Date.now().toString(36)}-${crypto.randomUUID().slice(0, 4)}`;
+		activeGenRuns.set(runId, { steering_notes: [], pauseRequested: false, lastSteerNotified: 0 });
+		const isRunPaused = () => Boolean(activeGenRuns.get(runId)?.pauseRequested || (body._job_id && isJobPauseRequested(String(body._job_id))));
+		const currentSteerNotes = () => {
+			const mem = activeGenRuns.get(runId)?.steering_notes || [];
+			const jobNotes = body._job_id ? getJobSteeringNotes(root, projectId, String(body._job_id)) : [];
+			return mem.length >= jobNotes.length ? mem : jobNotes;
+		};
+		const formatSteerAndNotify = (batchIndex) => {
+			const notes = currentSteerNotes();
+			const state = activeGenRuns.get(runId);
+			if (state && notes.length > state.lastSteerNotified) {
+				state.lastSteerNotified = notes.length;
+				send('steer.applied', { batch: batchIndex, count: notes.length, latest: notes.at(-1)?.text || '' });
+			}
+			return notes.length ? '【用户中途纠偏指令（最高优先级，从本批起严格执行）】\n' + notes.map((n) => `- ${n.text}`).join('\n') : '';
+		};
 		const role = authorRole(kind);
 		const instructions = ROLE_INSTRUCTIONS[role] + ' 输出以本阶段明确给出的任务和 JSON 格式为准。\n\n';
 		const author = (model, prompt, maxTokens) => collect(model, instructions
@@ -2830,6 +2918,7 @@ export function apply(ctx, config) {
 			assertWritable(projectId);
 			const projectInfo = await findProject(config, projectId);
 			if (!projectInfo) throw new Error(`项目不存在：${projectId}`);
+			send('run.start', { kind, run_id: runId });
 			const fastTrackFacts = body.source_mode === 'facts';
 			const frozen = !fastTrackFacts && body.draft === false && ['points', 'cases'].includes(kind) ? await requireFrozenModel(projectId) : null;
 			const outline = frozen ? await loadArtifact(root, projectId, 'outline') : null;
@@ -2881,27 +2970,35 @@ export function apply(ctx, config) {
 					model.provider, model.model, instructions, skillDigests()[STAGE_SKILLS[kind]], selected.map((item) => item.feature_id)]);
 				const cacheDir = path.join(root, 'artifacts', projectId, currentModule(), 'contract-drafts', inputDigest);
 				await fs.mkdir(cacheDir, { recursive: true });
-				for (const [index, feature] of selected.entries()) {
-					send('phase', { step: index + 1, total: selected.length, label: '整理需求 · ' + feature.name });
+				const contractTasks = [];
+				for (const feature of selected) {
 					const source = feature.fact_refs.map((id) => factById.get(id)).filter(Boolean);
 					if (!source.length) continue;
-					for (const batch of chunk(source, 25)) {
-						const cache = path.join(cacheDir, digestOf([feature.feature_id, batch]) + '.json');
-						let raw = await fs.readFile(cache, 'utf8').then(JSON.parse).catch(() => null);
-						const boundCtx = bindingsFor(batch);
-						const contextLines = [
-							boundCtx.controls.length ? '已确认控件参考：' + JSON.stringify(boundCtx.controls) : '',
-							boundCtx.signals.length ? '已确认信号参考（含方向与枚举，不得把反馈当请求）：' + JSON.stringify(boundCtx.signals) : ''
-						].filter(Boolean).join('\n');
-						if (!raw) raw = parseJson(await author(model,
-							'将下面功能「' + feature.name + '」的事实拆成独立、可观察的需求合同（一条合同对应一个独立的前置条件+触发/事件+可观察预期分支；相反初态、不同入口、不同反馈/异常分支拆开，同一触发下的多个同时结果保留在同一合同）。\n'
-							+ '逐一保留来源 fact_refs；条件、预期无法确定时留空，不编造。只用给出的事实与已确认参考。\n'
-							+ '输出 JSON：{"contracts":[{"title":"","trigger":"","condition":"","expected":"","fact_refs":[],"rule_ids":[]}]}。可用测试方法编号：'
-							+ JSON.stringify(methods) + (contextLines ? '\n' + contextLines : '') + '\n' + JSON.stringify(batch), 6000));
-						if (!Array.isArray(raw?.contracts)) throw new Error('未得到有效的合同草稿，重试时会复用已完成批次');
-						const staged = cache + '.' + crypto.randomUUID();
-						await fs.writeFile(staged, JSON.stringify(raw));
-						await fs.rename(staged, cache);
+					for (const batch of chunk(source, 25)) contractTasks.push({ feature, batch });
+				}
+				const genConcurrency = Math.max(1, Math.min(6, Math.round(Number(body.concurrency) || 4)));
+				await runPool(contractTasks, genConcurrency, async ({ feature, batch }, index) => {
+					send('phase', { step: index + 1, total: contractTasks.length, label: '整理需求 · ' + feature.name });
+					const cache = path.join(cacheDir, digestOf([feature.feature_id, batch]) + '.json');
+					let raw = await fs.readFile(cache, 'utf8').then(JSON.parse).catch(() => null);
+					const boundCtx = bindingsFor(batch);
+					const contextLines = [
+						boundCtx.controls.length ? '已确认控件参考：' + JSON.stringify(boundCtx.controls) : '',
+						boundCtx.signals.length ? '已确认信号参考（含方向与枚举，不得把反馈当请求）：' + JSON.stringify(boundCtx.signals) : ''
+					].filter(Boolean).join('\n');
+					if (!raw) raw = parseJson(await author(model,
+						'将下面功能「' + feature.name + '」的事实拆成独立、可观察的需求合同（一条合同对应一个独立的前置条件+触发/事件+可观察预期分支；相反初态、不同入口、不同反馈/异常分支拆开，同一触发下的多个同时结果保留在同一合同）。\n'
+						+ '逐一保留来源 fact_refs；条件、预期无法确定时留空，不编造。只用给出的事实与已确认参考。\n'
+						+ '输出 JSON：{"contracts":[{"title":"","trigger":"","condition":"","expected":"","fact_refs":[],"rule_ids":[]}]}。可用测试方法编号：'
+						+ JSON.stringify(methods) + (contextLines ? '\n' + contextLines : '') + '\n' + JSON.stringify(batch), 6000));
+					if (!Array.isArray(raw?.contracts)) throw new Error('未得到有效的合同草稿，重试时会复用已完成批次');
+					const staged = cache + '.' + crypto.randomUUID();
+					await fs.writeFile(staged, JSON.stringify(raw));
+					await fs.rename(staged, cache);
+					return { feature, batch, raw };
+				}, {
+					shouldStop: () => aborted || isRunPaused(),
+					onResult: ({ feature, batch, raw }) => {
 						const valid = new Set(batch.map((item) => item.fact_id));
 						for (const entry of raw.contracts) {
 							if (!entry?.title || !entry.fact_refs?.length || !Array.isArray(entry.fact_refs) || !entry.fact_refs.every((id) => valid.has(id))) continue;
@@ -2909,8 +3006,9 @@ export function apply(ctx, config) {
 							const duplicate = items.some((prior) => ['feature_id', 'title', 'trigger', 'condition', 'expected'].every((key) => prior[key] === item[key]));
 							if (!duplicate) items.push(item);
 						}
+						send('artifact.updated', { kind: 'contracts', count: items.length - doc.items.length });
 					}
-				}
+				});
 				const unlock = await acquireLock(root, moduleLockKey(projectId));
 				try {
 					assertWritable(projectId);
@@ -3090,10 +3188,13 @@ export function apply(ctx, config) {
 					send('phase', { step: index + 1, total: batches.length, label: `抽取产品事实 ${index + 1}/${batches.length}` });
 					const history = historyFor(batch);
 					const batchContext = contextForBatch(batch);
+					const steerPrompt = formatSteerAndNotify(index + 1);
+					const baseTask = factTask(batch, projectInfo.name, history, batchContext);
+					const taskWithSteer = steerPrompt ? `${baseTask}\n\n${steerPrompt}` : baseTask;
 					const rawText = (config?.factsWorker === true || forceWorker) ? await runWorker({
 						model,
 						system: instructions + skill(STAGE_SKILLS.facts),
-						task: factTask(batch, projectInfo.name, history, batchContext),
+						task: taskWithSteer,
 						tools: ['evidence.search', 'evidence.read', 'signal.lookup', 'design.search', 'design.node', 'history.search'],
 						maxRounds: 3,
 						maxTokens: Number(config?.factsWorkerTokens) || 8000,
@@ -3107,12 +3208,12 @@ export function apply(ctx, config) {
 							if (name === 'signal.lookup' || name.startsWith('design.')) return runTool({ projectId, name, args });
 							throw new Error(`未知工具：${name}`);
 						}
-					}) : await author(model, compose('cts-facts', factTask(batch, projectInfo.name, history, batchContext)));
+					}) : await author(model, compose('cts-facts', taskWithSteer));
 					const parsedFacts = parseJson(rawText);
 					if (!parsedFacts) send('debug', { step: index + 1, rawLen: rawText.length, head: rawText.slice(0, 300), tail: rawText.slice(-200) });
 					return parsedFacts;
 				}, {
-					shouldStop: () => aborted,
+					shouldStop: () => aborted || isRunPaused(),
 					onResult: (parsedFacts) => {
 						const added = mergeFacts(items, parsedFacts, ids, { designEvidenceIds: rawDesignEvidenceIds });
 						const base = items.length;
@@ -3153,21 +3254,27 @@ export function apply(ctx, config) {
 				const priorIds = new Map(current.items.map((item) => [item.name, item.feature_id]));
 				const allocated = new Set(current.items.map((item) => item.feature_id));
 				let serial = Math.max(0, ...current.items.map((item) => Number(/^FTR_(\d+)$/.exec(item.feature_id)?.[1] || 0))) + 1;
-				for (let index = 0; index < batches.length; index += 1) {
+				const genConcurrency = Math.max(1, Math.min(6, Math.round(Number(body.concurrency) || 4)));
+				await runPool(batches, genConcurrency, async (batch, index) => {
 					send('phase', { step: index + 1, total: batches.length, label: `归并功能点 ${index + 1}/${batches.length}` });
-					const rawText = await author(model, featurePrompt(batches[index], projectInfo.name));
-					const added = mergeFeatures(items, parseJson(rawText), factIds);
-					for (const feature of added) {
-						let id = priorIds.get(feature.name);
-						while (!id) {
-							const candidate = prefix + '_' + String(serial++).padStart(3, '0');
-							if (!allocated.has(candidate)) id = candidate;
+					const rawText = await author(model, featurePrompt(batch, projectInfo.name));
+					return parseJson(rawText);
+				}, {
+					shouldStop: () => aborted || isRunPaused(),
+					onResult: (parsed) => {
+						const added = mergeFeatures(items, parsed, factIds);
+						for (const feature of added) {
+							let id = priorIds.get(feature.name);
+							while (!id) {
+								const candidate = prefix + '_' + String(serial++).padStart(3, '0');
+								if (!allocated.has(candidate)) id = candidate;
+							}
+							allocated.add(id);
+							items.push({ ...feature, feature_id: id });
 						}
-						allocated.add(id);
-						items.push({ ...feature, feature_id: id });
+						send('artifact.updated', { kind: 'features', count: items.length });
 					}
-					send('artifact.updated', { kind: 'features', count: items.length });
-				}
+				});
 				const unlock = await acquireLock(root, moduleLockKey(projectId));
 				let saved;
 				try {
@@ -3208,20 +3315,25 @@ export function apply(ctx, config) {
 					insufficient_evidence: eligibility.insufficient_evidence.length
 				});
 				const batches = chunk(eligibleFeatures, 6).slice(0, MAX_BATCHES);
+				const stateFeatures = batches.flat();
 				let items = replaceStates && !redo.size ? [] : current.items.filter((item) => !redo.has(item.feature_id));
-				for (let index = 0; index < batches.length; index += 1) {
-					send('phase', { step: index + 1, total: batches.length, label: `推导状态机 ${index + 1}/${batches.length}` });
-					for (const feature of batches[index]) {
-						const decision = decisions.get(feature.feature_id);
-						const prompt = statePrompt(feature, facts.items, bindings.items);
-						const rawText = await author(model, decision ? prompt + '\n人工确认的触发条件：' + JSON.stringify(decision) : prompt, 3000);
-						const machine = mergeStates(feature, parseJson(rawText), facts.items, bindings.items);
-						if (decision) machine.human_decision = decision;
-						machine.issues = validateState(machine);
+				const genConcurrency = Math.max(1, Math.min(6, Math.round(Number(body.concurrency) || 4)));
+				await runPool(stateFeatures, genConcurrency, async (feature, index) => {
+					send('phase', { step: index + 1, total: stateFeatures.length, label: `推导状态机 ${index + 1}/${stateFeatures.length}` });
+					const decision = decisions.get(feature.feature_id);
+					const prompt = statePrompt(feature, facts.items, bindings.items);
+					const rawText = await author(model, decision ? prompt + '\n人工确认的触发条件：' + JSON.stringify(decision) : prompt, 3000);
+					const machine = mergeStates(feature, parseJson(rawText), facts.items, bindings.items);
+					if (decision) machine.human_decision = decision;
+					machine.issues = validateState(machine);
+					return machine;
+				}, {
+					shouldStop: () => aborted || isRunPaused(),
+					onResult: (machine) => {
 						items.push(machine);
 						send('artifact.updated', { kind: 'states', count: items.length });
 					}
-				}
+				});
 				const priorDiag = (!replaceStates || redo.size) && current.diagnostics ? current.diagnostics : { generated: [], skipped_static: [], insufficient_evidence: [] };
 				const keepPrior = (list) => (Array.isArray(list) ? list : []).filter((entry) => !redo.has(entry.feature_id) && !pending.some((p) => p.feature_id === entry.feature_id));
 				const diagnostics = {
@@ -3364,15 +3476,16 @@ export function apply(ctx, config) {
 					const batchCl = closedLoopForBatch(rawBatch, closedLoopPlan, facts.items);
 					const batch = batchCl.batchFacts;
 					const machines = machinesFor(batch);
-					const skillPrompt = formatDomainSkillPrompt(matchDomainSkills(root, batch.map((f) => f.statement || '').join('\n')));
-					const rawText = await author(model, [pointPrompt(batch, projectInfo.name, machines, pointContextFor(batch, batchCl.cells)), skillPrompt].filter(Boolean).join('\n\n'), 12000);
+					const skillPrompt = formatDomainSkillPrompt(matchDomainSkills(root, batch.map((f) => f.statement || '').join('\n'), { projectId }));
+					const steerPrompt = formatSteerAndNotify(index + 1);
+					const rawText = await author(model, [pointPrompt(batch, projectInfo.name, machines, pointContextFor(batch, batchCl.cells)), skillPrompt, steerPrompt].filter(Boolean).join('\n\n'), 12000);
 					return {
 						parsed: parseJson(rawText),
 						allowedFactIds: batchCl.allowedFactIds,
 						transitionIds: new Set(machines.flatMap((machine) => machine.transitions.map((transition) => transition.transition_id)))
 					};
 				}, {
-					shouldStop: () => aborted,
+					shouldStop: () => aborted || isRunPaused(),
 					onResult: ({ parsed, allowedFactIds, transitionIds }) => {
 						const added = mergePoints(items, parsed, allowedFactIds, { requireEvidence: true, transitionIds });
 						const base = items.length;
@@ -3471,7 +3584,7 @@ export function apply(ctx, config) {
 			const scopedIds = Array.isArray(body.point_ids) && body.point_ids.length
 				? new Set(body.point_ids)
 				: (body.only_failed === true && failedTargetIds.length ? new Set(failedTargetIds) : null);
-			const inScope = scopedIds ? points.items.filter((point) => scopedIds.has(point.point_id)) : points.items;
+			let inScope = scopedIds ? points.items.filter((point) => scopedIds.has(point.point_id)) : points.items;
 			if (Array.isArray(body.point_ids) && body.point_ids.length && inScope.length !== scopedIds.size) throw new Error('选择的测试点不存在');
 			let variant = null;
 			if (body.case_variant) {
@@ -3485,7 +3598,29 @@ export function apply(ctx, config) {
 				}
 				variant = { point_id: requested.point_id, case_role: 'path-' + (position + 1), action: requested.action };
 			}
-			if (frozen && (points.source_ecsm_digest !== frozen.digest || inScope.some((item) => item.review_status !== 'approved'))) {
+			if (frozen && points.source_ecsm_digest !== frozen.digest) {
+				throw new Error('请先按当前冻结模型生成并批准测试点');
+			}
+			if (body.auto_approve_selected === true && Array.isArray(body.point_ids) && body.point_ids.length) {
+				let touched = false;
+				const nextPts = points.items.map((pt) => {
+					if (scopedIds?.has(pt.point_id) && pt.review_status !== 'approved') {
+						touched = true;
+						return { ...pt, review_status: 'approved' };
+					}
+					return pt;
+				});
+				if (touched) {
+					const { items: _oldPts, version: ptsVer, updatedAt: _ptsUpd, digest: _ptsDig, ...ptsMeta } = points;
+					const savedPts = await saveArtifact(root, projectId, 'points', { version: ptsVer, items: nextPts, meta: ptsMeta });
+					points.items = savedPts.items;
+					points.version = savedPts.version;
+					points.digest = savedPts.digest;
+					const updatedById = new Map(savedPts.items.map((pt) => [pt.point_id, pt]));
+					inScope = inScope.map((item) => updatedById.get(item.point_id) || item);
+				}
+			}
+			if (frozen && inScope.some((item) => item.review_status !== 'approved')) {
 				throw new Error('请先按当前冻结模型生成并批准测试点');
 			}
 			const facts = frozen?.inputs.facts || await loadArtifact(root, projectId, 'facts');
@@ -3824,9 +3959,8 @@ export function apply(ctx, config) {
 					const writingPointMap = new Map(writingPoints.map((point) => [point.point_id, point]));
 					const prompt = casePrompt(writingPoints, projectInfo.name, hints);
 					const environment = outline?.items[0]?.environment;
-					const skillPrompt = formatDomainSkillPrompt(matchDomainSkills(root, writingPoints.map((p) => `${p.requirement || ''} ${p.action || ''} ${p.expected || ''}`).join('\n')));
-					const steerNotes = body._job_id ? getJobSteeringNotes(root, projectId, String(body._job_id)) : [];
-					const steerPrompt = steerNotes.length ? '【用户中途纠偏指令（最高优先级）】\n' + steerNotes.map((n) => `- ${n.text}`).join('\n') : '';
+					const skillPrompt = formatDomainSkillPrompt(matchDomainSkills(root, writingPoints.map((p) => `${p.requirement || ''} ${p.action || ''} ${p.expected || ''}`).join('\n'), { projectId }));
+					const steerPrompt = formatSteerAndNotify(index + 1);
 					const caseInput = [
 						prompt,
 						environment ? '本轮环境可观察范围：' + environment + '\n区分可验证项与受限项。' : '',
@@ -3835,10 +3969,17 @@ export function apply(ctx, config) {
 					].filter(Boolean).join('\n\n');
 					const emitImageWarning = (error) => { imageWarning = error.message; };
 					const sliceVisuals = Object.fromEntries(sliceIds.map((id) => [id, visualsByPoint[id]]));
+					const sliceDiags = [];
 					const rawText = await collectCase(model, projectId, instructions + caseInput, sliceVisuals, emitImageWarning);
 					const parsed = parseJson(rawText);
-					if (!parsed) send('batch.parse_failed', { batch: index + 1, chars: String(rawText || '').length, tail: String(rawText || '').slice(-200) });
+					if (!parsed) {
+						send('batch.parse_failed', { batch: index + 1, chars: String(rawText || '').length, tail: String(rawText || '').slice(-200) });
+						sliceDiags.push({ stage: 'parse_failed', point_ids: sliceIds, raw_chars: String(rawText || '').length, parsed_ok: false, tail: String(rawText || '').slice(-200) });
+					}
 					const merged = mergeCasesDetailed(sliceUntouched, parsed, new Set(sliceIds), writingPointMap);
+					if (parsed && merged.added.length === 0 && merged.dropped.length === 0) {
+						sliceDiags.push({ stage: 'empty_output', point_ids: sliceIds, raw_chars: String(rawText || '').length, parsed_ok: true, keys: Object.keys(parsed || {}).slice(0, 8) });
+					}
 					// Step 3: 批内接入 DBC 硬缺陷即时回炉（unknown_message / unknown_signal / value_out_of_range，跳过 deferred）
 					const dbcRejectsByPoint = new Map();
 					if (hintDbc && merged.added.length > 0) {
@@ -3908,46 +4049,62 @@ export function apply(ctx, config) {
 					}
 					merged.added = merged.added.filter((item) => !redoPoints.has(item.point_id) || redo.has(caseVariant(item)));
 					if (variant) merged.added = merged.added.filter((item) => caseVariant(item) === caseVariant(variant));
-					return { sliceAdded: merged.added, sliceDrops: merged.dropped };
+					return { sliceAdded: merged.added, sliceDrops: merged.dropped, sliceDiags };
 				};
-				try {
-					let rawAdded = [];
-					let rawDrops = [];
+				const runWithSplit = async (slice, untouched, depth = 0) => {
+					let sliceAdded = [];
+					let sliceDrops = [];
+					const sliceDiags = [];
 					let sliceError = null;
 					try {
-						const first = await runSlice(batch, initialUntouched);
-						rawAdded = first.sliceAdded;
-						rawDrops = first.sliceDrops;
+						const res = await runSlice(slice, untouched);
+						sliceAdded = res.sliceAdded;
+						sliceDrops = res.sliceDrops;
+						sliceDiags.push(...(res.sliceDiags || []));
 					} catch (err) {
 						sliceError = err;
+						sliceDiags.push({
+							stage: 'exception',
+							depth,
+							point_ids: slice.map((p) => p.point_id),
+							error: err instanceof Error ? err.message : String(err)
+						});
 					}
-					// 通用批次自愈：若整批无可用产出（解析截断或异常）且测试点数 > 2，自动二分拆半重试一次。
-					if ((sliceError || (rawAdded.length === 0 && rawDrops.length === 0)) && batch.length > 2 && !aborted) {
-						const mid = Math.ceil(batch.length / 2);
-						send('phase', { step: index + 1, total: batches.length, label: `展开用例 ${index + 1}/${batches.length}（拆半重试）` });
-						const left = await runSlice(batch.slice(0, mid), initialUntouched).catch(() => ({ sliceAdded: [], sliceDrops: [] }));
-						const right = await runSlice(batch.slice(mid), [...initialUntouched, ...left.sliceAdded]).catch(() => ({ sliceAdded: [], sliceDrops: [] }));
-						rawAdded = [...left.sliceAdded, ...right.sliceAdded];
-						rawDrops = [...left.sliceDrops, ...right.sliceDrops];
-						if (rawAdded.length || rawDrops.length) sliceError = null;
+					// 递归二分自愈（最多 3 层：8→4→2→1），保留每片真实诊断，不再吞错。
+					if ((sliceError || (sliceAdded.length === 0 && sliceDrops.length === 0)) && slice.length > 1 && depth < 3 && !aborted) {
+						const mid = Math.ceil(slice.length / 2);
+						send('phase', { step: index + 1, total: batches.length, label: `展开用例 ${index + 1}/${batches.length}（拆半重试 ${slice.length}→${mid}+${slice.length - mid}）` });
+						const left = await runWithSplit(slice.slice(0, mid), untouched, depth + 1);
+						const right = await runWithSplit(slice.slice(mid), [...untouched, ...left.sliceAdded], depth + 1);
+						sliceAdded = [...left.sliceAdded, ...right.sliceAdded];
+						sliceDrops = [...left.sliceDrops, ...right.sliceDrops];
+						sliceDiags.push(...left.sliceDiags, ...right.sliceDiags);
+						if (sliceAdded.length || sliceDrops.length) sliceError = null;
 					}
-					if (sliceError) throw sliceError;
-					return { batchPoints, rawAdded, rawDrops, hints, visualsByPoint, error: null };
+					return { sliceAdded, sliceDrops, sliceDiags, sliceError };
+				};
+				try {
+					const { sliceAdded: rawAdded, sliceDrops: rawDrops, sliceDiags: diagnostics, sliceError } = await runWithSplit(batch, initialUntouched, 0);
+					if (sliceError && rawAdded.length === 0 && rawDrops.length === 0) {
+						const reason = sliceError instanceof Error ? sliceError.message : String(sliceError);
+						return { batchPoints, rawAdded: [], rawDrops: [], hints, visualsByPoint, diagnostics, error: reason };
+					}
+					return { batchPoints, rawAdded, rawDrops, hints, visualsByPoint, diagnostics, error: null };
 				} catch (error) {
-					return { batchPoints, rawAdded: [], rawDrops: [], hints, visualsByPoint, error: error instanceof Error ? error.message : String(error) };
+					return { batchPoints, rawAdded: [], rawDrops: [], hints, visualsByPoint, diagnostics: [], error: error instanceof Error ? error.message : String(error) };
 				}
 			}, {
-				shouldStop: () => aborted || Boolean(stopped) || (body._job_id && isJobPauseRequested(String(body._job_id))),
-				onResult: async ({ batchPoints, rawAdded, rawDrops, hints, visualsByPoint, error }, index) => {
+				shouldStop: () => aborted || Boolean(stopped) || isRunPaused(),
+				onResult: async ({ batchPoints, rawAdded, rawDrops, hints, visualsByPoint, diagnostics = [], error }, index) => {
 					if (stopped) return;
-					if (body._job_id && isJobPauseRequested(String(body._job_id))) {
+					if (isRunPaused()) {
 						stopped = '任务已暂停';
 						return;
 					}
 					if (error) {
 						failedPoints.push(...batchPoints.map((point_id) => ({ point_id, batch: index + 1, error })));
-						recordBatch(root, projectId, run, { index: index + 1, point_ids: batchPoints, status: 'failed', case_ids: [], error });
-						send('batch.failed', { batch: index + 1, point_ids: batchPoints, error });
+						recordBatch(root, projectId, run, { index: index + 1, point_ids: batchPoints, status: 'failed', case_ids: [], diagnostics, error });
+						send('batch.failed', { batch: index + 1, point_ids: batchPoints, diagnostics, error });
 						return;
 					}
 					const batchDrops = rawDrops;
@@ -3994,15 +4151,34 @@ export function apply(ctx, config) {
 						|| `C-${String(++lastCaseNumber).padStart(4, '0')}` }));
 					const produced = new Set(added.map((item) => item.point_id));
 					const completedVariants = new Set(added.map(caseVariant));
+					const diagForPoint = (pid) => {
+						const matched = diagnostics.filter((d) => Array.isArray(d.point_ids) && d.point_ids.includes(pid));
+						if (!matched.length) return '';
+						const last = matched[matched.length - 1];
+						if (last.stage === 'parse_failed') return `parse_failed(${last.raw_chars} chars)`;
+						if (last.stage === 'exception') return `exception: ${last.error}`;
+						if (last.stage === 'empty_output') return `empty_output(${last.raw_chars} chars)`;
+						return last.stage || '';
+					};
 					const missingInBatch = batchPoints.filter((point_id) => !produced.has(point_id)
-						|| [...redo].some(([key, item]) => item.point_id === point_id && !completedVariants.has(key))).map((point_id) => ({
-						point_id, batch: index + 1,
-						error: batchDrops.filter((drop) => drop.point_id === point_id).map((drop) => drop.reason).join('、') || '模型未返回该测试点的可用用例'
-					}));
+						|| [...redo].some(([key, item]) => item.point_id === point_id && !completedVariants.has(key))).map((point_id) => {
+						const drops = batchDrops.filter((drop) => drop.point_id === point_id);
+						const reasons = [...new Set(drops.map((drop) => drop.reason).filter(Boolean))];
+						const detailMsgs = [...new Set(drops.flatMap((drop) => (drop.issues || []).map((issue) => issue.message || String(issue))).filter(Boolean))].slice(0, 2);
+						const refs = [...new Set(drops.flatMap((drop) => Array.isArray(drop.assertion_refs) ? drop.assertion_refs : []).filter(Boolean))];
+						const dropMsg = reasons.length
+							? `${reasons.join('、')}${detailMsgs.length ? `（${detailMsgs.join('；')}）` : refs.length ? `（${refs.join('、')}）` : ''}`
+							: '';
+						return {
+							point_id, batch: index + 1,
+							error: dropMsg || diagForPoint(point_id) || '模型未返回该测试点的可用用例'
+						};
+					});
 					failedPoints.push(...missingInBatch);
 					if (!added.length) {
-						recordBatch(root, projectId, run, { index: index + 1, point_ids: [], status: 'failed', case_ids: [], failed_points: missingInBatch, error: '模型没有返回可用用例' });
-						send('batch.failed', { batch: index + 1, point_ids: batchPoints, error: '模型没有返回可用用例' });
+						const summaryErr = missingInBatch.map((m) => `${m.point_id}:${m.error}`).slice(0, 3).join('；') || '模型没有返回可用用例';
+						recordBatch(root, projectId, run, { index: index + 1, point_ids: [], status: 'failed', case_ids: [], failed_points: missingInBatch, diagnostics, error: summaryErr });
+						send('batch.failed', { batch: index + 1, point_ids: batchPoints, diagnostics, error: summaryErr });
 						return;
 					}
 					const byVariant = new Map(items.map((item) => [caseVariant(item), item]));
@@ -4017,7 +4193,7 @@ export function apply(ctx, config) {
 						send('batch.aborted', { batch: index + 1, point_ids: batchPoints, error: stopped });
 						return;
 					}
-					recordBatch(root, projectId, run, { index: index + 1, point_ids: [...produced], status: 'ok', case_ids: added.map((item) => item.case_id), failed_points: missingInBatch });
+					recordBatch(root, projectId, run, { index: index + 1, point_ids: [...produced], status: 'ok', case_ids: added.map((item) => item.case_id), failed_points: missingInBatch, diagnostics });
 					if (repair) {
 						const revised = added.find((item) => caseVariant(item) === caseVariant(repair.item));
 						if (revised) {
@@ -4067,6 +4243,7 @@ export function apply(ctx, config) {
 		} catch (error) {
 			send('error', { code: error.code || 'GENERATE_FAILED', message: error instanceof Error ? error.message : String(error) });
 		} finally {
+			activeGenRuns.delete(runId);
 			clearInterval(heartbeat);
 			res.end();
 		}
@@ -4451,13 +4628,13 @@ export function apply(ctx, config) {
 				}
 				case 'chat.save': {
 					const mod = typeof body.module === 'string' && body.module ? body.module : currentModule();
-					if (body.project) await saveModuleChat(root, body.project, mod, body.messages || []);
+					await saveModuleChat(root, body.project || '', mod, body.messages || []);
 					sendJson(res, 200, { ok: true, state: { saved: true } });
 					return;
 				}
 				case 'chat.clear': {
 					const mod = typeof body.module === 'string' && body.module ? body.module : currentModule();
-					if (body.project) await saveModuleChat(root, body.project, mod, []);
+					await saveModuleChat(root, body.project || '', mod, []);
 					sendJson(res, 200, { ok: true, state: { cleared: true } });
 					return;
 				}
@@ -6226,7 +6403,8 @@ export function apply(ctx, config) {
 					return;
 				}
 				case 'assets.trash': {
-					if (body.scope !== 'global') assertWritable(body.project);
+					// 冻结保护的是模块审批产物快照；资产库项目级/全局文档移入可恢复的回收站不受模块冻结阻拦（只读项目仍由 info.readonly 拦截）。
+					if (body.scope === 'module') assertWritable(body.project);
 					const scope = String(body.scope || 'project');
 					const relative = String(body.path || '');
 					if (!relative || relative.includes('..')) throw new Error('非法路径');
@@ -6291,7 +6469,7 @@ export function apply(ctx, config) {
 					return;
 				}
 				case 'assets.restore': {
-					if (body.scope !== 'global') assertWritable(body.project);
+					if (body.scope === 'module') assertWritable(body.project);
 					const scope = String(body.scope || 'project');
 					const relative = String(body.trash || '');
 					if (!relative || relative.includes('..')) throw new Error('非法回收站路径');
@@ -6976,8 +7154,17 @@ export function apply(ctx, config) {
 							|| new Set(body.items.map((item) => item.path)).size !== body.items.length) throw new Error('请选择有效的资料及用途');
 						const mode = body.mode === 'selected' || body.mode === 'all' ? body.mode
 							: (body.items.length ? 'selected' : 'all');
-						state = await withModule(body.module ? resolveModule(await findProject(config, body.project), body.module) : currentModule(), () =>
+						const targetMod = body.module ? resolveModule(await findProject(config, body.project), body.module) : currentModule();
+						const targetInfo = await findProject(config, body.project);
+						state = await withModule(targetMod, () =>
 							saveArtifact(root, body.project, 'source-scope', { ...doc, meta: { ...(doc.meta || {}), mode }, items: body.items.map(({ path, role }) => ({ path, role })) }));
+						if (targetInfo) {
+							for (const item of body.items) {
+								if (!String(item.path || '').startsWith('design/')) {
+									await updateProjectAssetTag(targetInfo, item.path, targetMod, 'add').catch(() => {});
+								}
+							}
+						}
 					}
 					const resolved = await resolveMaterials(body.project, body.module).catch(() => null);
 					sendJson(res, 200, { ok: true, state: { ...state, sources, materials: resolved?.rows || [], counts: resolved?.counts || null,
@@ -8726,6 +8913,10 @@ export function apply(ctx, config) {
 					const states = loadStates(root, body.project);
 					// structureCase 对结构化用例只刷新序号与来源缺口，不会由字符串反推覆盖锚点。
 					for (const item of cases.items) structureCase(item);
+					if (cases.items.length) {
+						const evDoc = await scopedEvidence(body.project).catch(() => ({ items: [] }));
+						attachPrdTaxonomy(cases.items, { points, facts, evidenceItems: evDoc?.items || [] });
+					}
 					const pointQuality = checkPointQuality(points.items, new Set(facts.items.map((item) => item.fact_id)),
 						new Set(states.items.flatMap((machine) => (machine.transitions || []).map((entry) => entry.transition_id))));
 					const frozen = frozenModel(root, body.project);
@@ -8939,8 +9130,58 @@ export function apply(ctx, config) {
 					sendJson(res, 200, { ok: true, state: item });
 					return;
 				}
+				case 'generate.steer': {
+					const runId = String(body.run_id || '');
+					const clean = String(body.note || '').trim();
+					if (!runId || !clean) throw new Error('需要 run_id 与纠偏指令 note');
+					const runState = activeGenRuns.get(runId);
+					if (runState) {
+						runState.steering_notes.push({ text: clean, at: new Date().toISOString() });
+						sendJson(res, 200, { ok: true, state: { run_id: runId, notes: runState.steering_notes } });
+						return;
+					}
+					const job = body.project ? steerJob(root, body.project, runId, clean) : null;
+					sendJson(res, 200, { ok: true, state: { run_id: runId, notes: job?.steering_notes || [] } });
+					return;
+				}
+				case 'generate.pause': {
+					const runId = String(body.run_id || '');
+					const runState = activeGenRuns.get(runId);
+					if (runState) runState.pauseRequested = true;
+					if (body.project && getJob(root, body.project, runId)) {
+						pauseJob(root, body.project, runId);
+					}
+					sendJson(res, 200, { ok: true, state: { run_id: runId, paused: true } });
+					return;
+				}
 				case 'domainSkills.list': {
 					sendJson(res, 200, { ok: true, state: { skills: listDomainSkills(root) } });
+					return;
+				}
+				case 'domainSkills.test': {
+					let dbc = null;
+					if (typeof body.project === 'string' && body.project) {
+						const info = await findProject(config, body.project);
+						const dbcRel = info?.quality?.sources?.dbc || declaredSource('dbc');
+						if (dbcRel) {
+							const dbcFile = path.join(root, 'projects', body.project, dbcRel);
+							if (fsSync.existsSync(dbcFile)) dbc = parseDbc(dbcFile);
+						}
+					}
+					const validation = validateDomainSkill(body.skill, { dbc });
+					sendJson(res, 200, { ok: true, state: validation });
+					return;
+				}
+				case 'domainSkills.toggle': {
+					const updated = toggleDomainSkill(root, body.id, { status: body.status, gray_projects: body.gray_projects });
+					sendJson(res, 200, { ok: true, state: { skill: updated } });
+					return;
+				}
+				case 'domainSkills.previewMatch': {
+					const factsDoc = body.project ? await loadArtifact(root, body.project, 'facts').catch(() => ({ items: [] })) : { items: [] };
+					const corpus = (factsDoc.items || []).map((f) => f.statement || '').join('\n');
+					const matched = matchDomainSkills(root, corpus, { projectId: String(body.project || '') });
+					sendJson(res, 200, { ok: true, state: { matched } });
 					return;
 				}
 				case 'domainSkills.import': {
@@ -8958,18 +9199,29 @@ export function apply(ctx, config) {
 					return;
 				}
 				case 'domainSkills.rollback': {
-					const restored = rollbackDomainSkill(root, body.id);
+					const restored = rollbackDomainSkill(root, body.id, String(body.target_version || ''));
 					sendJson(res, 200, { ok: true, state: { skill: restored } });
 					return;
 				}
 				case 'jobs.enqueue': {
-					const job = enqueueJob(root, body.project, { module: currentModule(), kind: body.kind || 'cases', params: body.params || {} }, async (currentJob, ctrl) => {
-						const payload = { project: body.project, module: currentModule(), kind: currentJob.kind, draft: body.draft ?? false, replace: body.replace ?? false, _job_id: currentJob.job_id, ...(currentJob.params || {}) };
+					const makeJobExecutor = (modId) => async (currentJob, ctrl) => {
+						const payload = { project: body.project, module: modId, kind: currentJob.kind, draft: body.draft ?? false, replace: body.replace ?? false, _job_id: currentJob.job_id, ...(currentJob.params || {}) };
+						let prog = { label: '准备中…', batchDone: 0, batchTotal: 0, produced: 0, failedCount: 0 };
 						const events = await callInternalStream(runGenerate, payload, { ...req.headers }, (ev, d) => {
-							if (ev === 'phase' && d?.label) ctrl.updateProgress(d.label);
+							if (ev === 'phase' && d?.label) {
+								prog = { ...prog, label: d.label, batchDone: d.step || prog.batchDone, batchTotal: d.total || prog.batchTotal };
+								ctrl.updateProgress(prog);
+							} else if (ev === 'artifact.updated' && typeof d?.count === 'number') {
+								prog = { ...prog, produced: d.count };
+								ctrl.updateProgress(prog);
+							} else if (ev === 'batch.failed') {
+								prog = { ...prog, failedCount: prog.failedCount + (Array.isArray(d?.point_ids) ? d.point_ids.length : 1) };
+								ctrl.updateProgress(prog);
+							}
 						});
 						return events.findLast((e) => e.event === 'run.end')?.data || null;
-					});
+					};
+					const job = enqueueJob(root, body.project, { module: currentModule(), kind: body.kind || 'cases', params: body.params || {} }, makeJobExecutor(currentModule()));
 					sendJson(res, 200, { ok: true, state: { job } });
 					return;
 				}
@@ -8982,18 +9234,42 @@ export function apply(ctx, config) {
 					sendJson(res, 200, { ok: true, state: { job: pauseJob(root, body.project, String(body.job_id || '')) } });
 					return;
 				}
-				case 'jobs.steer': {
-					sendJson(res, 200, { ok: true, state: { job: steerJob(root, body.project, String(body.job_id || ''), body.note) } });
+				case 'jobs.cancel': {
+					sendJson(res, 200, { ok: true, state: { job: cancelJob(root, body.project, String(body.job_id || '')) } });
 					return;
 				}
-				case 'jobs.resume': {
-					const job = resumeJob(root, body.project, String(body.job_id || ''), async (currentJob, ctrl) => {
+				case 'jobs.steer': {
+					const jobId = String(body.job_id || '');
+					const job = steerJob(root, body.project, jobId, body.note);
+					const runState = activeGenRuns.get(jobId);
+					if (runState) runState.steering_notes = job.steering_notes || [];
+					sendJson(res, 200, { ok: true, state: { job } });
+					return;
+				}
+				case 'jobs.resume':
+				case 'jobs.retryFailed': {
+					const orig = getJob(root, body.project, String(body.job_id || ''));
+					if (!orig) throw new Error('任务不存在');
+					const makeResumeExecutor = async (currentJob, ctrl) => {
 						const payload = { project: body.project, module: currentJob.module_id, kind: currentJob.kind, draft: false, replace: false, only_failed: true, _job_id: currentJob.job_id, ...(currentJob.params || {}) };
+						let prog = { label: '从断点续跑中…', batchDone: 0, batchTotal: 0, produced: 0, failedCount: 0 };
 						const events = await callInternalStream(runGenerate, payload, { ...req.headers }, (ev, d) => {
-							if (ev === 'phase' && d?.label) ctrl.updateProgress(d.label);
+							if (ev === 'phase' && d?.label) {
+								prog = { ...prog, label: d.label, batchDone: d.step || prog.batchDone, batchTotal: d.total || prog.batchTotal };
+								ctrl.updateProgress(prog);
+							} else if (ev === 'artifact.updated' && typeof d?.count === 'number') {
+								prog = { ...prog, produced: d.count };
+								ctrl.updateProgress(prog);
+							} else if (ev === 'batch.failed') {
+								prog = { ...prog, failedCount: prog.failedCount + (Array.isArray(d?.point_ids) ? d.point_ids.length : 1) };
+								ctrl.updateProgress(prog);
+							}
 						});
 						return events.findLast((e) => e.event === 'run.end')?.data || null;
-					});
+					};
+					const job = body.action === 'jobs.retryFailed' && orig.status === 'completed'
+						? enqueueJob(root, body.project, { module: orig.module_id, kind: orig.kind, params: { ...(orig.params || {}), only_failed: true } }, makeResumeExecutor)
+						: resumeJob(root, body.project, String(body.job_id || ''), makeResumeExecutor);
 					sendJson(res, 200, { ok: true, state: { job } });
 					return;
 				}

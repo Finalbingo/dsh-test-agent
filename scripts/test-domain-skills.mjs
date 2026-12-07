@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { validateDomainSkill, importDomainSkill, listDomainSkills, rollbackDomainSkill, matchDomainSkills, formatDomainSkillPrompt } from '../domain-skills.js';
+import { validateDomainSkill, importDomainSkill, listDomainSkills, rollbackDomainSkill, toggleDomainSkill, matchDomainSkills, formatDomainSkillPrompt } from '../domain-skills.js';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cts-domain-skills-'));
 
@@ -56,7 +56,24 @@ try {
 	rollbackDomainSkill(tmp, 'generic_toggle_skill');
 	assert.equal(listDomainSkills(tmp)[0].version, '1.0.0');
 
-	// 4. 声明式按需匹配与提示词注入
+	// 4. 声明式按需匹配与提示词注入 + 灰度/停用/多版本回滚
+	const valRes = validateDomainSkill(pkgV1);
+	assert.equal(valRes.exampleResults?.length, 1);
+	assert.equal(valRes.exampleResults[0].ok, true);
+
+	importDomainSkill(tmp, { ...pkgV1, version: '3.0.0', rules: ['v3 规则'] });
+	assert.equal(listDomainSkills(tmp)[0].history?.length >= 2, true);
+	rollbackDomainSkill(tmp, 'generic_toggle_skill', '1.0.0');
+	assert.equal(listDomainSkills(tmp)[0].version, '1.0.0');
+
+	toggleDomainSkill(tmp, 'generic_toggle_skill', { status: 'gray', gray_projects: ['P-ALPHA'] });
+	assert.equal(matchDomainSkills(tmp, '点击功能开关', { projectId: 'P-ALPHA' }).length, 1);
+	assert.equal(matchDomainSkills(tmp, '点击功能开关', { projectId: 'P-BETA' }).length, 0);
+
+	toggleDomainSkill(tmp, 'generic_toggle_skill', { status: 'disabled' });
+	assert.equal(matchDomainSkills(tmp, '点击功能开关', { projectId: 'P-ALPHA' }).length, 0);
+
+	toggleDomainSkill(tmp, 'generic_toggle_skill', { status: 'active' });
 	const matched = matchDomainSkills(tmp, '点击功能开关');
 	assert.equal(matched.length, 1);
 	assert.ok(formatDomainSkillPrompt(matched).includes('generic_toggle_skill@1.0.0'));

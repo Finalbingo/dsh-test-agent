@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { enqueueJob, getJob, listJobs, pauseJob, steerJob, resumeJob } from '../job-runner.js';
+import { enqueueJob, getJob, listJobs, pauseJob, cancelJob, steerJob, resumeJob } from '../job-runner.js';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cts-job-runner-'));
 
@@ -36,6 +36,29 @@ try {
 	const done = getJob(tmp, 'P-JOB', job.job_id);
 	assert.equal(done.status, 'completed');
 	assert.equal(listJobs(tmp, 'P-JOB').length, 1);
+
+	// 验证同项目 FIFO 串行排队与 cancelJob
+	const order = [];
+	const j1 = enqueueJob(tmp, 'P-FIFO', { module: 'M-1', kind: 'cases' }, async () => {
+		order.push('j1-start');
+		await new Promise((r) => setTimeout(r, 40));
+		order.push('j1-end');
+		return { ok: 1 };
+	});
+	const j2 = enqueueJob(tmp, 'P-FIFO', { module: 'M-1', kind: 'cases' }, async () => {
+		order.push('j2-start');
+		return { ok: 2 };
+	});
+	const j3 = enqueueJob(tmp, 'P-FIFO', { module: 'M-1', kind: 'cases' }, async () => {
+		order.push('j3-start');
+		return { ok: 3 };
+	});
+	cancelJob(tmp, 'P-FIFO', j3.job_id);
+	assert.equal(getJob(tmp, 'P-FIFO', j3.job_id).status, 'cancelled');
+	await new Promise((r) => setTimeout(r, 120));
+	assert.deepEqual(order, ['j1-start', 'j1-end', 'j2-start'], '同项目应严格 FIFO 排队且已取消任务不执行');
+	assert.equal(getJob(tmp, 'P-FIFO', j1.job_id).status, 'completed');
+	assert.equal(getJob(tmp, 'P-FIFO', j2.job_id).status, 'completed');
 
 	console.log('test-job-runner ok');
 } finally {

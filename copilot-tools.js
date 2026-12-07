@@ -183,10 +183,11 @@ export async function popLatestCopilotSnapshot(root, projectId, moduleId) {
 	return parsed;
 }
 
-/** 模块级对话历史读取 */
+/** 模块级/全局对话历史读取 */
 export async function loadModuleChat(root, projectId, moduleId) {
-	if (!projectId) return { messages: [] };
-	const file = path.join(moduleDataDir(root, projectId, moduleId), 'copilot-chat.json');
+	const file = projectId
+		? path.join(moduleDataDir(root, projectId, moduleId), 'copilot-chat.json')
+		: path.join(root, 'global-copilot-chat.json');
 	try {
 		const parsed = JSON.parse(await fs.readFile(file, 'utf8'));
 		return {
@@ -198,10 +199,10 @@ export async function loadModuleChat(root, projectId, moduleId) {
 	}
 }
 
-/** 模块级对话历史持久化 */
+/** 模块级/全局对话历史持久化 */
 export async function saveModuleChat(root, projectId, moduleId, messages) {
-	if (!projectId) return;
-	const dir = moduleDataDir(root, projectId, moduleId);
+	const dir = projectId ? moduleDataDir(root, projectId, moduleId) : root;
+	const file = projectId ? path.join(dir, 'copilot-chat.json') : path.join(root, 'global-copilot-chat.json');
 	await fs.mkdir(dir, { recursive: true });
 	const trimmed = (Array.isArray(messages) ? messages : []).slice(-MAX_CHAT_MESSAGES).map((m) => ({
 		id: m.id,
@@ -221,7 +222,7 @@ export async function saveModuleChat(root, projectId, moduleId, messages) {
 		...(m.undo ? { undo: m.undo } : {}),
 		...(m.download ? { download: m.download } : {})
 	}));
-	await fs.writeFile(path.join(dir, 'copilot-chat.json'), JSON.stringify({
+	await fs.writeFile(file, JSON.stringify({
 		updatedAt: new Date().toISOString(),
 		messages: trimmed
 	}, null, 2), 'utf8');
