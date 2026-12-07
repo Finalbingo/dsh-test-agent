@@ -63,11 +63,7 @@ export function editContract(existing, patch, features, facts, evidence, approve
 		recovery: field('recovery'),
 		status: 'draft'
 	};
-	const missingFields = [
-		['trigger', '触发动作'],
-		['condition', '前置条件'],
-		['expected', '可观察预期']
-	].filter(([key]) => !contract[key]).map(([, label]) => label);
+	const missingFields = !contract.expected ? ['可观察预期'] : [];
 	// 草稿缺字段不是无声的：列表和确认动作都要点名缺哪一项。
 	contract.missing_fields = missingFields;
 	if (!contract.title) throw new Error('请输入合同名称');

@@ -13,7 +13,6 @@ export function TestingStep() {
 	const tab = ['outline', 'points', 'cases'].includes(subTab) ? subTab : 'cases';
 	const [art, setArt] = React.useState(null);
 	const [outlineView, setOutlineView] = React.useState(null);
-	const [outlineBudget, setOutlineBudget] = React.useState(200);
 	const [selectedOutlineFeatures, setSelectedOutlineFeatures] = React.useState(null);
 	const [outlineScopeOpen, setOutlineScopeOpen] = React.useState(false);
 	const [outlineScopeQuery, setOutlineScopeQuery] = React.useState('');
@@ -53,9 +52,6 @@ export function TestingStep() {
 			setArt(res);
 			setOutlineView(ovRes);
 			loadedRef.current = true;
-			if (ovRes?.outline?.budget != null) {
-				setOutlineBudget(Number(ovRes.outline.budget) || 200);
-			}
 			setActiveItem((prev) => {
 				if (!prev) return null;
 				const id = prev.case_id || prev.point_id;
@@ -203,14 +199,13 @@ export function TestingStep() {
 				return;
 			}
 			const modelDigest = viewRes?.model_digest || wbRes?.basis?.model_digest || '';
-			const budget = Math.max(0, Math.min(10000, Math.trunc(Number(outlineBudget) || 200)));
 			await apiCall('outline.save', {
 				project: projectId,
 				module: moduleId,
 				version: viewRes?.version ?? 0,
 				model_digest: modelDigest,
 				scope,
-				budget
+				budget: 10000
 			});
 			await loadAll();
 			await refreshWorkbench();
@@ -1027,13 +1022,7 @@ export function TestingStep() {
 						eligibleFeatures.length > 0 ? h('button', {
 							type: 'button', className: 'cts-btn sm',
 							onClick: () => setOutlineScopeOpen((v) => !v)
-						}, `功能范围：${activeOutlineScope.length}/${eligibleFeatures.length}${outlineScopeOpen ? ' ▲' : ' ▼'}`) : null,
-						h('label', { style: { color: 'var(--ink-secondary)' } }, '组合预算 (0-10000)'),
-						h('input', {
-							type: 'number', min: 0, max: 10000, className: 'cts-input font-mono tnum',
-							style: { width: 100 }, value: outlineBudget,
-							onChange: (e) => setOutlineBudget(e.target.value)
-						})
+						}, `功能范围：${activeOutlineScope.length}/${eligibleFeatures.length}${outlineScopeOpen ? ' ▲' : ' ▼'}`) : null
 					),
 					renderOutlineScopePanel(),
 					h(EmptyState, {
@@ -1057,12 +1046,6 @@ export function TestingStep() {
 								type: 'button', className: 'cts-btn sm',
 								onClick: () => setOutlineScopeOpen((v) => !v)
 							}, `功能范围：${activeOutlineScope.length}/${eligibleFeatures.length}${outlineScopeOpen ? ' ▲' : ' ▼'}`) : null,
-							h('label', { style: { fontSize: 12, color: 'var(--ink-secondary)' } }, '预算'),
-							h('input', {
-								type: 'number', min: 0, max: 10000, className: 'cts-input font-mono tnum',
-								style: { width: 88 }, value: outlineBudget,
-								onChange: (e) => setOutlineBudget(e.target.value)
-							}),
 							h('button', { type: 'button', className: 'cts-btn sm', disabled: !canEdit || busy === 'outline', onClick: handleBuildOutline }, '基于最新基线刷新大纲'),
 							outline.status !== 'approved' ? h('button', { type: 'button', className: 'cts-btn primary sm', disabled: !canEdit || busy === 'outline', onClick: handleApproveOutline }, '批准大纲并进入测试点') : null
 						)

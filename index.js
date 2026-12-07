@@ -7600,7 +7600,7 @@ export function apply(ctx, config) {
 						if (item.status === 'approved') continue;
 						const conflict = conflicts.items.find((entry) => entry.status === 'open' && entry.contract_id === item.contract_id);
 						if (conflict) { blocked.push({ id: item.contract_id, title: item.title, error: '存在未处理的冲突：' + (conflict.message || conflict.conflict_id || '') }); continue; }
-						const missing = [!item.trigger && '触发动作', !item.condition && '前置条件', !item.expected && '可观察预期'].filter(Boolean);
+						const missing = [!item.expected && '可观察预期'].filter(Boolean);
 						if (missing.length) { blocked.push({ id: item.contract_id, title: item.title, error: '缺字段：' + missing.join('、') }); continue; }
 						try {
 							doc.items[index] = editContract(item, { ...item }, features.items, facts.items, evidence?.items || [], true, states.items);

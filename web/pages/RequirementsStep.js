@@ -5,12 +5,7 @@ import { KpiStrip, EmptyState } from '../components/ui.js';
 const PAGE_SIZE = 80;
 
 function missingContractFields(c) {
-	if (Array.isArray(c?.missing_fields) && c.missing_fields.length) return c.missing_fields;
-	return [
-		!String(c?.trigger || '').trim() && '触发动作',
-		!String(c?.condition || '').trim() && '前置条件',
-		!String(c?.expected || '').trim() && '可观察预期'
-	].filter(Boolean);
+	return !String(c?.expected || '').trim() ? ['可观察预期'] : [];
 }
 
 export function RequirementsStep() {
