@@ -15,7 +15,7 @@ function isDesignAsset(asset) {
 }
 
 function isSignalAsset(asset) {
-	return Boolean(asset && !isDesignAsset(asset) && (
+	return Boolean(asset && !isDesignAsset(asset) && !/\.(pdf|docx?|md|markdown|txt)$/i.test(String(asset.name || '')) && (
 		asset.dir === 'signals' ||
 		/信号|矩阵|dbc|协议/i.test(String(asset.kind || '')) ||
 		/\.(xlsx|dbc|arxml|ldf)$/i.test(String(asset.name || ''))

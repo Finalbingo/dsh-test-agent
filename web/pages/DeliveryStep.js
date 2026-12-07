@@ -15,6 +15,7 @@ export function DeliveryStep() {
 	const [summaryInfo, setSummaryInfo] = React.useState(null);
 	const [downloads, setDownloads] = React.useState([]);
 	const [exportMeta, setExportMeta] = React.useState(null);
+	const [selectedPkgId, setSelectedPkgId] = React.useState('');
 	const [loading, setLoading] = React.useState(false);
 	const [busy, setBusy] = React.useState('');
 
@@ -248,8 +249,7 @@ export function DeliveryStep() {
 								key: idx,
 								className: 'cts-btn sm primary',
 								href: d.url || downloadUrl({ project: projectId, file: d.file || d.path }),
-								target: '_blank',
-								rel: 'noopener'
+								download: d.name || ''
 							}, `下载 ${d.label || d.key || d.format || d.name || '文件'}`))
 						)
 					) : null,
@@ -266,34 +266,58 @@ export function DeliveryStep() {
 					) : null,
 
 					// 历史冻结版本记录
-					orderedPkgs.length ? h('div', { id: 'cts-delivery-packages', className: 'cts-table-wrap' },
-						h('table', { className: 'cts-table' },
-							h('thead', null, h('tr', null,
-								h('th', null, '交付包 ID'),
-								h('th', null, '版本'),
-								h('th', null, '需求基线'),
-								h('th', null, '产物快照'),
-								h('th', null, '备注'),
-								h('th', null, '状态'),
-								h('th', null, '冻结时间')
-							)),
-							h('tbody', null,
-								orderedPkgs.map((pkg) => {
-									const snap = pkg.artifacts || {};
-									const snapText = ['facts', 'points', 'cases'].filter((k) => snap[k]).map((k) => `${k}:${snap[k].count ?? 0}`).join(' · ');
-									return h('tr', { key: pkg.package_id },
-										h('td', { className: 'font-mono' }, pkg.package_id),
-										h('td', { className: 'font-mono tnum' }, `v${pkg.version}`),
-										h('td', { className: 'font-mono tnum' }, pkg.ecsm?.version ? `v${pkg.ecsm.version}` : '—'),
-										h('td', { className: 'font-mono tnum', style: { fontSize: 11.5, color: 'var(--ink-secondary)' } }, snapText || '—'),
-										h('td', { style: { fontSize: 12, color: 'var(--ink-secondary)' } }, pkg.note || '—'),
-										h('td', null, h('span', { className: `cts-badge ${pkg.status === 'frozen' ? 'pass' : 'warn'}` }, pkg.status)),
-										h('td', { className: 'font-mono tnum', style: { color: 'var(--ink-secondary)' } }, pkg.frozen_at || '—')
-									);
-								})
-							)
-						)
-					) : null
+					orderedPkgs.length ? (() => {
+						const activePkg = orderedPkgs.find((p) => p.package_id === selectedPkgId) || null;
+						return h('div', { id: 'cts-delivery-packages', style: { display: 'flex', flexDirection: 'column', gap: 12 } },
+							h('div', { className: 'cts-table-wrap' },
+								h('table', { className: 'cts-table' },
+									h('thead', null, h('tr', null,
+										h('th', null, '交付包 ID'),
+										h('th', null, '版本'),
+										h('th', null, '需求基线'),
+										h('th', null, '产物快照'),
+										h('th', null, '备注'),
+										h('th', null, '状态'),
+										h('th', null, '冻结时间')
+									)),
+									h('tbody', null,
+										orderedPkgs.map((pkg) => {
+											const snap = pkg.artifacts || {};
+											const snapText = ['facts', 'points', 'cases'].filter((k) => snap[k]).map((k) => `${k}:${snap[k].count ?? 0}`).join(' · ');
+											const isSel = selectedPkgId === pkg.package_id;
+											return h('tr', {
+												key: pkg.package_id,
+												className: isSel ? 'selected' : '',
+												onClick: () => setSelectedPkgId(isSel ? '' : pkg.package_id)
+											},
+												h('td', { className: 'font-mono' }, pkg.package_id),
+												h('td', { className: 'font-mono tnum' }, `v${pkg.version}`),
+												h('td', { className: 'font-mono tnum' }, pkg.ecsm?.version ? `v${pkg.ecsm.version}` : '—'),
+												h('td', { className: 'font-mono tnum', style: { fontSize: 11.5, color: 'var(--ink-secondary)' } }, snapText || '—'),
+												h('td', { style: { fontSize: 12, color: 'var(--ink-secondary)' } }, pkg.note || '—'),
+												h('td', null, h('span', { className: `cts-badge ${pkg.status === 'frozen' ? 'pass' : 'warn'}` }, pkg.status)),
+												h('td', { className: 'font-mono tnum', style: { color: 'var(--ink-secondary)' } }, pkg.frozen_at || '—')
+											);
+										})
+									)
+								)
+							),
+							activePkg ? h('div', { className: 'cts-panel', style: { padding: 14, display: 'flex', flexDirection: 'column', gap: 8 } },
+								h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 } },
+									h('span', { style: { fontWeight: 600, fontSize: 13 } }, `交付包快照明细 · ${activePkg.package_id} (v${activePkg.version})`),
+									h('button', { type: 'button', className: 'cts-btn sm', onClick: () => setSelectedPkgId('') }, '收起')
+								),
+								h('div', { className: 'font-mono tnum', style: { fontSize: 11.5, color: 'var(--ink-secondary)' } },
+									`状态：${activePkg.status} · 需求基线：${activePkg.ecsm?.version ? `v${activePkg.ecsm.version}` : '—'} · 冻结时间：${activePkg.frozen_at || '—'}${activePkg.note ? ` · 备注：${activePkg.note}` : ''}`
+								),
+								activePkg.artifacts ? h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
+									Object.entries(activePkg.artifacts).map(([k, v]) => h('span', { key: k, className: 'cts-badge font-mono tnum' },
+										`${k}: ${v?.count ?? 0}${v?.digest ? ` (${String(v.digest).slice(0, 8)})` : ''}`
+									))
+								) : null
+							) : null
+						);
+					})() : null
 				)
 		)
 	);

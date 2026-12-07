@@ -1219,9 +1219,19 @@ export function TestingStep() {
 									activeItem ? (tab === 'points' ? activeItem.point_id : activeItem.case_id) : '完整详情检视器'
 								),
 								activeItem && canEdit ? h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
-									h('button', { type: 'button', className: 'cts-btn sm', onClick: () => editingId ? setEditingId('') : startEdit(activeItem) },
-										editingId ? '取消编辑' : '编辑'
-									),
+									h('button', {
+										type: 'button',
+										className: 'cts-btn sm',
+										onClick: (e) => {
+											e.stopPropagation();
+											if (editingId) {
+												setEditingId('');
+												setDraft({});
+											} else {
+												startEdit(activeItem);
+											}
+										}
+									}, editingId ? '取消编辑' : '编辑'),
 									h('button', { type: 'button', className: 'cts-btn sm', disabled: busy.startsWith('regen-'), onClick: () => handleRegenerate(tab, tab === 'points' ? activeItem.point_id : activeItem.case_id) }, '重写'),
 									h('button', { type: 'button', className: 'cts-btn sm primary', disabled: busy === (tab === 'points' ? activeItem.point_id : activeItem.case_id), onClick: () => handleDecision(tab, tab === 'points' ? activeItem.point_id : activeItem.case_id, 'approve') }, tab === 'cases' ? '评审并批准' : '批准')
 								) : null

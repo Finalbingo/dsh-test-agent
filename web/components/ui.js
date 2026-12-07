@@ -145,8 +145,8 @@ export function BlockerBanner() {
 
 	const first = blockers[0];
 	const tone = first && /FAIL|MISSING|BLOCKED/.test(first.code) ? 'fail' : blockers.length ? '' : 'accent';
-	const targetObj = first?.target || next?.target || {};
-	const targetRoute = phaseToRoute(targetObj.view || targetObj.tab || workbench.phase);
+	const nextTarget = next?.target || first?.target || {};
+	const nextRoute = phaseToRoute(nextTarget.view || nextTarget.tab || workbench.phase);
 
 	return h('div', { className: `cts-blocker ${tone}` },
 		h('div', { className: 'cts-blocker-inner' },
@@ -165,8 +165,8 @@ export function BlockerBanner() {
 				type: 'button',
 				className: 'cts-btn sm primary',
 				onClick: () => {
-					const dest = targetRoute || 'materials';
-					const tab = targetObj.tab || '';
+					const dest = nextRoute || 'materials';
+					const tab = nextTarget.tab || '';
 					if (dest === route && dest === 'delivery') {
 						document.getElementById('cts-delivery-packages')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 						return;

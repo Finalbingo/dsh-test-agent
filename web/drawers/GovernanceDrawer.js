@@ -58,8 +58,12 @@ function aggregateRuns(rawItems) {
 
 export function GovernanceDrawer() {
 	const {
-		projectId, moduleId, currentProject, drawer, setDrawer, notify, loadProjects
+		projectId, moduleId, currentProject, route, drawer, setDrawer, notify, loadProjects
 	} = useWorkspace();
+
+	const inModule = Boolean(projectId && !['projects', 'assets'].includes(route));
+	const activeProjectId = inModule ? projectId : '';
+	const activeProject = inModule ? currentProject : null;
 
 	const open = drawer === 'governance';
 	const [tab, setTab] = React.useState('activity'); // activity | settings | skills
@@ -112,8 +116,8 @@ export function GovernanceDrawer() {
 		setBusy(append ? 'more' : 'refresh');
 		try {
 			const res = await apiCall('activity.list', {
-				project: projectId || undefined,
-				module: moduleId || undefined,
+				project: activeProjectId || undefined,
+				module: activeProjectId ? (moduleId || undefined) : undefined,
 				cursor
 			});
 			const rows = toArray(res?.items);
@@ -168,7 +172,7 @@ export function GovernanceDrawer() {
 	return h(SideDrawer, {
 		open,
 		title: '活动日志与平台设置',
-		subtitle: projectId ? `${currentProject?.name || projectId}` : '全局工作台',
+		subtitle: activeProjectId ? `${activeProject?.name || activeProjectId}` : '全局工作台',
 		onClose: () => setDrawer(null)
 	},
 		h('div', { style: { display: 'flex', flexDirection: 'column', gap: 14 } },
@@ -281,13 +285,13 @@ export function GovernanceDrawer() {
 					}, busy === 'saveLlm' ? '保存中…' : '保存模型配置')
 				) : null,
 				h('div', { className: 'cts-panel', style: { padding: 14, display: 'flex', flexDirection: 'column', gap: 10 } },
-					!currentProject ? h('div', { style: { color: 'var(--ink-secondary)' } }, '请先选择一个项目')
+					!activeProject ? h('div', { style: { color: 'var(--ink-secondary)', fontSize: 12.5 } }, '当前处于全局工作台视图；进入具体项目模块后可在此查看或识别项目质量配置。')
 						: h(React.Fragment, null,
-							h('div', { style: { fontWeight: 600 } }, currentProject.name),
+							h('div', { style: { fontWeight: 600 } }, activeProject.name),
 							h('pre', { className: 'font-mono', style: { margin: 0, fontSize: 11, background: 'var(--bg-canvas)', padding: 10, border: '1px solid var(--border-hair)', overflowX: 'auto' } },
-								JSON.stringify(currentProject.quality || {}, null, 2)
+								JSON.stringify(activeProject.quality || {}, null, 2)
 							),
-							h('button', { type: 'button', className: 'cts-btn primary sm', disabled: busy === 'autoConfig' || currentProject.readonly, onClick: handleAutoConfig },
+							h('button', { type: 'button', className: 'cts-btn primary sm', disabled: busy === 'autoConfig' || activeProject.readonly, onClick: handleAutoConfig },
 								busy === 'autoConfig' ? '识别中…' : '自动识别项目质量配置'
 							)
 						)

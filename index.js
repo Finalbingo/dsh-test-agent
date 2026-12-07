@@ -9342,7 +9342,8 @@ export function apply(ctx, config) {
 				res.statusCode = 200;
 				res.setHeader('content-type', mime);
 				if (url.searchParams.get('inline') !== '1') {
-					res.setHeader('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`);
+					const fallback = filename.replace(/[^\x20-\x7E]/g, '_') || 'export';
+					res.setHeader('content-disposition', `attachment; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(filename)}`);
 				}
 				res.setHeader('cache-control', 'no-store');
 				res.end(buffer);

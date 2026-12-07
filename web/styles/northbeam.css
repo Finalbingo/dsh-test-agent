@@ -376,7 +376,7 @@
 .cts-main {
   max-width: 1440px;
   margin: 0 auto;
-  padding: 24px 28px 64px;
+  padding: 24px 28px 88px;
 }
 
 .cts-section-head {
@@ -438,7 +438,7 @@
 }
 
 .cts-inspector-body {
-  padding: 16px;
+  padding: 16px 16px 84px;
   overflow-y: auto;
   overflow-x: hidden;
   min-width: 0;

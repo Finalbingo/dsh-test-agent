@@ -341,6 +341,8 @@ export function DesignTreeViewer({ projectId, moduleId = '', sourceId = '', sour
 						key: hit.entity_id || idx,
 						type: 'button',
 						className: 'cts-btn sm',
+						title: hit.name || nodeId,
+						style: { maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'inline-block' },
 						onClick: () => selectNode(hit.logical_file_id, { id: nodeId, name: hit.name || nodeId, type: hit.type || 'FRAME' })
 					}, hit.name || nodeId);
 				})

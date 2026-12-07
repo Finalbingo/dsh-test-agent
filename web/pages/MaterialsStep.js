@@ -160,6 +160,10 @@ export function MaterialsStep() {
 		const items = rows
 			.filter((r) => (r.path === row.path ? !r.selected : r.selected))
 			.map((r) => ({ path: r.path, role: r.role || inferRole(r.path) }));
+		if (!items.length) {
+			notify('至少保留 1 份本轮资料；如需替换请先勾选其他资料', 'warn');
+			return;
+		}
 		setBusy(row.path);
 		try {
 			await apiCall('sources.save', { project: projectId, module: moduleId, version: scopeVersion, items, mode: 'selected' });
