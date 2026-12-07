@@ -1063,6 +1063,13 @@ export function applyPatch(document, id, patch, kind) {
 		next[key] = value;
 	}
 	if (patch.review_status === undefined) next.review_status = 'candidate';
+	if (kind === 'cases' && Array.isArray(patch.steps) && patch.step_items === undefined && Array.isArray(next.step_items)) {
+		const prevSteps = next.step_items;
+		next.step_items = patch.steps.map((line, idx) => {
+			const prev = prevSteps[idx];
+			return prev ? { ...prev, text: String(line || '').trim() } : { id: `S${idx + 1}`, role: 'action', text: String(line || '').trim() };
+		});
+	}
 	if (kind === 'cases' && structuredFields.some((key) => patch[key] !== undefined)) {
 		next.structured = true;
 		renderLegacyFields(next, next, null);

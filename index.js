@@ -1080,6 +1080,13 @@ export function apply(ctx, config) {
 						if (k === 'id' || k === idKey || k === 'patch') continue;
 						existing[k] = v;
 					}
+					if (kind === 'cases' && Array.isArray(patch.steps) && patch.step_items === undefined && Array.isArray(existing.step_items)) {
+						const prevSteps = existing.step_items;
+						existing.step_items = patch.steps.map((line, idx) => {
+							const prev = prevSteps[idx];
+							return prev ? { ...prev, text: String(line || '').trim() } : { id: `S${idx + 1}`, role: 'action', text: String(line || '').trim() };
+						});
+					}
 					if (kind === 'cases') structureCase(existing);
 					changed.push(targetId);
 				}
@@ -1106,7 +1113,8 @@ export function apply(ctx, config) {
 					changed.push(newId);
 				}
 			}
-			await withModule(moduleId, () => saveArtifact(root, projectId, kind, doc));
+			const { items: _i, version: _v, updatedAt: _u, digest: _d, ...meta } = doc;
+			await withModule(moduleId, () => saveArtifact(root, projectId, kind, { version: _v, items: doc.items, meta }));
 			return { _mutated: true, _undo: undo, kind, op, changed_count: changed.length, changed_ids: changed };
 		}
 		if (name === 'artifact.batch_status') {
@@ -5602,7 +5610,15 @@ export function apply(ctx, config) {
 							const saved = await saveArtifact(root, body.project, kind, { version: curVer, items, meta });
 							version = saved.version;
 						}
-						sendJson(res, 200, { ok: true, state: { approved, blocked, version } });
+						sendJson(res, 200, {
+							ok: true,
+							state: {
+								approved: status === 'approved' ? approved : [],
+								rejected: status === 'rejected' ? approved : [],
+								blocked,
+								version
+							}
+						});
 					} finally {
 						await release();
 					}
