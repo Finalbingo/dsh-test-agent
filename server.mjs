@@ -149,7 +149,7 @@ function createOpenAiCompatibleLlm() {
 		async resolveModelInfo() {
 			return { inputModalities: ['text', 'image'] };
 		},
-		async *stream({ model, messages, maxTokens = 6000 }) {
+		async *stream({ model, messages, maxTokens = 6000, reasoningEffort }) {
 			const cfg = loadLlmConfig();
 			if (!cfg.apiKey) {
 				yield {
@@ -159,19 +159,24 @@ function createOpenAiCompatibleLlm() {
 				return;
 			}
 			const endpoint = `${cfg.baseUrl}/chat/completions`;
-			const res = await fetch(endpoint, {
+			const baseBody = {
+				model: model || cfg.model || DEFAULT_MODEL,
+				messages: toOpenAiMessages(messages),
+				max_tokens: maxTokens,
+				stream: true
+			};
+			const sendReq = (extra = {}) => fetch(endpoint, {
 				method: 'POST',
 				headers: {
 					'content-type': 'application/json',
 					authorization: `Bearer ${cfg.apiKey}`
 				},
-				body: JSON.stringify({
-					model: model || cfg.model || DEFAULT_MODEL,
-					messages: toOpenAiMessages(messages),
-					max_tokens: maxTokens,
-					stream: true
-				})
+				body: JSON.stringify({ ...baseBody, ...extra })
 			});
+			let res = await sendReq(reasoningEffort === 'off' ? { thinking: { type: 'disabled' } } : {});
+			if (res.status === 400 && reasoningEffort === 'off') {
+				res = await sendReq({});
+			}
 			if (!res.ok || !res.body) {
 				const errBody = await res.text().catch(() => '');
 				yield {
