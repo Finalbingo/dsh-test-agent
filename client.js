@@ -6292,20 +6292,27 @@ function JobsDrawer() {
 				: jobs.slice().reverse().map((job) => {
 					const prog = job.progress;
 					const failedCount = prog?.failedCount ?? job.result?.failed_ids?.length ?? 0;
+					const stoppedReason = job.error || job.result?.stopped || '';
+					const pendingCount = Number(job.result?.missing || job.result?.pending_ids?.length || 0);
+					const interrupted = job.status === 'completed' && Boolean(stoppedReason);
+					const badgeTone = interrupted ? 'warn' : (job.status === 'completed' ? 'pass' : job.status === 'failed' ? 'fail' : job.status === 'running' ? 'accent' : 'warn');
+					const badgeText = interrupted ? '已中断' : job.status;
+					const canRetry = (job.status === 'failed' || (job.status === 'completed' && (Boolean(stoppedReason) || pendingCount > 0 || failedCount > 0)))
+						&& (failedCount > 0 || pendingCount > 0);
 					return h('div', { key: job.job_id, className: 'cts-panel', style: { padding: 12, display: 'flex', flexDirection: 'column', gap: 8 } },
 						h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
 							h('span', { className: 'font-mono', style: { fontSize: 12, fontWeight: 600 } }, `${job.job_id} · ${job.kind}`),
-							h('span', { className: `cts-badge ${job.status === 'completed' ? 'pass' : job.status === 'failed' ? 'fail' : job.status === 'running' ? 'accent' : 'warn'}` }, job.status)
+							h('span', { className: `cts-badge ${badgeTone}` }, badgeText)
 						),
 						prog ? h('div', { className: 'font-mono tnum', style: { fontSize: 11.5, color: 'var(--ink-secondary)' } },
-							`${prog.label || ''} · 批次 ${prog.batchDone || 0}/${prog.batchTotal || '?'} · 产出 ${prog.produced || 0}${failedCount ? ` · 失败 ${failedCount}` : ''}`
+							`${prog.label || ''} · 批次 ${prog.batchDone || 0}/${prog.batchTotal || '?'} · 产出 ${prog.produced || 0}${failedCount ? ` · 失败 ${failedCount}` : ''}${pendingCount ? ` · 剩余 ${pendingCount}` : ''}`
 						) : null,
-						job.error ? h('div', { style: { fontSize: 12, color: 'var(--state-fail)' } }, job.error) : null,
+						stoppedReason ? h('div', { style: { fontSize: 12, color: 'var(--state-fail)' } }, `中断原因：${stoppedReason}`) : null,
 						h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
 							job.status === 'running' ? h('button', { type: 'button', className: 'cts-btn sm', onClick: () => handleJobAction(job.job_id, 'jobs.pause') }, '暂停') : null,
 							['queued', 'running', 'paused'].includes(job.status) ? h('button', { type: 'button', className: 'cts-btn sm danger', onClick: () => handleJobAction(job.job_id, 'jobs.cancel') }, '取消') : null,
 							job.status === 'paused' ? h('button', { type: 'button', className: 'cts-btn sm primary', onClick: () => handleJobAction(job.job_id, 'jobs.resume') }, '▶ 从断点续跑') : null,
-							(failedCount > 0 || job.status === 'failed') ? h('button', { type: 'button', className: 'cts-btn sm primary', onClick: () => handleJobAction(job.job_id, 'jobs.retryFailed') }, '↻ 仅重跑失败项') : null
+							canRetry ? h('button', { type: 'button', className: 'cts-btn sm primary', onClick: () => handleJobAction(job.job_id, 'jobs.retryFailed') }, '↻ 续跑未完成/失败项') : null
 						),
 						job.status === 'running' ? h('div', { style: { display: 'flex', gap: 6 } },
 							h('input', {

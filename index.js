@@ -9316,7 +9316,11 @@ export function apply(ctx, config) {
 								ctrl.updateProgress(prog);
 							}
 						});
-						return events.findLast((e) => e.event === 'run.end')?.data || null;
+						const endData = events.findLast((e) => e.event === 'run.end')?.data || null;
+						if (endData?.stopped && !currentJob.pause_requested) {
+							throw new Error(String(endData.stopped));
+						}
+						return endData;
 					};
 					const job = enqueueJob(root, body.project, { module: currentModule(), kind: body.kind || 'cases', params: body.params || {} }, makeJobExecutor(currentModule()));
 					sendJson(res, 200, { ok: true, state: { job } });
@@ -9348,7 +9352,7 @@ export function apply(ctx, config) {
 					const orig = getJob(root, body.project, String(body.job_id || ''));
 					if (!orig) throw new Error('任务不存在');
 					const makeResumeExecutor = async (currentJob, ctrl) => {
-						const payload = { project: body.project, module: currentJob.module_id, kind: currentJob.kind, draft: false, replace: false, only_failed: true, _job_id: currentJob.job_id, ...(currentJob.params || {}) };
+						const payload = { ...(currentJob.params || {}), project: body.project, module: currentJob.module_id, kind: currentJob.kind, draft: false, replace: false, only_failed: true, _job_id: currentJob.job_id };
 						let prog = { label: '从断点续跑中…', batchDone: 0, batchTotal: 0, produced: 0, failedCount: 0 };
 						const events = await callInternalStream(runGenerate, payload, { ...req.headers }, (ev, d) => {
 							if (ev === 'phase' && d?.label) {
@@ -9362,7 +9366,11 @@ export function apply(ctx, config) {
 								ctrl.updateProgress(prog);
 							}
 						});
-						return events.findLast((e) => e.event === 'run.end')?.data || null;
+						const endData = events.findLast((e) => e.event === 'run.end')?.data || null;
+						if (endData?.stopped && !currentJob.pause_requested) {
+							throw new Error(String(endData.stopped));
+						}
+						return endData;
 					};
 					const job = body.action === 'jobs.retryFailed' && orig.status === 'completed'
 						? enqueueJob(root, body.project, { module: orig.module_id, kind: orig.kind, params: { ...(orig.params || {}), only_failed: true } }, makeResumeExecutor)
