@@ -98,6 +98,7 @@ export function CopilotDrawer() {
 				ui_context: { view: route, tab: subTab },
 				message: text
 			}, (event, data) => {
+				if (ctrl.signal.aborted) return;
 				updateMessages((prev) => {
 					const next = [...prev];
 					const last = { ...next[next.length - 1] };
@@ -118,8 +119,11 @@ export function CopilotDrawer() {
 		} catch (e) {
 			if (!ctrl.signal.aborted) notify(e.message || 'Copilot 请求失败', 'fail');
 		} finally {
-			setRunning(false);
-			if (messagesRef.current.length > 0) {
+			if (abortRef.current === ctrl) {
+				abortRef.current = null;
+				setRunning(false);
+			}
+			if (!ctrl.signal.aborted && messagesRef.current.length > 0) {
 				apiCall('chat.save', { project: activeProjectId, module: activeModuleId, messages: messagesRef.current }).catch(() => {});
 			}
 		}
@@ -138,8 +142,11 @@ export function CopilotDrawer() {
 	};
 
 	const handleClear = async () => {
-		await apiCall('chat.clear', { project: activeProjectId, module: activeModuleId }).catch(() => {});
+		abortRef.current?.abort();
+		abortRef.current = null;
+		setRunning(false);
 		updateMessages([]);
+		await apiCall('chat.clear', { project: activeProjectId, module: activeModuleId }).catch(() => {});
 	};
 
 	const quickPrompts = inModule ? MODULE_PROMPTS : GLOBAL_PROMPTS;
@@ -218,7 +225,7 @@ export function CopilotDrawer() {
 				onClick: () => setDrawer(open ? null : 'copilot'),
 				title: open ? '收起 Copilot' : '打开 Copilot',
 				'aria-label': 'Copilot'
-			}, h(SparkleIcon, { size: 26, gradId: 'ctsSparkFab' }))
+			}, h(SparkleIcon, { size: 24, gradId: 'ctsSparkFab' }))
 		)
 	);
 }

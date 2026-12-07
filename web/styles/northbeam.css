@@ -1359,8 +1359,8 @@ button.cts-asset-proj-chip:hover {
 }
 .cts-spark-wrap {
   position: fixed;
-  right: 24px;
-  bottom: 24px;
+  right: 14px;
+  bottom: 14px;
   z-index: 950;
   display: flex;
   align-items: center;
@@ -1385,8 +1385,8 @@ button.cts-asset-proj-chip:hover {
   transform: translateX(0);
 }
 .cts-spark-fab {
-  width: 52px;
-  height: 52px;
+  width: 46px;
+  height: 46px;
   border-radius: 50%;
   border: 1px solid rgba(45, 91, 255, 0.28);
   background: radial-gradient(circle at 30% 30%, #ffffff 0%, #f4f7ff 70%, #eef3ff 100%);
@@ -1422,8 +1422,8 @@ button.cts-asset-proj-chip:hover {
 
 .cts-copilot-pop {
   position: fixed;
-  right: 24px;
-  bottom: 88px;
+  right: 14px;
+  bottom: 72px;
   width: 390px;
   max-width: calc(100vw - 32px);
   height: 540px;

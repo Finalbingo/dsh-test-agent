@@ -945,7 +945,7 @@ export function RequirementsStep() {
 				className: 'cts-badge font-mono tnum',
 				style: { display: 'flex', width: '100%', padding: '6px 10px', marginBottom: 12, gap: 12, flexWrap: 'wrap' }
 			},
-				`绑定总计 ${bindingStats.total ?? bindings.length} · 已绑定 ${bindingStats.bound ?? 0} · 歧义 ${bindingStats.ambiguous ?? 0} · 未匹配 ${bindingStats.unmatched ?? 0}${bindingStats.signalRate != null ? ` · 信号绑定率 ${Math.round(bindingStats.signalRate * 100)}%` : ''}${bindingStats.controlRate != null ? ` · 控件绑定率 ${Math.round(bindingStats.controlRate * 100)}%` : ''}`
+				`绑定总计 ${bindingStats.total ?? bindings.length} · 已绑定 ${bindingStats.bound ?? 0} · 歧义 ${bindingStats.ambiguous ?? 0} · 未匹配 ${bindingStats.unmatched ?? 0}${bindingStats.signalRate != null ? ` · 信号绑定率 ${Math.round(bindingStats.signalRate)}%` : ''}${bindingStats.controlRate != null ? ` · 控件绑定率 ${Math.round(bindingStats.controlRate)}%` : ''}`
 			) : null,
 
 			tab === 'questions' && conflictSuggestions.length > 0 ? h('div', {
