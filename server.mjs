@@ -403,6 +403,8 @@ const server = http.createServer(async (req, res) => {
 	}
 });
 
+server.requestTimeout = 0;
+
 server.listen(PORT, HOST, () => {
 	console.log(`CTS 测试工作台已启动: http://${HOST}:${PORT}`);
 	console.log(`数据目录: ${DATA_DIR}`);

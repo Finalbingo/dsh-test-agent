@@ -216,7 +216,10 @@ export function WorkspaceProvider({ children }) {
 
 	const startGenerate = React.useCallback(async (params = {}, opts = {}) => {
 		if (!projectId) return null;
-		if (runAbortRef.current) runAbortRef.current.abort();
+		if (runAbortRef.current && !runAbortRef.current.signal.aborted) {
+			notify('当前已有生成任务正在运行，请等待完成或在右上角「任务」抽屉中暂停', 'warn');
+			return null;
+		}
 		const ctrl = new AbortController();
 		runAbortRef.current = ctrl;
 		const label = opts.label || params.kind || '生成中';
@@ -252,6 +255,7 @@ export function WorkspaceProvider({ children }) {
 				module: moduleId || undefined,
 				...params
 			}, (event, data) => {
+				if (runAbortRef.current !== ctrl) return;
 				if (event === 'run.start') {
 					setLiveRun((prev) => prev ? { ...prev, runId: data.run_id || data.runId || '' } : prev);
 				} else if (event === 'phase') {
@@ -324,6 +328,7 @@ export function WorkspaceProvider({ children }) {
 					throw new Error(data.message || data.error || '生成失败');
 				}
 			}, ctrl.signal);
+			if (runAbortRef.current !== ctrl) return null;
 			if (!sawTerminal && producedCount === 0) {
 				throw new Error('生成未返回任何有效结果，请检查前置条件或后端日志');
 			}
@@ -342,6 +347,7 @@ export function WorkspaceProvider({ children }) {
 			}
 			return finalResult;
 		} catch (e) {
+			if (runAbortRef.current !== ctrl) return null;
 			if (ctrl.signal.aborted) {
 				setLiveRun((prev) => prev ? { ...prev, running: false, error: '已中止' } : null);
 				return null;
@@ -349,6 +355,8 @@ export function WorkspaceProvider({ children }) {
 			setLiveRun((prev) => prev ? { ...prev, running: false, error: e.message } : null);
 			notify(e.message || '生成失败', 'fail');
 			return null;
+		} finally {
+			if (runAbortRef.current === ctrl) runAbortRef.current = null;
 		}
 	}, [projectId, moduleId, refreshWorkbench, bumpRevision, notify]);
 

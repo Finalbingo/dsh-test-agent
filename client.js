@@ -367,7 +367,10 @@ function WorkspaceProvider({ children }) {
 
 	const startGenerate = React.useCallback(async (params = {}, opts = {}) => {
 		if (!projectId) return null;
-		if (runAbortRef.current) runAbortRef.current.abort();
+		if (runAbortRef.current && !runAbortRef.current.signal.aborted) {
+			notify('当前已有生成任务正在运行，请等待完成或在右上角「任务」抽屉中暂停', 'warn');
+			return null;
+		}
 		const ctrl = new AbortController();
 		runAbortRef.current = ctrl;
 		const label = opts.label || params.kind || '生成中';
@@ -403,6 +406,7 @@ function WorkspaceProvider({ children }) {
 				module: moduleId || undefined,
 				...params
 			}, (event, data) => {
+				if (runAbortRef.current !== ctrl) return;
 				if (event === 'run.start') {
 					setLiveRun((prev) => prev ? { ...prev, runId: data.run_id || data.runId || '' } : prev);
 				} else if (event === 'phase') {
@@ -475,6 +479,7 @@ function WorkspaceProvider({ children }) {
 					throw new Error(data.message || data.error || '生成失败');
 				}
 			}, ctrl.signal);
+			if (runAbortRef.current !== ctrl) return null;
 			if (!sawTerminal && producedCount === 0) {
 				throw new Error('生成未返回任何有效结果，请检查前置条件或后端日志');
 			}
@@ -493,6 +498,7 @@ function WorkspaceProvider({ children }) {
 			}
 			return finalResult;
 		} catch (e) {
+			if (runAbortRef.current !== ctrl) return null;
 			if (ctrl.signal.aborted) {
 				setLiveRun((prev) => prev ? { ...prev, running: false, error: '已中止' } : null);
 				return null;
@@ -500,6 +506,8 @@ function WorkspaceProvider({ children }) {
 			setLiveRun((prev) => prev ? { ...prev, running: false, error: e.message } : null);
 			notify(e.message || '生成失败', 'fail');
 			return null;
+		} finally {
+			if (runAbortRef.current === ctrl) runAbortRef.current = null;
 		}
 	}, [projectId, moduleId, refreshWorkbench, bumpRevision, notify]);
 
@@ -2428,10 +2436,11 @@ function missingContractFields(c) {
 
 function RequirementsStep() {
 	const {
-		projectId, moduleId, workbench, canEdit,
+		projectId, moduleId, workbench, canEdit, liveRun,
 		refreshWorkbench, startGenerate, navigate, notify,
 		openEvidence, setConfirmModal, revision, bumpRevision
 	} = useWorkspace();
+	const isGenerating = Boolean(liveRun?.running);
 
 	const [tab, setTab] = React.useState('contracts'); // contracts | questions | facts | features | states | bindings
 	const [ecsmData, setEcsmData] = React.useState(null);
@@ -2792,11 +2801,11 @@ function RequirementsStep() {
 	};
 
 	const primaryAction = !facts.length
-		? { label: '1. 抽取产品事实', onClick: () => handleGenerateStage('facts', '抽取产品事实', 'facts'), disabled: !canEdit }
+		? { label: isGenerating ? `${liveRun?.label || '生成中'}…` : '1. 抽取产品事实', onClick: () => handleGenerateStage('facts', '抽取产品事实', 'facts'), disabled: !canEdit || isGenerating }
 		: !features.length
-			? { label: '2. 归纳功能点', onClick: () => handleGenerateStage('features', '归纳功能点', 'features'), disabled: !canEdit }
+			? { label: isGenerating ? `${liveRun?.label || '生成中'}…` : '2. 归纳功能点', onClick: () => handleGenerateStage('features', '归纳功能点', 'features'), disabled: !canEdit || isGenerating }
 			: !contracts.length
-				? { label: '3. 生成需求合同', onClick: () => handleGenerateStage('contracts', '生成需求合同', 'contracts'), disabled: !canEdit }
+				? { label: isGenerating ? `${liveRun?.label || '生成中'}…` : '3. 生成需求合同', onClick: () => handleGenerateStage('contracts', '生成需求合同', 'contracts'), disabled: !canEdit || isGenerating }
 				: unapprovedContracts > 0
 					? { label: `4. 一键批准合规合同 (${unapprovedContracts})`, onClick: handleApproveAllContracts, disabled: !canEdit || busy === 'approveAll' }
 					: { label: busy === 'freeze' ? '冻结中…' : '5. 冻结需求基线并进入测试', onClick: handleFreezeEcsm, disabled: !canEdit || !facts.length || !features.length || busy === 'freeze' };
@@ -3337,7 +3346,7 @@ function RequirementsStep() {
 					h('button', {
 						type: 'button',
 						className: 'cts-btn sm primary',
-						disabled: !canEdit,
+						disabled: !canEdit || isGenerating,
 						onClick: () => handleGenerateStage(
 							tab,
 							`${tab === 'facts' ? '试跑提取事实' : '试跑归纳功能'} (${pilotBatches} 批)`,
@@ -3348,7 +3357,7 @@ function RequirementsStep() {
 					h('button', {
 						type: 'button',
 						className: 'cts-btn sm',
-						disabled: !canEdit,
+						disabled: !canEdit || isGenerating,
 						onClick: () => handleGenerateStage(tab, tab === 'facts' ? '续跑剩余产品事实' : '续跑剩余功能点', tab, { replace: false })
 					}, `▶ 续跑剩余${remainingBatches[tab] > 0 ? ` (${remainingBatches[tab]} 批)` : ''}`)
 				)

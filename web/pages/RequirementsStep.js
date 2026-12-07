@@ -15,10 +15,11 @@ function missingContractFields(c) {
 
 export function RequirementsStep() {
 	const {
-		projectId, moduleId, workbench, canEdit,
+		projectId, moduleId, workbench, canEdit, liveRun,
 		refreshWorkbench, startGenerate, navigate, notify,
 		openEvidence, setConfirmModal, revision, bumpRevision
 	} = useWorkspace();
+	const isGenerating = Boolean(liveRun?.running);
 
 	const [tab, setTab] = React.useState('contracts'); // contracts | questions | facts | features | states | bindings
 	const [ecsmData, setEcsmData] = React.useState(null);
@@ -379,11 +380,11 @@ export function RequirementsStep() {
 	};
 
 	const primaryAction = !facts.length
-		? { label: '1. 抽取产品事实', onClick: () => handleGenerateStage('facts', '抽取产品事实', 'facts'), disabled: !canEdit }
+		? { label: isGenerating ? `${liveRun?.label || '生成中'}…` : '1. 抽取产品事实', onClick: () => handleGenerateStage('facts', '抽取产品事实', 'facts'), disabled: !canEdit || isGenerating }
 		: !features.length
-			? { label: '2. 归纳功能点', onClick: () => handleGenerateStage('features', '归纳功能点', 'features'), disabled: !canEdit }
+			? { label: isGenerating ? `${liveRun?.label || '生成中'}…` : '2. 归纳功能点', onClick: () => handleGenerateStage('features', '归纳功能点', 'features'), disabled: !canEdit || isGenerating }
 			: !contracts.length
-				? { label: '3. 生成需求合同', onClick: () => handleGenerateStage('contracts', '生成需求合同', 'contracts'), disabled: !canEdit }
+				? { label: isGenerating ? `${liveRun?.label || '生成中'}…` : '3. 生成需求合同', onClick: () => handleGenerateStage('contracts', '生成需求合同', 'contracts'), disabled: !canEdit || isGenerating }
 				: unapprovedContracts > 0
 					? { label: `4. 一键批准合规合同 (${unapprovedContracts})`, onClick: handleApproveAllContracts, disabled: !canEdit || busy === 'approveAll' }
 					: { label: busy === 'freeze' ? '冻结中…' : '5. 冻结需求基线并进入测试', onClick: handleFreezeEcsm, disabled: !canEdit || !facts.length || !features.length || busy === 'freeze' };
@@ -924,7 +925,7 @@ export function RequirementsStep() {
 					h('button', {
 						type: 'button',
 						className: 'cts-btn sm primary',
-						disabled: !canEdit,
+						disabled: !canEdit || isGenerating,
 						onClick: () => handleGenerateStage(
 							tab,
 							`${tab === 'facts' ? '试跑提取事实' : '试跑归纳功能'} (${pilotBatches} 批)`,
@@ -935,7 +936,7 @@ export function RequirementsStep() {
 					h('button', {
 						type: 'button',
 						className: 'cts-btn sm',
-						disabled: !canEdit,
+						disabled: !canEdit || isGenerating,
 						onClick: () => handleGenerateStage(tab, tab === 'facts' ? '续跑剩余产品事实' : '续跑剩余功能点', tab, { replace: false })
 					}, `▶ 续跑剩余${remainingBatches[tab] > 0 ? ` (${remainingBatches[tab]} 批)` : ''}`)
 				)
