@@ -133,7 +133,7 @@ export function normalizeJsDesignPng(buf, expectedWidth = 0, expectedHeight = 0)
 }
 import { ensureDataDir, listProjects, summary, project as findProject, appendEvent, readEvents, latestRun, dataDir, sourceRoots } from './store.js';
 import { build as buildEvidence, load as loadEvidence, loadAll as loadEvidenceAll, search as searchEvidence, read as readEvidence, loadDesignEvidence, formatSemanticDesignEvidence, semanticEvidenceDocument, buildDesignPageSemanticSummaries, stripDesignComponentPrefix } from './evidence.js';
-import { state as designState, compile as designCompile, compileAsync, pages as designPages, search as designSearch, node as designNode, layerPages, layerChildren, layerSources, layerPagesOfFile, layerDetailLocal, layerNodeInfo, previewFile, previewNode, saveMcpDesign, copyMcpDesign, removedDesigns, setDesignRemoved, deletePreviewCache, queryLayers } from './design.js';
+import { state as designState, compile as designCompile, compileAsync, pages as designPages, search as designSearch, node as designNode, layerPages, layerChildren, layerSources, layerPagesOfFile, layerDetailLocal, layerNodeInfo, previewFile, previewNode, saveMcpDesign, copyMcpDesign, mergePreviewCache, removedDesigns, setDesignRemoved, deletePreviewCache, queryLayers } from './design.js';
 import { buildIndex as buildUiIndex, state as uiState, loadIndex as loadUiIndex, query as queryUi, match as matchUi, derive as deriveUi, loadLinks as loadUiLinks, saveLinks as saveUiLinks, recordDecision as recordUiDecision, propagate as propagateUi, coverage as uiCoverage, variants as uiVariants, validateDecision as validateUiDecision, buildBoardSoMManifest } from './ui.js';
 import { attachCaseFigures } from './ui-figures.js';
 import { suggest as suggestBindings, loadBindings, confirm as confirmBinding, reject as rejectBinding, manual as manualBinding, stats as bindingStats, saveBindings, buildSignalIndex } from './bindings.js';
@@ -167,7 +167,7 @@ import { derive as deriveQuestions, load as loadQuestions, save as saveQuestions
 import { startRun, recordBatch, finishRun, loadRun, listRuns, pendingPoints } from './case-runs.js';
 import { parseDbc, auditCases, auditQuotes, locateSignal, directionOf, suggestSignals } from './signal-audit.js';
 import { auditMutationSensitivity } from './mutation-audit.js';
-import { enqueueJob, listJobs, getJob, pauseJob, cancelJob, resumeJob, steerJob, isJobPauseRequested, getJobSteeringNotes } from './job-runner.js';
+import { enqueueJob, listJobs, getJob, pauseJob, cancelJob, resumeJob, recoverJobs, steerJob, isJobPauseRequested, getJobSteeringNotes } from './job-runner.js';
 import { caseContentDigest as caseDigest, REVIEW_FIELDS, loadReviews, recordReview, recordReviews, approvalGate, applyReviewExport, firstReviewStats, PASS, validateReceipts, loadReviewPages, saveReviewPage, reviewConfigKey, classifyApprovalBuckets } from './quality-gate.js';
 import { applyAuthority, applyCaseIds, attachReviewCard, buildGaps, buildRestore, normalizeCaseStructure, structureCase, enrichSignals, boundaryTargets, boundaryPrompt, buildCells, matrixPrompt, familyCoverage, digestOf, assignUnassigned, factPrompt, factTask, pointPrompt, casePrompt, caseVariant, parseJson, mergeFacts, mergePoints, checkPointQuality, mergeCases, mergeCasesDetailed, keepPointReviews, lint, isPointCopy, load as loadArtifact, save as saveArtifact, archive as archiveArtifact, exportCases, EXPORT_TEMPLATES, CASE_COLUMN_KEYS, applyPatch, removeItem, markReview, coverage, reviewPrompt, featurePrompt, mergeFeatures, attachFeatures, decorateCases, attachPrdTaxonomy, buildClosedLoopCoveragePlan, closedLoopForBatch, evaluateClosedLoopCoverage, closedLoopSupplementPrompt, buildExhaustiveExpansionHints, resolvePointFeedbackAttribution, enrichPrepareFeedbackReadback } from './artifacts.js';
 
@@ -525,6 +525,12 @@ export function apply(ctx, config) {
 	const previewJobs = new Map();
 	const POOL_DESIGN_KEY = '__pool__';
 	const poolDesignDir = () => path.join(root, 'design', POOL_DESIGN_KEY);
+	const mirrorPreview = (projectId, projectDir, source, file) => {
+		if (projectId === POOL_DESIGN_KEY || !source.store) return;
+		const pooled = layerSources(root, POOL_DESIGN_KEY).some((entry) =>
+			entry.id === source.id && entry.revision === source.revision && entry.store);
+		if (pooled) mergePreviewCache(projectDir, poolDesignDir(), source.revision, path.basename(file));
+	};
 	const resolveDesignTarget = async (project) => (!project || project === POOL_DESIGN_KEY)
 		? { isPool: true, targetKey: POOL_DESIGN_KEY, info: { id: POOL_DESIGN_KEY, dir: poolDesignDir(), readonly: false } }
 		: { isPool: false, targetKey: project, info: await findProject(config, project) };
@@ -666,6 +672,7 @@ export function apply(ctx, config) {
 		} finally {
 			await fs.unlink(temp).catch(() => {});
 		}
+		mirrorPreview(projectId, projectDir, source, file);
 		return file;
 	}
 
@@ -900,6 +907,7 @@ export function apply(ctx, config) {
 		};
 		await isolateScope(() => streamHandler(makeInternalReq(payload, baseHeaders), res));
 		const errEv = events.find((e) => e.event === 'error');
+		if (res.statusCode >= 400) throw new Error(`后台调用失败（HTTP ${res.statusCode}）`);
 		if (errEv) throw new Error(errEv.data?.message || '流式任务执行失败');
 		return events;
 	};
@@ -2022,6 +2030,14 @@ export function apply(ctx, config) {
 			const expected = String(body.asset_hash || body.expected_hash || '');
 			if (expected && expected !== sourceEntry.revision) throw new Error('资产内容版本已变化，请刷新预览后重新导入');
 			const hadInTarget = layerSources(root, info.id).some((s) => s.store && s.id === sourceId && s.revision === sourceEntry.revision);
+			if (fromProjectId === POOL_DESIGN_KEY) {
+				for (const candidate of await listProjects(config)) {
+					if (candidate.readonly) continue;
+					const sameRevision = layerSources(root, candidate.id, true, new Map([[sourceId, sourceEntry.revision]]))
+						.some((entry) => entry.store && entry.id === sourceId && entry.revision === sourceEntry.revision);
+					if (sameRevision) mergePreviewCache(candidate.dir, fromDir, sourceEntry.revision);
+				}
+			}
 			if (fromProjectId !== info.id) {
 				copyMcpDesign(root, fromProjectId, info.id, sourceEntry.id, sourceEntry.revision, fromDir, info.dir);
 			}
@@ -2896,8 +2912,8 @@ export function apply(ctx, config) {
 	}
 
 	const activeGenRuns = new Map();
-	const runGenerate = async (req, res) => {
-		const rejection = ctx.connection?.requestRejection?.(req);
+	const runGenerate = async (req, res, persistedJob = false) => {
+		const rejection = persistedJob ? undefined : ctx.connection?.requestRejection?.(req);
 		if (rejection !== undefined) {
 			res.statusCode = rejection;
 			res.end();
@@ -3711,7 +3727,9 @@ export function apply(ctx, config) {
 				throw new Error('修改范围或基线已变化，请重新预览');
 			}
 			// 重跑默认只补缺口：整轮重生成必须显式要求，only_failed 模式强制不覆盖已完成批次。
-			const replaceCases = body.replace === true && body.only_failed !== true;
+			const onCurrentPoints = current.source_points_digest === digestOf(points.items);
+			const replaceCases = body.replace === true && body.only_failed !== true &&
+				!(persistedJob && body._resume_job && onCurrentPoints);
 			if (!replaceCases && current.items.length && current.source_points_digest && current.source_points_digest !== digestOf(points.items)) {
 				throw new Error('测试点已更新，追加/补跑用例须基于同一版测试点，请先整轮重新生成用例（replace: true）');
 			}
@@ -8730,6 +8748,7 @@ export function apply(ctx, config) {
 									const cleanPng = normalizeJsDesignPng(Buffer.from(String(result.png), 'base64'), targetNode?.width, targetNode?.height);
 									await fs.mkdir(path.dirname(cached.file), { recursive: true });
 									await fs.writeFile(cached.file, cleanPng);
+								mirrorPreview(targetKey, info.dir, source, cached.file);
 									rendered[id] = toPosix(path.relative(info.dir, cached.file));
 								} catch (error) {
 									failed[id] = error.message;
@@ -9317,28 +9336,8 @@ export function apply(ctx, config) {
 					return;
 				}
 				case 'jobs.enqueue': {
-					const makeJobExecutor = (modId) => async (currentJob, ctrl) => {
-						const payload = { project: body.project, module: modId, kind: currentJob.kind, draft: body.draft ?? false, replace: body.replace ?? false, _job_id: currentJob.job_id, ...(currentJob.params || {}) };
-						let prog = { label: '准备中…', batchDone: 0, batchTotal: 0, produced: 0, failedCount: 0 };
-						const events = await callInternalStream(runGenerate, payload, { ...req.headers }, (ev, d) => {
-							if (ev === 'phase' && d?.label) {
-								prog = { ...prog, label: d.label, batchDone: d.step || prog.batchDone, batchTotal: d.total || prog.batchTotal };
-								ctrl.updateProgress(prog);
-							} else if (ev === 'artifact.updated' && typeof d?.count === 'number') {
-								prog = { ...prog, produced: d.count };
-								ctrl.updateProgress(prog);
-							} else if (ev === 'batch.failed') {
-								prog = { ...prog, failedCount: prog.failedCount + (Array.isArray(d?.point_ids) ? d.point_ids.length : 1) };
-								ctrl.updateProgress(prog);
-							}
-						});
-						const endData = events.findLast((e) => e.event === 'run.end')?.data || null;
-						if (endData?.stopped && !currentJob.pause_requested) {
-							throw new Error(String(endData.stopped));
-						}
-						return endData;
-					};
-					const job = enqueueJob(root, body.project, { module: currentModule(), kind: body.kind || 'cases', params: body.params || {} }, makeJobExecutor(currentModule()));
+					const params = { draft: body.draft ?? false, replace: body.replace ?? false, ...(body.params || {}) };
+					const job = enqueueJob(root, body.project, { module: currentModule(), kind: body.kind || 'cases', params }, jobExecutor);
 					sendJson(res, 200, { ok: true, state: { job } });
 					return;
 				}
@@ -9367,30 +9366,11 @@ export function apply(ctx, config) {
 				case 'jobs.retryFailed': {
 					const orig = getJob(root, body.project, String(body.job_id || ''));
 					if (!orig) throw new Error('任务不存在');
-					const makeResumeExecutor = async (currentJob, ctrl) => {
-						const payload = { ...(currentJob.params || {}), project: body.project, module: currentJob.module_id, kind: currentJob.kind, draft: false, replace: false, only_failed: true, _job_id: currentJob.job_id };
-						let prog = { label: '从断点续跑中…', batchDone: 0, batchTotal: 0, produced: 0, failedCount: 0 };
-						const events = await callInternalStream(runGenerate, payload, { ...req.headers }, (ev, d) => {
-							if (ev === 'phase' && d?.label) {
-								prog = { ...prog, label: d.label, batchDone: d.step || prog.batchDone, batchTotal: d.total || prog.batchTotal };
-								ctrl.updateProgress(prog);
-							} else if (ev === 'artifact.updated' && typeof d?.count === 'number') {
-								prog = { ...prog, produced: d.count };
-								ctrl.updateProgress(prog);
-							} else if (ev === 'batch.failed') {
-								prog = { ...prog, failedCount: prog.failedCount + (Array.isArray(d?.point_ids) ? d.point_ids.length : 1) };
-								ctrl.updateProgress(prog);
-							}
-						});
-						const endData = events.findLast((e) => e.event === 'run.end')?.data || null;
-						if (endData?.stopped && !currentJob.pause_requested) {
-							throw new Error(String(endData.stopped));
-						}
-						return endData;
-					};
+					const pending = [...new Set([...(orig.result?.failed_ids || []), ...(orig.result?.pending_ids || [])])];
 					const job = body.action === 'jobs.retryFailed' && orig.status === 'completed'
-						? enqueueJob(root, body.project, { module: orig.module_id, kind: orig.kind, params: { ...(orig.params || {}), only_failed: true } }, makeResumeExecutor)
-						: resumeJob(root, body.project, String(body.job_id || ''), makeResumeExecutor);
+						? enqueueJob(root, body.project, { module: orig.module_id, kind: orig.kind,
+							params: { ...(pending.length ? { point_ids: pending } : {}), ...(orig.params || {}), only_failed: true, replace: false } }, jobExecutor)
+						: resumeJob(root, body.project, orig.job_id, jobExecutor);
 					sendJson(res, 200, { ok: true, state: { job } });
 					return;
 				}
@@ -9404,6 +9384,35 @@ export function apply(ctx, config) {
 		}
 	};
 
+	// Jobs are created by the authenticated API. Replaying its persisted request does not need session headers.
+	const jobExecutor = async (job, ctrl) => {
+		const payload = {
+			draft: false, replace: false, ...job.params,
+			project: job.project_id, module: job.module_id, kind: job.kind, _job_id: job.job_id
+		};
+		if (job.resume_pending && job.kind === 'cases') {
+			payload._resume_job = true;
+			payload.only_failed = false;
+		}
+		let progress = { label: job.resume_pending ? '从断点续跑中…' : '准备中…', batchDone: 0, batchTotal: 0, produced: job.progress?.produced || 0, failedCount: 0 };
+		const events = await callInternalStream((req, res) => runGenerate(req, res, true), payload, {}, (ev, data) => {
+			if (ev === 'phase' && data?.label) {
+				progress = { ...progress, label: data.label, batchDone: data.step ?? progress.batchDone, batchTotal: data.total ?? progress.batchTotal };
+			} else if (ev === 'artifact.updated' && typeof data?.count === 'number') {
+				progress = { ...progress, produced: data.count };
+			} else if (ev === 'batch.failed') {
+				progress = { ...progress, failedCount: progress.failedCount + (data?.point_ids?.length || 1) };
+			} else return;
+			ctrl.updateProgress(progress);
+		});
+		const result = events.findLast((entry) => entry.event === 'run.end')?.data;
+		if (!result && !ctrl.isPaused()) throw new Error('后台生成缺少结束回执');
+		if (result?.stopped && !ctrl.isPaused()) throw new Error(String(result.stopped));
+		return result;
+	};
+
+	ctx.effect(() => recoverJobs(root, jobExecutor, (project, error) =>
+		console.warn(`cts-agent: 无法恢复 ${project} 的后台任务：${error.message}`)), 'cts-agent: recover jobs');
 	ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: API, handler: (req, res) => isolateScope(() => handle(req, res)) }), `cts-agent: POST ${API}`);
 	ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: CHAT, handler: (req, res) => isolateScope(() => runChat(req, res)) }), `cts-agent: POST ${CHAT}`);
 	ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: GENERATE, handler: (req, res) => isolateScope(() => runGenerate(req, res)) }), `cts-agent: POST ${GENERATE}`);

@@ -8,9 +8,12 @@ const evidence = [{ id: 'E-0001', source: 'prd/需求.md', location: '2. 提交'
 const base = { feature_id: 'FTR_001', title: '提交', trigger: '单击【提交】', condition: '', expected: '状态变为待审批', fact_refs: ['F-0001'] };
 
 const draft = editContract(null, base, features, facts, evidence, false, []);
-assert.deepEqual(draft.missing_fields, ['前置条件']);
+assert.deepEqual(draft.missing_fields, []);
 assert.equal(draft.status, 'draft');
-assert.throws(() => editContract(draft, base, features, facts, evidence, true, []), /请补齐前置条件/);
+assert.equal(editContract(draft, base, features, facts, evidence, true, []).status, 'approved');
+const missingExpected = { ...base, expected: '' };
+assert.deepEqual(editContract(null, missingExpected, features, facts, evidence, false, []).missing_fields, ['可观察预期']);
+assert.throws(() => editContract(null, missingExpected, features, facts, evidence, true, []), /可观察预期/);
 
 const complete = editContract(null, { ...base, condition: '文档处于草稿状态' }, features, facts, evidence, false, []);
 assert.deepEqual(complete.missing_fields, []);

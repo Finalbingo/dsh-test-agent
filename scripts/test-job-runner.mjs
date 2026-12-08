@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { enqueueJob, getJob, listJobs, pauseJob, cancelJob, steerJob, resumeJob } from '../job-runner.js';
+import { enqueueJob, getJob, listJobs, pauseJob, cancelJob, steerJob, resumeJob, recoverJobs } from '../job-runner.js';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cts-job-runner-'));
 
@@ -59,6 +59,27 @@ try {
 	assert.deepEqual(order, ['j1-start', 'j1-end', 'j2-start'], '同项目应严格 FIFO 排队且已取消任务不执行');
 	assert.equal(getJob(tmp, 'P-FIFO', j1.job_id).status, 'completed');
 	assert.equal(getJob(tmp, 'P-FIFO', j2.job_id).status, 'completed');
+
+	const orphan = enqueueJob(tmp, 'P-RESTORE', { params: { replace: true } });
+	const queued = enqueueJob(tmp, 'P-RESTORE', {});
+	const pausedOnExit = enqueueJob(tmp, 'P-RESTORE', {});
+	const cancelledOnExit = enqueueJob(tmp, 'P-RESTORE', {});
+	const file = path.join(tmp, 'jobs', 'P-RESTORE.json');
+	const persisted = JSON.parse(fs.readFileSync(file));
+	Object.assign(persisted.items[0], { status: 'running', progress: { produced: 4 } });
+	persisted.items[2].status = 'pausing';
+	persisted.items[3].status = 'cancelling';
+	fs.writeFileSync(file, JSON.stringify(persisted));
+	const recovered = [];
+	const executor = async (job) => {
+		recovered.push([job.job_id, Boolean(job.resume_pending), job.progress?.produced]);
+	};
+	recoverJobs(tmp, executor, (_, error) => { throw error; });
+	recoverJobs(tmp, executor, (_, error) => { throw error; });
+	await new Promise((r) => setTimeout(r, 80));
+	assert.deepEqual(recovered, [[orphan.job_id, true, 4], [queued.job_id, false, undefined]]);
+	assert.equal(getJob(tmp, 'P-RESTORE', pausedOnExit.job_id).status, 'paused');
+	assert.equal(getJob(tmp, 'P-RESTORE', cancelledOnExit.job_id).status, 'cancelled');
 
 	console.log('test-job-runner ok');
 } finally {

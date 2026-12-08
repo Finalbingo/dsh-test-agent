@@ -28,7 +28,18 @@ export async function acquire(dataRoot, projectId) {
 		} catch (error) {
 			if (error.code !== 'EEXIST') throw error;
 			const stat = await fs.stat(file).catch(() => null);
-			if (stat && Date.now() - stat.mtimeMs > STALE_MS) {
+			let ownerExited = false;
+			if (stat) {
+				try {
+					const { pid } = JSON.parse(await fs.readFile(file, 'utf8'));
+					if (Number.isInteger(pid) && pid > 0) process.kill(pid, 0);
+				} catch (readError) {
+					ownerExited = readError.code === 'ESRCH';
+				}
+			}
+			if (stat && (ownerExited || Date.now() - stat.mtimeMs > STALE_MS)) {
+				const latest = await fs.stat(file).catch(() => null);
+				if (latest?.ino !== stat.ino || latest?.mtimeMs !== stat.mtimeMs) continue;
 				await fs.unlink(file).catch(() => {});
 				continue;
 			}

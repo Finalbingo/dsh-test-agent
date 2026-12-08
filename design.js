@@ -599,15 +599,29 @@ export function copyMcpDesign(dataRoot, fromProjectId, toProjectId, sourceId, re
 			sources: [{ logical_file_id: sourceId, source_sha256: revision, bundle_path: dstBundle }]
 		});
 	}
-	if (fromDir && toDir && path.resolve(fromDir) !== path.resolve(toDir)) {
-		const srcImages = path.join(fromDir, 'design', 'images', revision);
-		const dstImages = path.join(toDir, 'design', 'images', revision);
-		if (fs.existsSync(srcImages)) {
-			fs.mkdirSync(path.dirname(dstImages), { recursive: true });
-			fs.cpSync(srcImages, dstImages, { recursive: true });
+	mergePreviewCache(fromDir, toDir, revision);
+	return { id: sourceId, revision };
+}
+
+export function mergePreviewCache(fromDir, toDir, revision, filename) {
+	if (!fromDir || !toDir || path.resolve(fromDir) === path.resolve(toDir) || !/^[a-f0-9]{64}$/.test(revision)) return;
+	const src = path.join(fromDir, 'design', 'images', revision);
+	const dst = path.join(toDir, 'design', 'images', revision);
+	if (!fs.existsSync(src)) return;
+	for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+		if (!entry.isFile() || !/^[a-z0-9_-]+\.png$/i.test(entry.name) || (filename && entry.name !== filename)) continue;
+		const source = path.join(src, entry.name);
+		const target = path.join(dst, entry.name);
+		if (fs.statSync(target, { throwIfNoEntry: false })?.size > 0 || fs.statSync(source).size < 24) continue;
+		fs.mkdirSync(dst, { recursive: true });
+		const temp = target + '.' + crypto.randomUUID() + '.tmp';
+		try {
+			fs.copyFileSync(source, temp);
+			fs.renameSync(temp, target);
+		} finally {
+			fs.rmSync(temp, { force: true });
 		}
 	}
-	return { id: sourceId, revision };
 }
 
 function previewName(nodeId) {

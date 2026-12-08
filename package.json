@@ -1,6 +1,6 @@
 {
   "name": "dsh-cts-agent",
-  "version": "6.0.1",
+  "version": "6.0.2",
   "private": true,
   "description": "座舱测试 Agent：在 DSH 里开一个独立工作台页面，用 agent 读 PRD、信号矩阵与设计稿，产出可追溯的产品事实、测试点与测试用例。",
   "type": "module",
@@ -18,15 +18,20 @@
     "./icon": "./icon.svg"
   },
   "files": [
-    "index.js",
-    "store.js",
-    "activity.js",
-    "agent-roles.js",
-    "client.js",
+    "*.js",
+    "server.mjs",
+    "case-visuals.py",
+    "adapters/",
+    "parsers/",
+    "skills/",
+    "templates/",
+    "tkr/",
+    "vendor/",
+    "jsdesign-plugin/",
     "cordis.patch.yml",
-    "locale/*.json",
+    "locale/",
     "icon.svg",
-    "README.md"
+    "docs/release-6.0.2.md"
   ],
   "license": "MIT",
   "keywords": [
@@ -49,5 +54,18 @@
         "@deepseek-ai/dsh-client-ui-sidebar"
       ]
     }
-  }
+  },
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "dependencies": {
+    "adm-zip": "0.6.1",
+    "fzstd": "0.1.1",
+    "kiwi-schema": "0.5.0"
+  },
+  "bundleDependencies": [
+    "adm-zip",
+    "fzstd",
+    "kiwi-schema"
+  ]
 }

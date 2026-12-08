@@ -35,8 +35,8 @@ function resolvePython() {
 const STATE_WORDS = /(未选中|未激活|未开启|不可用|加载中|选中|默认|禁用|置灰|变灰|开启|关闭|打开|成功|失败|错误|正常|异常|高亮|激活|灰)/g;
 
 export function designEvidenceApplicable() {
-	const capabilities = currentConfig().capabilities;
-	return !Array.isArray(capabilities) || capabilities.includes('design');
+	const { capabilities, sources } = currentConfig();
+	return Boolean(sources?.design) || !Array.isArray(capabilities) || capabilities.includes('design');
 }
 
 export function renderVisual(mode, target, spec) {

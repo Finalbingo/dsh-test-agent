@@ -59,7 +59,7 @@ const llm = {
 			return;
 		}
 		const result = input.includes('每条测试点生成一条用例') ? { cases: [input.includes('审批后归档') ? { ...example, title: '归档操作', precondition: '审批已完成', steps: ['确认审批已完成并记录初态', '运行归档', '查询归档记录'], expected: '查询到归档记录保留' } : example] }
-			: input.includes('将事实拆成独立') ? { contracts: [{ title: '审批后归档', condition: '审批已完成', trigger: '运行归档', expected: '归档记录保留', fact_refs: ['F-0001'] }] }
+			: input.includes('事实拆成独立') ? { contracts: [{ title: '审批后归档', condition: '审批已完成', trigger: '运行归档', expected: '归档记录保留', fact_refs: ['F-0001'] }] }
 			: input.includes('下面是产品事实，请归并成功能点') ? { features: [{ name: '归档', fact_refs: ['F-0001'] }] }
 			: input.includes('归档规则') ? { facts: [{ statement: '完成审批后归档', type: 'rule', evidence_refs: ['E-0001'] }] }
 			: input.includes('receipts') ? { receipts: [...new Set([...input.matchAll(/\[(C-\d{4})\]/g)].map((match) => match[1]))].map((case_id) => ({ case_id, conclusion: '通过', findings: [] })) }
@@ -162,8 +162,9 @@ try {
 	assert.match(review, /event: run\.end/);
 	const chat = await (await send('/cts/api/chat', { module: 'M-a', message: '仅用于测试的聊天内容' })).text();
 	assert.match(chat, /event: tool\.end/);
+	const { items: chatActivity } = await api('activity.list', { module: 'M-a' });
 	const { items: activity } = await api('activity.list');
-	assert.ok(activity.some((item) => item.module === 'M-a' && item.action === 'Agent 对话' && item.stage === 'tool_completed'));
+	assert.ok(chatActivity.some((item) => item.module === 'M-a' && item.action === 'Agent 对话' && item.stage === 'tool_completed'));
 	assert.ok(activity.some((item) => item.module === 'M-b' && item.action === '生成用例' && item.stage === 'completed'));
 	assert.ok(activity.some((item) => item.action === '独立审查用例' && item.stage === 'completed'));
 	assert.ok(activity.some((item) => item.action === '重生成条目' && item.stage === 'completed'));
@@ -316,7 +317,9 @@ try {
 	assert.match(await generateArchive('cases'), /event: run\.end/);
 	const draftExport = await api('artifacts.export', ns);
 	const casePreview = await api('cases.reviewPreview', { ...ns, file: draftExport.file });
-	assert.equal(casePreview.changes.length, 0);
+	assert.deepEqual(casePreview.changes, [{
+		case_id: 'C-0001', patch: { review_comment: '缺少本版本的逐例评审记录' }
+	}]);
 	const newCases = (await api('artifacts.load', ns)).cases;
 	assert.match(await (await send('/cts/api/review', ns)).text(), /event: run\.end/);
 	const reviewedId = newCases.items[0].case_id;
@@ -399,7 +402,7 @@ try {
 	const contractBase = await api('agent.review.repairPreview', contractSelection);
 	const contractAdvice = await api('agent.review.suggest', { ...contractSelection, basis: contractBase.basis });
 	assert.deepEqual(contractAdvice.changes.map((entry) => entry.field), ['title']);
-	assert.match(seenPrompt, /角色：需求 Agent/);
+	assert.match(seenPrompt, /角色：三源分析 Agent/);
 	assert.equal((await api('agent.design.coverageAdvice', ns)).skill, 'cts-test-design');
 	assert.equal((await api('agent.review.deliverySummary', ns)).skill, 'cts-review');
 	await api('skills.replace', { name: 'cts-review', filename: 'review-test.md', content: '审查覆盖版本标记' });

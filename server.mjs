@@ -283,20 +283,14 @@ function standaloneHtml() {
       load(mod) { window.__CTS_MODULE__ = mod; }
     };
   </script>
-  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
-  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
-  <script>
-    if (!window.React) {
-      document.write('<script crossorigin src="https://cdn.jsdelivr.net/npm/react@18/umd/react.production.min.js"><\\/script>');
-      document.write('<script crossorigin src="https://cdn.jsdelivr.net/npm/react-dom@18/umd/react-dom.production.min.js"><\\/script>');
-    }
-  </script>
+  <script src="/cts/react.production.min.js"></script>
+  <script src="/cts/react-dom.production.min.js"></script>
   <script src="/cts/client.js"></script>
   <script>
     (function boot() {
       var rootEl = document.getElementById('cts-standalone-root');
       if (!window.React || !window.ReactDOM) {
-        rootEl.innerHTML = '<div class="cts-boot-err">React 运行时加载失败，请检查网络连接。</div>';
+        rootEl.innerHTML = '<div class="cts-boot-err">React 运行时加载失败，请检查安装包静态资源。</div>';
         return;
       }
       if (!window.__CTS_MODULE__) {
@@ -366,10 +360,19 @@ const server = http.createServer(async (req, res) => {
 		res.end(standaloneHtml());
 		return;
 	}
-	if (req.method === 'GET' && pathname === '/cts/client.js') {
-		const js = await fs.readFile(path.join(ROOT_DIR, 'client.js'), 'utf8');
-		res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' });
-		res.end(js);
+	const javascript = {
+		'/cts/client.js': 'client.js',
+		'/cts/react.production.min.js': 'vendor/react/react.production.min.js',
+		'/cts/react-dom.production.min.js': 'vendor/react/react-dom.production.min.js'
+	};
+	if (req.method === 'GET' && Object.hasOwn(javascript, pathname)) {
+		try {
+			const js = await fs.readFile(path.join(ROOT_DIR, javascript[pathname]));
+			res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' });
+			res.end(js);
+		} catch {
+			res.writeHead(500).end('安装包缺少静态资源');
+		}
 		return;
 	}
 	if (req.method === 'GET' && pathname === '/favicon.svg') {

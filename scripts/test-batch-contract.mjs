@@ -115,7 +115,8 @@ try {
 		action: 'artifact.rejectBatch', project, module, kind: 'points', ids: ['T-0001']
 	}) })).json();
 	assert.equal(ptReject.ok, true);
-	assert.deepEqual(ptReject.state.approved, ['T-0001']);
+	assert.deepEqual(ptReject.state.approved, []);
+	assert.deepEqual(ptReject.state.rejected, ['T-0001']);
 	const ptsAfter = JSON.parse(await fs.readFile(path.join(root, 'artifacts', project, module, 'points.json'), 'utf8'));
 	assert.equal(ptsAfter.items.find((item) => item.point_id === 'T-0001').review_status, 'rejected');
 
