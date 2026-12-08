@@ -508,9 +508,9 @@ export function RequirementsStep() {
 					selected.approved_at ? h('span', { className: 'cts-badge pass font-mono' }, `批准于 ${String(selected.approved_at).slice(0, 10)}`) : null
 				),
 				h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12.5 } },
-					h('div', null, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '前置条件'), selected.condition || '（缺失）'),
-					h('div', null, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '触发动作'), selected.trigger || '（缺失）'),
-					h('div', { style: { color: selected.expected ? 'var(--state-pass)' : 'var(--state-fail)' } },
+					h('div', null, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '前置条件'), selected.condition || '—'),
+					h('div', null, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '触发动作'), selected.trigger || '—'),
+					h('div', { style: { color: selected.expected ? 'var(--ink-primary)' : 'var(--state-fail)' } },
 						h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '可观察预期'),
 						selected.expected || '（缺失）'
 					),
@@ -601,15 +601,15 @@ export function RequirementsStep() {
 			const ownerFeatures = features.filter((f) => toArray(f.fact_refs).includes(selected.fact_id));
 			return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
 				h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
-					h('span', { className: 'cts-badge accent' }, selected.fact_id),
+					h('span', { className: 'cts-badge font-mono' }, selected.fact_id),
 					h('span', { className: 'cts-badge' }, selected.type || 'fact'),
 					selected.review_status ? h('span', { className: `cts-badge ${selected.review_status === 'approved' ? 'pass' : 'warn'}` }, selected.review_status) : null,
 					ownerFeatures.length
-						? ownerFeatures.map((f) => h('span', { key: f.feature_id, className: 'cts-badge pass' }, `${f.feature_id} ${f.name}`))
+						? ownerFeatures.map((f) => h('span', { key: f.feature_id, className: 'cts-badge' }, `${f.feature_id} ${f.name}`))
 						: h('span', { className: 'cts-badge warn' }, '未归属功能点')
 				),
 				h('div', { style: { fontSize: 13.5, lineHeight: 1.65, whiteSpace: 'pre-wrap' } }, selected.statement),
-				selected.human_decision ? h('div', { style: { border: '1px solid var(--border-hair)', padding: 8, background: 'var(--state-pass-soft)', fontSize: 12 } },
+				selected.human_decision ? h('div', { style: { border: '1px solid var(--border-hair)', padding: 8, background: 'var(--bg-canvas)', fontSize: 12 } },
 					h('strong', { style: { display: 'block', marginBottom: 4 } }, '人工澄清定论'),
 					selected.human_decision.question ? h('div', { style: { color: 'var(--ink-secondary)' } }, `问题：${selected.human_decision.question}`) : null,
 					selected.human_decision.answer ? h('div', null, `定论：${selected.human_decision.answer}`) : null
@@ -618,7 +618,7 @@ export function RequirementsStep() {
 					h('div', { style: { fontSize: 11, color: 'var(--ink-secondary)', marginBottom: 6 } }, '原文证据溯源（点击弹窗查看 PDF/DBC 原文）'),
 					h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
 						toArray(selected.evidence_refs).map((eid) => h('button', {
-							key: eid, type: 'button', className: 'cts-btn sm primary',
+							key: eid, type: 'button', className: 'cts-btn sm',
 							onClick: () => openEvidence(eid)
 						}, `查看原文 ${eid}`))
 					)
@@ -681,7 +681,7 @@ export function RequirementsStep() {
 							),
 							tr.trigger ? h('div', null, `触发：${tr.trigger}`) : null,
 							toArray(tr.conditions).length ? h('div', { style: { color: 'var(--ink-secondary)' } }, `条件：${toArray(tr.conditions).join('；')}`) : null,
-							toArray(tr.actions).length ? h('div', { style: { color: 'var(--state-pass)' } }, `动作：${toArray(tr.actions).join('；')}`) : null,
+							toArray(tr.actions).length ? h('div', null, `动作：${toArray(tr.actions).join('；')}`) : null,
 							toArray(tr.unbound_signals).length ? h('div', { style: { color: 'var(--state-fail)', fontSize: 11.5, marginTop: 3 } },
 								`未绑定信号：${toArray(tr.unbound_signals).join('、')}`
 							) : null,
@@ -706,7 +706,7 @@ export function RequirementsStep() {
 		const cands = toArray(selected.candidates);
 		return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
 			h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
-				h('span', { className: 'cts-badge accent' }, selected.kind === 'signal' ? '协议信号绑定' : 'UI 控件绑定'),
+				h('span', { className: 'cts-badge' }, selected.kind === 'signal' ? '协议信号绑定' : 'UI 控件绑定'),
 				h('span', { className: `cts-badge ${selected.status === 'bound' ? 'pass' : 'warn'}` }, selected.status),
 				selected.method ? h('span', { className: 'cts-badge font-mono' }, selected.method) : null,
 				typeof selected.confidence === 'number' ? h('span', { className: 'cts-badge font-mono tnum' }, `置信度 ${Math.round(selected.confidence * 100)}%`) : null

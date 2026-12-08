@@ -586,11 +586,13 @@ function TopBar() {
 
 	const activePhaseRoute = workbench?.phase ? phaseToRoute(workbench.phase) : '';
 	const blockers = workbench?.blockers || [];
-	const runningJobs = jobs.filter((j) => j.status === 'running' || j.status === 'pausing').length;
+	const runningJobs = jobs.filter((j) => ['running', 'pausing', 'cancelling'].includes(j.status)).length;
 	const queuedJobs = jobs.filter((j) => j.status === 'queued').length;
 
 	const activeJob = !liveRun?.running
-		? jobs.find((j) => ['running', 'queued', 'pausing'].includes(j.status))
+		? (jobs.find((j) => ['running', 'pausing', 'cancelling'].includes(j.status))
+			|| jobs.find((j) => j.status === 'queued')
+			|| null)
 		: null;
 	const bannerRun = liveRun?.running ? {
 		label: liveRun.label || '生成中…',
@@ -603,9 +605,23 @@ function TopBar() {
 		const batch = Number(prog.batchDone || 0);
 		const total = Number(prog.batchTotal || 0);
 		const queued = activeJob.status === 'queued';
+		const pausing = activeJob.status === 'pausing';
+		const cancelling = activeJob.status === 'cancelling';
 		return {
-			label: prog.label || (queued ? '后台队列等待执行…' : `后台生成 ${activeJob.kind || '用例'}`),
-			statText: queued ? '排队中（刷新页面不中断）' : `批次 ${batch}${total ? `/${total}` : ''} · 已产出 ${prog.produced ?? 0} 条`,
+			label: pausing
+				? '正在安全暂停当前批次…'
+				: cancelling
+					? '正在取消后台任务…'
+					: (prog.label || (queued
+						? (activeJob.resume_pending ? '后台任务恢复排队中…' : '后台队列等待执行…')
+						: (activeJob.resume_pending ? `后台任务从断点续跑中 (${activeJob.kind || '用例'})` : `后台生成 ${activeJob.kind || '用例'}`))),
+			statText: pausing
+				? `批次 ${batch}${total ? `/${total}` : ''} · 等待当前批落盘`
+				: cancelling
+					? `批次 ${batch}${total ? `/${total}` : ''} · 正在终止`
+					: queued
+						? (activeJob.resume_pending ? '重启/断点续跑排队中' : '排队中（刷新页面不中断）')
+						: `批次 ${batch}${total ? `/${total}` : ''} · 已产出 ${prog.produced ?? 0} 条`,
 			hasTotal: total > 0,
 			pct: total > 0 ? Math.min(100, Math.round((batch / total) * 100)) : (queued ? 12 : 25)
 		};
@@ -2986,9 +3002,9 @@ function RequirementsStep() {
 					selected.approved_at ? h('span', { className: 'cts-badge pass font-mono' }, `批准于 ${String(selected.approved_at).slice(0, 10)}`) : null
 				),
 				h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12.5 } },
-					h('div', null, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '前置条件'), selected.condition || '（缺失）'),
-					h('div', null, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '触发动作'), selected.trigger || '（缺失）'),
-					h('div', { style: { color: selected.expected ? 'var(--state-pass)' : 'var(--state-fail)' } },
+					h('div', null, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '前置条件'), selected.condition || '—'),
+					h('div', null, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '触发动作'), selected.trigger || '—'),
+					h('div', { style: { color: selected.expected ? 'var(--ink-primary)' : 'var(--state-fail)' } },
 						h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '可观察预期'),
 						selected.expected || '（缺失）'
 					),
@@ -3079,15 +3095,15 @@ function RequirementsStep() {
 			const ownerFeatures = features.filter((f) => toArray(f.fact_refs).includes(selected.fact_id));
 			return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
 				h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
-					h('span', { className: 'cts-badge accent' }, selected.fact_id),
+					h('span', { className: 'cts-badge font-mono' }, selected.fact_id),
 					h('span', { className: 'cts-badge' }, selected.type || 'fact'),
 					selected.review_status ? h('span', { className: `cts-badge ${selected.review_status === 'approved' ? 'pass' : 'warn'}` }, selected.review_status) : null,
 					ownerFeatures.length
-						? ownerFeatures.map((f) => h('span', { key: f.feature_id, className: 'cts-badge pass' }, `${f.feature_id} ${f.name}`))
+						? ownerFeatures.map((f) => h('span', { key: f.feature_id, className: 'cts-badge' }, `${f.feature_id} ${f.name}`))
 						: h('span', { className: 'cts-badge warn' }, '未归属功能点')
 				),
 				h('div', { style: { fontSize: 13.5, lineHeight: 1.65, whiteSpace: 'pre-wrap' } }, selected.statement),
-				selected.human_decision ? h('div', { style: { border: '1px solid var(--border-hair)', padding: 8, background: 'var(--state-pass-soft)', fontSize: 12 } },
+				selected.human_decision ? h('div', { style: { border: '1px solid var(--border-hair)', padding: 8, background: 'var(--bg-canvas)', fontSize: 12 } },
 					h('strong', { style: { display: 'block', marginBottom: 4 } }, '人工澄清定论'),
 					selected.human_decision.question ? h('div', { style: { color: 'var(--ink-secondary)' } }, `问题：${selected.human_decision.question}`) : null,
 					selected.human_decision.answer ? h('div', null, `定论：${selected.human_decision.answer}`) : null
@@ -3096,7 +3112,7 @@ function RequirementsStep() {
 					h('div', { style: { fontSize: 11, color: 'var(--ink-secondary)', marginBottom: 6 } }, '原文证据溯源（点击弹窗查看 PDF/DBC 原文）'),
 					h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
 						toArray(selected.evidence_refs).map((eid) => h('button', {
-							key: eid, type: 'button', className: 'cts-btn sm primary',
+							key: eid, type: 'button', className: 'cts-btn sm',
 							onClick: () => openEvidence(eid)
 						}, `查看原文 ${eid}`))
 					)
@@ -3159,7 +3175,7 @@ function RequirementsStep() {
 							),
 							tr.trigger ? h('div', null, `触发：${tr.trigger}`) : null,
 							toArray(tr.conditions).length ? h('div', { style: { color: 'var(--ink-secondary)' } }, `条件：${toArray(tr.conditions).join('；')}`) : null,
-							toArray(tr.actions).length ? h('div', { style: { color: 'var(--state-pass)' } }, `动作：${toArray(tr.actions).join('；')}`) : null,
+							toArray(tr.actions).length ? h('div', null, `动作：${toArray(tr.actions).join('；')}`) : null,
 							toArray(tr.unbound_signals).length ? h('div', { style: { color: 'var(--state-fail)', fontSize: 11.5, marginTop: 3 } },
 								`未绑定信号：${toArray(tr.unbound_signals).join('、')}`
 							) : null,
@@ -3184,7 +3200,7 @@ function RequirementsStep() {
 		const cands = toArray(selected.candidates);
 		return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
 			h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
-				h('span', { className: 'cts-badge accent' }, selected.kind === 'signal' ? '协议信号绑定' : 'UI 控件绑定'),
+				h('span', { className: 'cts-badge' }, selected.kind === 'signal' ? '协议信号绑定' : 'UI 控件绑定'),
 				h('span', { className: `cts-badge ${selected.status === 'bound' ? 'pass' : 'warn'}` }, selected.status),
 				selected.method ? h('span', { className: 'cts-badge font-mono' }, selected.method) : null,
 				typeof selected.confidence === 'number' ? h('span', { className: 'cts-badge font-mono tnum' }, `置信度 ${Math.round(selected.confidence * 100)}%`) : null
@@ -3596,6 +3612,7 @@ function TestingStep() {
 		setActiveAnchor(null);
 	}, [projectId, moduleId]);
 	React.useEffect(() => { setPage(1); }, [tab, filterMode, l3Filter, search]);
+	React.useEffect(() => { setActiveAnchor(null); }, [activeItem?.case_id, activeItem?.point_id, tab]);
 
 	const points = art?.points?.items || [];
 	const cases = art?.cases?.items || [];
@@ -4113,6 +4130,7 @@ function TestingStep() {
 		const defItems = toArray(item.deferred_items);
 		const restoreItems = toArray(item.restore_items);
 		const restoreSteps = toTextLines(item.restore_steps);
+		const stepItems = toArray(item.step_items);
 		const stepLines = toTextLines(item.steps);
 		const expLines = toTextLines(item.expected);
 		const rawFigures = toArray(item.image_refs).filter((f) => f && f.role !== '信号参考' && f.role !== '需求参考');
@@ -4143,10 +4161,11 @@ function TestingStep() {
 
 			// 审核意见卡片
 			(item.review_conclusion || item.review_comment || item.reviewer || item.reviewed_at) ? h('div', {
-				style: { border: '1px solid var(--border-hair)', padding: '8px 10px', background: item.review_status === 'approved' ? 'var(--state-pass-soft)' : 'var(--bg-canvas)', fontSize: 12 }
+				style: { border: '1px solid var(--border-hair)', padding: '8px 10px', background: 'var(--bg-canvas)', fontSize: 12 }
 			},
-				h('div', { style: { fontWeight: 600 } },
-					`评审记录${item.review_conclusion ? ` · ${item.review_conclusion}` : ''}`
+				h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600 } },
+					h('span', null, '评审记录'),
+					item.review_conclusion ? h('span', { className: `cts-badge ${item.review_status === 'approved' ? 'pass' : 'warn'}` }, item.review_conclusion) : null
 				),
 				item.review_comment ? h('div', { style: { marginTop: 4 } }, item.review_comment) : null,
 				(item.reviewer || item.reviewed_at) ? h('div', { className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)', marginTop: 4 } },
@@ -4158,7 +4177,7 @@ function TestingStep() {
 			h('div', null,
 				h('div', { style: { fontWeight: 600, fontSize: 14.5, lineHeight: 1.4 } }, item.title),
 				h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 } },
-					item.priority ? h('span', { className: 'cts-badge accent' }, item.priority) : null,
+					item.priority ? h('span', { className: 'cts-badge' }, item.priority) : null,
 					item.type ? h('span', { className: 'cts-badge' }, item.type) : null,
 					item.case_role ? h('span', { className: 'cts-badge font-mono' }, item.case_role) : null,
 					(item.prd_l3 || item.prd_l4 || item.prd_l5) ? h('span', { className: 'cts-badge' },
@@ -4188,7 +4207,7 @@ function TestingStep() {
 			item.basis ? h('div', { style: { fontSize: 12, color: 'var(--ink-secondary)' } }, h('strong', null, '依据：'), item.basis) : null,
 			toArray(item.signals).length ? h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' } },
 				h('span', { style: { fontSize: 11, color: 'var(--ink-secondary)', marginRight: 4 } }, '待验证信号：'),
-				toArray(item.signals).map((sig, i) => h('span', { key: i, className: 'cts-badge accent' }, sig))
+				toArray(item.signals).map((sig, i) => h('span', { key: i, className: 'cts-badge font-mono' }, sig))
 			) : null,
 			toArray(item.controls).length ? h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' } },
 				h('span', { style: { fontSize: 11, color: 'var(--ink-secondary)', marginRight: 4 } }, '关联控件：'),
@@ -4199,13 +4218,19 @@ function TestingStep() {
 
 			// 逐项判据卡片 (expected_items)
 			expItems.length ? h('div', null,
-				h('div', { style: { fontSize: 11.5, fontWeight: 600, marginBottom: 6 } }, `逐项判据 (${expItems.length}) · 点击高亮对应步骤`),
+				h('div', { style: { fontSize: 11.5, fontWeight: 600, marginBottom: 6 } }, `逐项判据 (${expItems.length}) · 点击聚焦对应步骤`),
 				h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
 					expItems.map((entry, idx) => {
 						const isAct = activeAnchor?.idx === idx;
 						return h('div', {
 							key: entry.id || idx,
-							onClick: () => setActiveAnchor(isAct ? null : { idx, trigger: entry.trigger_step_index ?? entry.trigger, observe: entry.step_index ?? entry.observe }),
+							onClick: () => setActiveAnchor(isAct ? null : {
+								idx,
+								triggerId: entry.trigger_step_id || '',
+								observeId: entry.observe_step_id || '',
+								trigger: entry.trigger_step_index ?? entry.trigger,
+								observe: entry.step_index ?? entry.observe
+							}),
 							style: {
 								border: `1px solid ${isAct ? 'var(--accent)' : 'var(--border-hair)'}`,
 								background: isAct ? 'var(--accent-soft)' : 'var(--bg-canvas)',
@@ -4215,7 +4240,7 @@ function TestingStep() {
 						},
 							h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 4 } },
 								h('strong', { style: { fontSize: 12 } }, entry.object || `判据 ${idx + 1}`),
-								entry.kind ? h('span', { className: 'cts-badge accent' }, entry.kind) : null,
+								entry.kind ? h('span', { className: 'cts-badge' }, entry.kind) : null,
 								entry.signal ? h('span', { className: 'cts-badge font-mono' }, entry.signal) : null,
 								entry.assertion_ref ? h('span', { className: 'cts-badge' }, entry.assertion_ref) : null,
 								Number(entry.frames) > 0 ? h('span', { className: 'cts-badge warn' }, `连续 ${entry.frames} 帧`) : null,
@@ -4235,25 +4260,32 @@ function TestingStep() {
 				)
 			) : null,
 
-			// 操作步骤 + 预期结果
+			// 操作步骤 + 预期结果（有逐项判据时不重复平铺纯文本预期）
 			h('div', null,
 				h('div', { style: { fontSize: 11.5, fontWeight: 600, marginBottom: 4 } }, `操作步骤 (${stepLines.length})`),
 				stepLines.map((s, i) => {
-					const hit = activeAnchor && (activeAnchor.observe === i + 1 || activeAnchor.trigger === i + 1 || activeAnchor.observe === `S0${i + 1}` || activeAnchor.trigger === `S0${i + 1}`);
+					const sid = stepItems[i]?.id || '';
+					const hitTrigger = Boolean(activeAnchor && ((sid && activeAnchor.triggerId === sid) || activeAnchor.trigger === i + 1 || activeAnchor.trigger === `S0${i + 1}`));
+					const hitObserve = Boolean(activeAnchor && ((sid && activeAnchor.observeId === sid) || activeAnchor.observe === i + 1 || activeAnchor.observe === `S0${i + 1}`));
+					const hit = hitTrigger || hitObserve;
+					const displayStep = /^(?:S\d+|\d+)[.、\s]/i.test(s) ? s : `${i + 1}. ${s}`;
 					return h('div', {
-						key: i,
+						key: sid || i,
 						style: {
 							fontSize: 12.5, padding: '4px 6px', marginBottom: 2,
 							background: hit ? 'var(--accent-soft)' : 'transparent',
 							borderLeft: hit ? '2px solid var(--accent)' : '2px solid transparent'
 						}
-					}, `${i + 1}. ${s}`);
+					},
+						hit ? h('span', { className: 'cts-badge accent', style: { marginRight: 6, fontSize: 10, padding: '1px 5px' } }, hitObserve ? '观察' : '触发') : null,
+						displayStep
+					);
 				})
 			),
-			h('div', null,
+			!expItems.length ? h('div', null,
 				h('div', { style: { fontSize: 11.5, fontWeight: 600, marginBottom: 4 } }, `预期结果 (${expLines.length})`),
-				expLines.map((ex, i) => h('div', { key: i, style: { fontSize: 12.5, color: 'var(--state-pass)', marginBottom: 3 } }, `✓ ${ex}`))
-			),
+				expLines.map((ex, i) => h('div', { key: i, style: { fontSize: 12.5, color: 'var(--ink-primary)', marginBottom: 3 } }, `${i + 1}. ${ex}`))
+			) : null,
 
 			// 恢复步骤
 			(restoreItems.length || restoreSteps.length) ? h('div', { style: { border: '1px solid var(--border-hair)', padding: 8, background: 'var(--bg-canvas)' } },
@@ -4348,7 +4380,7 @@ function TestingStep() {
 		return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
 			h('div', { style: { fontWeight: 600, fontSize: 14.5 } }, item.requirement || item.title || item.objective),
 			h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
-				item.priority ? h('span', { className: 'cts-badge accent' }, item.priority) : null,
+				item.priority ? h('span', { className: 'cts-badge' }, item.priority) : null,
 				item.type ? h('span', { className: 'cts-badge' }, item.type) : null,
 				item.feature_id ? h('span', { className: 'cts-badge font-mono' }, item.feature_id) : null,
 				item.classification ? h('span', { className: 'cts-badge' }, item.classification) : null,
@@ -4364,7 +4396,7 @@ function TestingStep() {
 			) : null,
 			item.condition ? h('div', { style: { fontSize: 12.5 } }, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '触发条件'), item.condition) : null,
 			item.action ? h('div', { style: { fontSize: 12.5 } }, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '测试动作'), item.action) : null,
-			item.expected ? h('div', { style: { fontSize: 12.5, color: 'var(--state-pass)' } }, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '预期结果'), item.expected) : null,
+			item.expected ? h('div', { style: { fontSize: 12.5 } }, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '预期结果'), item.expected) : null,
 			item.verification ? h('div', { style: { fontSize: 12.5 } }, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '判定方式'), item.verification) : null,
 			item.recovery ? h('div', { style: { fontSize: 12.5 } }, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '恢复条件'), item.recovery) : null,
 			toArray(item.expected_items).length ? h('div', null,
@@ -4930,6 +4962,12 @@ function DeliveryStep() {
 		}
 	}, [projectId, moduleId, notify]);
 
+	React.useEffect(() => {
+		setDownloads([]);
+		setExportMeta(null);
+		setSelectedPkgId('');
+	}, [projectId, moduleId]);
+
 	React.useEffect(() => { loadAll(); }, [loadAll, revision]);
 
 	const cases = art?.cases?.items || [];
@@ -4942,6 +4980,10 @@ function DeliveryStep() {
 	const deliveryInfo = art?.delivery || {};
 	const latestPkg = currentPkg || (pkgList.length ? pkgList[pkgList.length - 1] : null);
 	const orderedPkgs = [...pkgList].reverse();
+	const frozenPkg = currentPkg?.status === 'frozen'
+		? currentPkg
+		: (isFrozen ? orderedPkgs.find((p) => p.status === 'frozen') || null : null);
+	const isFrozenDelivery = Boolean(isFrozen || currentPkg?.status === 'frozen');
 
 	const funnelStages = [
 		{ name: '证据片段', count: workbench?.basis?.evidence_items ?? 0 },
@@ -5010,6 +5052,8 @@ function DeliveryStep() {
 		setBusy('freeze');
 		try {
 			await apiCall('package.freeze', { project: projectId, module: moduleId, note: '工作台交付冻结' });
+			setDownloads([]);
+			setExportMeta(null);
 			await loadAll();
 			await refreshWorkbench();
 			bumpRevision();
@@ -5025,6 +5069,8 @@ function DeliveryStep() {
 		setBusy('fork');
 		try {
 			await apiCall('package.fork', { project: projectId, module: moduleId, note: '派生新修订版本' });
+			setDownloads([]);
+			setExportMeta(null);
 			await loadAll();
 			await refreshWorkbench();
 			bumpRevision();
@@ -5037,13 +5083,42 @@ function DeliveryStep() {
 	};
 
 	const handleExportBundle = async () => {
+		if (isFrozenDelivery && !frozenPkg?.package_id) {
+			notify('未找到当前冻结交付包版本，请刷新页面后重试', 'warn');
+			return;
+		}
 		setBusy('export');
 		try {
-			const res = await apiCall('artifacts.exportBundle', { project: projectId, module: moduleId });
-			const files = res?.files || res?.downloads || [];
-			setDownloads(Array.isArray(files) ? files : []);
-			setExportMeta(res ? { count: res.count, status: res.status, bench_verified: res.bench_verified } : null);
-			notify('已生成多格式交付包（xlsx / html / json / md）', 'pass');
+			if (isFrozenDelivery) {
+				const res = await apiCall('package.export', {
+					project: projectId,
+					module: moduleId,
+					package_id: frozenPkg.package_id,
+					bundle: true
+				});
+				const files = res?.downloads || res?.files || [];
+				setDownloads(Array.isArray(files) ? files : []);
+				setExportMeta({
+					count: res?.count ?? frozenPkg?.artifacts?.cases?.count ?? cases.length,
+					status: 'frozen',
+					packageId: frozenPkg.package_id,
+					version: frozenPkg.version ?? null,
+					bench_verified: Boolean(res?.bench_verified ?? frozenPkg?.bench_verified)
+				});
+				notify(`已生成正式交付包 ${frozenPkg.package_id}（xlsx / html / json / md）`, 'pass');
+			} else {
+				const res = await apiCall('artifacts.exportBundle', { project: projectId, module: moduleId });
+				const files = res?.files || res?.downloads || [];
+				setDownloads(Array.isArray(files) ? files : []);
+				setExportMeta(res ? {
+					count: res.count,
+					status: res.status || 'candidate',
+					packageId: '',
+					version: null,
+					bench_verified: Boolean(res.bench_verified)
+				} : null);
+				notify('已生成候选评审包（xlsx / html / json / md）', 'pass');
+			}
 		} catch (e) {
 			notify(e.message, 'fail');
 		} finally {
@@ -5077,8 +5152,13 @@ function DeliveryStep() {
 						: h('button', { type: 'button', className: 'cts-btn primary', disabled: !canEdit || !cases.length || busy === 'freeze', onClick: handleFreezePackage },
 							busy === 'freeze' ? '冻结中…' : '冻结交付包'
 						),
-					h('button', { type: 'button', className: 'cts-btn primary', disabled: !cases.length || busy === 'export', onClick: handleExportBundle },
-						busy === 'export' ? '导出中…' : '导出交付包 (xlsx/html/json/md)'
+					h('button', {
+						type: 'button',
+						className: 'cts-btn primary',
+						disabled: loading || (!cases.length && !(frozenPkg?.artifacts?.cases?.count > 0)) || busy === 'export' || (isFrozenDelivery && !frozenPkg?.package_id),
+						onClick: handleExportBundle
+					},
+						busy === 'export' ? '导出中…' : (isFrozenDelivery ? '导出正式交付包 (xlsx/html/json/md)' : '导出候选评审包 (xlsx/html/json/md)')
 					)
 				)
 			),
@@ -5132,9 +5212,9 @@ function DeliveryStep() {
 					// 导出下载列表
 					downloads.length ? h('div', { className: 'cts-panel' },
 						h('div', { className: 'cts-panel-head' },
-							h('span', { className: 'cts-panel-title' }, '本轮导出文件'),
+							h('span', { className: 'cts-panel-title' }, exportMeta?.status === 'frozen' ? '本轮导出文件 · 正式冻结交付' : '本轮导出文件 · 候选评审'),
 							exportMeta ? h('span', { className: 'font-mono tnum', style: { fontSize: 11.5, color: 'var(--ink-secondary)' } },
-								`共 ${exportMeta.count ?? cases.length} 条 · ${exportMeta.status || 'draft'}${exportMeta.bench_verified ? ' · 台架已验' : ''}`
+								`${exportMeta.packageId ? `${exportMeta.packageId}${exportMeta.version ? ` (v${exportMeta.version})` : ''} · ` : ''}共 ${exportMeta.count ?? cases.length} 条 · ${exportMeta.status === 'frozen' ? '正式冻结 (frozen)' : exportMeta.status === 'candidate' ? '候选评审 (candidate)' : (exportMeta.status || 'draft')}${exportMeta.bench_verified ? ' · 台架已验' : ''}`
 							) : null
 						),
 						h('div', { style: { padding: 14, display: 'flex', gap: 10, flexWrap: 'wrap' } },
@@ -6185,16 +6265,32 @@ function CopilotDrawer() {
 }
 
 		// === web/drawers/JobsDrawer.js ===
+const JOB_ACTION_MSG = {
+	'jobs.pause': '已发送安全暂停请求',
+	'jobs.cancel': '已取消后台任务',
+	'jobs.resume': '已触发从断点续跑',
+	'jobs.retryFailed': '已提交续跑未完成/失败项',
+	'jobs.steer': '纠偏指令已下发'
+};
+
 function JobsDrawer() {
 	const {
 		projectId, drawer, setDrawer, liveRun, steerLiveRun, pauseLiveRun,
-		startGenerate, jobs, refreshJobs, refreshWorkbench, bumpRevision, notify
+		startGenerate, jobs, refreshJobs, refreshWorkbench, bumpRevision, notify,
+		canEdit, isFrozen, isReadonly
 	} = useWorkspace();
 
 	const open = drawer === 'jobs';
 	const [steerDraft, setSteerDraft] = React.useState('');
 	const [jobSteerMap, setJobSteerMap] = React.useState({});
 	const [busy, setBusy] = React.useState('');
+	const resumeBlockReason = isReadonly
+		? '当前项目为只读，无法续跑任务'
+		: isFrozen
+			? '当前交付包已冻结，如需续跑请先派生新草稿版本'
+			: !canEdit
+				? '当前上下文不可编辑，暂不可续跑'
+				: '';
 
 	React.useEffect(() => {
 		if (open && projectId) refreshJobs(projectId);
@@ -6220,7 +6316,7 @@ function JobsDrawer() {
 			await refreshJobs(projectId);
 			await refreshWorkbench();
 			bumpRevision();
-			notify('任务操作已执行', 'pass');
+			notify(JOB_ACTION_MSG[action] || '任务操作已执行', 'pass');
 		} catch (e) {
 			notify(e.message, 'fail');
 		} finally {
@@ -6263,7 +6359,10 @@ function JobsDrawer() {
 						)),
 						failures.length > 5 ? h('div', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, `…其余 ${failures.length - 5} 条`) : null,
 						liveRun.kind === 'cases' ? h('button', {
-							type: 'button', className: 'cts-btn sm primary',
+							type: 'button',
+							className: 'cts-btn sm primary',
+							disabled: !canEdit,
+							title: resumeBlockReason || undefined,
 							onClick: () => startGenerate({ kind: 'cases', draft: false, point_ids: failedIds, auto_approve_selected: true }, { label: `仅重试失败项 (${failedIds.length} 条)` })
 						}, `↻ 仅重试失败项 (${failedIds.length})`) : null
 					) : null,
@@ -6289,51 +6388,110 @@ function JobsDrawer() {
 				h('button', { type: 'button', className: 'cts-btn sm', onClick: () => refreshJobs(projectId) }, '刷新')
 			),
 			!jobs.length ? h('div', { style: { color: 'var(--ink-secondary)', fontSize: 12.5 } }, '当前项目暂无后台排队任务。')
-				: jobs.slice().reverse().map((job) => {
-					const prog = job.progress;
-					const failedCount = prog?.failedCount ?? job.result?.failed_ids?.length ?? 0;
-					const stoppedReason = job.error || job.result?.stopped || '';
-					const pendingCount = Number(job.result?.missing || job.result?.pending_ids?.length || 0);
-					const interrupted = job.status === 'completed' && Boolean(stoppedReason);
-					const badgeTone = interrupted ? 'warn' : (job.status === 'completed' ? 'pass' : job.status === 'failed' ? 'fail' : job.status === 'running' ? 'accent' : 'warn');
-					const badgeText = interrupted ? '已中断' : job.status;
-					const canRetry = (job.status === 'failed' || (job.status === 'completed' && (Boolean(stoppedReason) || pendingCount > 0 || failedCount > 0)))
-						&& (failedCount > 0 || pendingCount > 0);
-					return h('div', { key: job.job_id, className: 'cts-panel', style: { padding: 12, display: 'flex', flexDirection: 'column', gap: 8 } },
-						h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
-							h('span', { className: 'font-mono', style: { fontSize: 12, fontWeight: 600 } }, `${job.job_id} · ${job.kind}`),
-							h('span', { className: `cts-badge ${badgeTone}` }, badgeText)
-						),
-						prog ? h('div', { className: 'font-mono tnum', style: { fontSize: 11.5, color: 'var(--ink-secondary)' } },
-							`${prog.label || ''} · 批次 ${prog.batchDone || 0}/${prog.batchTotal || '?'} · 产出 ${prog.produced || 0}${failedCount ? ` · 失败 ${failedCount}` : ''}${pendingCount ? ` · 剩余 ${pendingCount}` : ''}`
-						) : null,
-						stoppedReason ? h('div', { style: { fontSize: 12, color: 'var(--state-fail)' } }, `中断原因：${stoppedReason}`) : null,
-						h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
-							job.status === 'running' ? h('button', { type: 'button', className: 'cts-btn sm', onClick: () => handleJobAction(job.job_id, 'jobs.pause') }, '暂停') : null,
-							['queued', 'running', 'paused'].includes(job.status) ? h('button', { type: 'button', className: 'cts-btn sm danger', onClick: () => handleJobAction(job.job_id, 'jobs.cancel') }, '取消') : null,
-							job.status === 'paused' ? h('button', { type: 'button', className: 'cts-btn sm primary', onClick: () => handleJobAction(job.job_id, 'jobs.resume') }, '▶ 从断点续跑') : null,
-							canRetry ? h('button', { type: 'button', className: 'cts-btn sm primary', onClick: () => handleJobAction(job.job_id, 'jobs.retryFailed') }, '↻ 续跑未完成/失败项') : null
-						),
-						job.status === 'running' ? h('div', { style: { display: 'flex', gap: 6 } },
-							h('input', {
-								className: 'cts-input',
-								value: jobSteerMap[job.job_id] || '',
-								onChange: (e) => setJobSteerMap((prev) => ({ ...prev, [job.job_id]: e.target.value })),
-								placeholder: '向该后台任务发送纠偏指令…'
-							}),
-							h('button', {
-								type: 'button',
-								className: 'cts-btn sm',
-								onClick: async () => {
-									const note = (jobSteerMap[job.job_id] || '').trim();
-									if (!note) return;
-									await handleJobAction(job.job_id, 'jobs.steer', { note });
-									setJobSteerMap((prev) => ({ ...prev, [job.job_id]: '' }));
-								}
-							}, '纠偏')
-						) : null
-					);
-				})
+				: (() => {
+					const hasRunningJob = jobs.some((j) => ['running', 'pausing', 'cancelling'].includes(j.status));
+					return jobs.slice().reverse().map((job) => {
+						const prog = job.progress;
+						const failedCount = prog?.failedCount ?? job.result?.failed_ids?.length ?? 0;
+						const stoppedReason = job.error || job.result?.stopped || '';
+						const pendingCount = Number(job.result?.missing || job.result?.pending_ids?.length || 0);
+						const interrupted = job.status === 'completed' && Boolean(stoppedReason);
+						const partialCompleted = job.status === 'completed' && !interrupted && (failedCount > 0 || pendingCount > 0);
+						const badgeTone = interrupted || partialCompleted
+							? 'warn'
+							: (job.status === 'completed' ? 'pass' : job.status === 'failed' ? 'fail' : job.status === 'running' ? 'accent' : job.status === 'cancelled' ? '' : 'warn');
+						const badgeText = job.status === 'running'
+							? (job.resume_pending ? '续跑中' : '运行中')
+							: job.status === 'queued'
+								? (job.resume_pending ? '排队续跑' : '排队中')
+								: job.status === 'pausing'
+									? '暂停中…'
+									: job.status === 'cancelling'
+										? '取消中…'
+										: job.status === 'paused'
+											? '已暂停'
+											: job.status === 'cancelled'
+												? '已取消'
+												: job.status === 'failed'
+													? '失败'
+													: job.status === 'completed'
+														? (interrupted ? '已中断' : partialCompleted ? '部分完成' : '已完成')
+														: job.status;
+						const statusHint = job.status === 'queued'
+							? (job.resume_pending
+								? '已从断点/重启恢复并入队，等待执行'
+								: (hasRunningJob ? '排队中，等待前序任务完成后自动执行' : '排队待调度，如未自动启动可点击触发续跑'))
+							: job.status === 'pausing'
+								? '正在等待当前批次安全落盘后暂停…'
+								: job.status === 'cancelling'
+									? '正在终止当前批次…'
+									: '';
+						// 后端 resumeJob 支持 paused/failed/queued 并会带 _resume_job 保留已落盘批次；completed 且有缺口/中断时走 jobs.retryFailed
+						const canResume = ['paused', 'failed'].includes(job.status) || (job.status === 'queued' && !hasRunningJob);
+						const canRetryCompleted = job.status === 'completed' && (Boolean(stoppedReason) || pendingCount > 0 || failedCount > 0);
+						const jobBusy = busy.endsWith(`-${job.job_id}`);
+						const actionBusy = (act) => busy === `${act}-${job.job_id}`;
+						return h('div', { key: job.job_id, className: 'cts-panel', style: { padding: 12, display: 'flex', flexDirection: 'column', gap: 8 } },
+							h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center' } },
+								h('span', { className: 'font-mono', style: { fontSize: 12, fontWeight: 600 } }, `${job.job_id} · ${job.kind}`),
+								h('span', { className: `cts-badge ${badgeTone}` }, badgeText)
+							),
+							prog ? h('div', { className: 'font-mono tnum', style: { fontSize: 11.5, color: 'var(--ink-secondary)' } },
+								`${prog.label || ''} · 批次 ${prog.batchDone || 0}/${prog.batchTotal || '?'} · 产出 ${prog.produced || 0}${failedCount ? ` · 失败 ${failedCount}` : ''}${pendingCount ? ` · 剩余 ${pendingCount}` : ''}`
+							) : null,
+							statusHint ? h('div', { style: { fontSize: 11.5, color: 'var(--ink-secondary)' } }, statusHint) : null,
+							stoppedReason ? h('div', { style: { fontSize: 12, color: 'var(--state-fail)' } }, `中断原因：${stoppedReason}`) : null,
+							h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+								['running', 'pausing'].includes(job.status) ? h('button', {
+									type: 'button',
+									className: 'cts-btn sm',
+									disabled: jobBusy || job.status === 'pausing',
+									onClick: () => handleJobAction(job.job_id, 'jobs.pause')
+								}, (actionBusy('jobs.pause') || job.status === 'pausing') ? '暂停中…' : '暂停') : null,
+								['queued', 'running', 'paused', 'pausing', 'cancelling'].includes(job.status) ? h('button', {
+									type: 'button',
+									className: 'cts-btn sm danger',
+									disabled: jobBusy || job.status === 'cancelling',
+									onClick: () => handleJobAction(job.job_id, 'jobs.cancel')
+								}, (actionBusy('jobs.cancel') || job.status === 'cancelling') ? '取消中…' : '取消') : null,
+								canResume ? h('button', {
+									type: 'button',
+									className: 'cts-btn sm primary',
+									disabled: jobBusy || !canEdit,
+									title: resumeBlockReason || undefined,
+									onClick: () => handleJobAction(job.job_id, 'jobs.resume')
+								}, actionBusy('jobs.resume') ? '续跑中…' : (job.status === 'queued' ? '▶ 触发续跑' : '▶ 从断点续跑')) : null,
+								canRetryCompleted ? h('button', {
+									type: 'button',
+									className: 'cts-btn sm primary',
+									disabled: jobBusy || !canEdit,
+									title: resumeBlockReason || undefined,
+									onClick: () => handleJobAction(job.job_id, 'jobs.retryFailed')
+								}, actionBusy('jobs.retryFailed') ? '提交中…' : '↻ 续跑未完成/失败项') : null
+							),
+							job.status === 'running' ? h('div', { style: { display: 'flex', gap: 6 } },
+								h('input', {
+									className: 'cts-input',
+									disabled: jobBusy,
+									value: jobSteerMap[job.job_id] || '',
+									onChange: (e) => setJobSteerMap((prev) => ({ ...prev, [job.job_id]: e.target.value })),
+									placeholder: '向该后台任务发送纠偏指令…'
+								}),
+								h('button', {
+									type: 'button',
+									className: 'cts-btn sm',
+									disabled: jobBusy || !(jobSteerMap[job.job_id] || '').trim(),
+									onClick: async () => {
+										const note = (jobSteerMap[job.job_id] || '').trim();
+										if (!note) return;
+										await handleJobAction(job.job_id, 'jobs.steer', { note });
+										setJobSteerMap((prev) => ({ ...prev, [job.job_id]: '' }));
+									}
+								}, actionBusy('jobs.steer') ? '发送中…' : '纠偏')
+							) : null
+						);
+					});
+				})()
 		)
 	);
 }

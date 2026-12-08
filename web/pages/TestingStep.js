@@ -78,6 +78,7 @@ export function TestingStep() {
 		setActiveAnchor(null);
 	}, [projectId, moduleId]);
 	React.useEffect(() => { setPage(1); }, [tab, filterMode, l3Filter, search]);
+	React.useEffect(() => { setActiveAnchor(null); }, [activeItem?.case_id, activeItem?.point_id, tab]);
 
 	const points = art?.points?.items || [];
 	const cases = art?.cases?.items || [];
@@ -595,6 +596,7 @@ export function TestingStep() {
 		const defItems = toArray(item.deferred_items);
 		const restoreItems = toArray(item.restore_items);
 		const restoreSteps = toTextLines(item.restore_steps);
+		const stepItems = toArray(item.step_items);
 		const stepLines = toTextLines(item.steps);
 		const expLines = toTextLines(item.expected);
 		const rawFigures = toArray(item.image_refs).filter((f) => f && f.role !== '信号参考' && f.role !== '需求参考');
@@ -625,10 +627,11 @@ export function TestingStep() {
 
 			// 审核意见卡片
 			(item.review_conclusion || item.review_comment || item.reviewer || item.reviewed_at) ? h('div', {
-				style: { border: '1px solid var(--border-hair)', padding: '8px 10px', background: item.review_status === 'approved' ? 'var(--state-pass-soft)' : 'var(--bg-canvas)', fontSize: 12 }
+				style: { border: '1px solid var(--border-hair)', padding: '8px 10px', background: 'var(--bg-canvas)', fontSize: 12 }
 			},
-				h('div', { style: { fontWeight: 600 } },
-					`评审记录${item.review_conclusion ? ` · ${item.review_conclusion}` : ''}`
+				h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, fontWeight: 600 } },
+					h('span', null, '评审记录'),
+					item.review_conclusion ? h('span', { className: `cts-badge ${item.review_status === 'approved' ? 'pass' : 'warn'}` }, item.review_conclusion) : null
 				),
 				item.review_comment ? h('div', { style: { marginTop: 4 } }, item.review_comment) : null,
 				(item.reviewer || item.reviewed_at) ? h('div', { className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)', marginTop: 4 } },
@@ -640,7 +643,7 @@ export function TestingStep() {
 			h('div', null,
 				h('div', { style: { fontWeight: 600, fontSize: 14.5, lineHeight: 1.4 } }, item.title),
 				h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 } },
-					item.priority ? h('span', { className: 'cts-badge accent' }, item.priority) : null,
+					item.priority ? h('span', { className: 'cts-badge' }, item.priority) : null,
 					item.type ? h('span', { className: 'cts-badge' }, item.type) : null,
 					item.case_role ? h('span', { className: 'cts-badge font-mono' }, item.case_role) : null,
 					(item.prd_l3 || item.prd_l4 || item.prd_l5) ? h('span', { className: 'cts-badge' },
@@ -670,7 +673,7 @@ export function TestingStep() {
 			item.basis ? h('div', { style: { fontSize: 12, color: 'var(--ink-secondary)' } }, h('strong', null, '依据：'), item.basis) : null,
 			toArray(item.signals).length ? h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' } },
 				h('span', { style: { fontSize: 11, color: 'var(--ink-secondary)', marginRight: 4 } }, '待验证信号：'),
-				toArray(item.signals).map((sig, i) => h('span', { key: i, className: 'cts-badge accent' }, sig))
+				toArray(item.signals).map((sig, i) => h('span', { key: i, className: 'cts-badge font-mono' }, sig))
 			) : null,
 			toArray(item.controls).length ? h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 4, alignItems: 'center' } },
 				h('span', { style: { fontSize: 11, color: 'var(--ink-secondary)', marginRight: 4 } }, '关联控件：'),
@@ -681,13 +684,19 @@ export function TestingStep() {
 
 			// 逐项判据卡片 (expected_items)
 			expItems.length ? h('div', null,
-				h('div', { style: { fontSize: 11.5, fontWeight: 600, marginBottom: 6 } }, `逐项判据 (${expItems.length}) · 点击高亮对应步骤`),
+				h('div', { style: { fontSize: 11.5, fontWeight: 600, marginBottom: 6 } }, `逐项判据 (${expItems.length}) · 点击聚焦对应步骤`),
 				h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
 					expItems.map((entry, idx) => {
 						const isAct = activeAnchor?.idx === idx;
 						return h('div', {
 							key: entry.id || idx,
-							onClick: () => setActiveAnchor(isAct ? null : { idx, trigger: entry.trigger_step_index ?? entry.trigger, observe: entry.step_index ?? entry.observe }),
+							onClick: () => setActiveAnchor(isAct ? null : {
+								idx,
+								triggerId: entry.trigger_step_id || '',
+								observeId: entry.observe_step_id || '',
+								trigger: entry.trigger_step_index ?? entry.trigger,
+								observe: entry.step_index ?? entry.observe
+							}),
 							style: {
 								border: `1px solid ${isAct ? 'var(--accent)' : 'var(--border-hair)'}`,
 								background: isAct ? 'var(--accent-soft)' : 'var(--bg-canvas)',
@@ -697,7 +706,7 @@ export function TestingStep() {
 						},
 							h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center', marginBottom: 4 } },
 								h('strong', { style: { fontSize: 12 } }, entry.object || `判据 ${idx + 1}`),
-								entry.kind ? h('span', { className: 'cts-badge accent' }, entry.kind) : null,
+								entry.kind ? h('span', { className: 'cts-badge' }, entry.kind) : null,
 								entry.signal ? h('span', { className: 'cts-badge font-mono' }, entry.signal) : null,
 								entry.assertion_ref ? h('span', { className: 'cts-badge' }, entry.assertion_ref) : null,
 								Number(entry.frames) > 0 ? h('span', { className: 'cts-badge warn' }, `连续 ${entry.frames} 帧`) : null,
@@ -717,25 +726,32 @@ export function TestingStep() {
 				)
 			) : null,
 
-			// 操作步骤 + 预期结果
+			// 操作步骤 + 预期结果（有逐项判据时不重复平铺纯文本预期）
 			h('div', null,
 				h('div', { style: { fontSize: 11.5, fontWeight: 600, marginBottom: 4 } }, `操作步骤 (${stepLines.length})`),
 				stepLines.map((s, i) => {
-					const hit = activeAnchor && (activeAnchor.observe === i + 1 || activeAnchor.trigger === i + 1 || activeAnchor.observe === `S0${i + 1}` || activeAnchor.trigger === `S0${i + 1}`);
+					const sid = stepItems[i]?.id || '';
+					const hitTrigger = Boolean(activeAnchor && ((sid && activeAnchor.triggerId === sid) || activeAnchor.trigger === i + 1 || activeAnchor.trigger === `S0${i + 1}`));
+					const hitObserve = Boolean(activeAnchor && ((sid && activeAnchor.observeId === sid) || activeAnchor.observe === i + 1 || activeAnchor.observe === `S0${i + 1}`));
+					const hit = hitTrigger || hitObserve;
+					const displayStep = /^(?:S\d+|\d+)[.、\s]/i.test(s) ? s : `${i + 1}. ${s}`;
 					return h('div', {
-						key: i,
+						key: sid || i,
 						style: {
 							fontSize: 12.5, padding: '4px 6px', marginBottom: 2,
 							background: hit ? 'var(--accent-soft)' : 'transparent',
 							borderLeft: hit ? '2px solid var(--accent)' : '2px solid transparent'
 						}
-					}, `${i + 1}. ${s}`);
+					},
+						hit ? h('span', { className: 'cts-badge accent', style: { marginRight: 6, fontSize: 10, padding: '1px 5px' } }, hitObserve ? '观察' : '触发') : null,
+						displayStep
+					);
 				})
 			),
-			h('div', null,
+			!expItems.length ? h('div', null,
 				h('div', { style: { fontSize: 11.5, fontWeight: 600, marginBottom: 4 } }, `预期结果 (${expLines.length})`),
-				expLines.map((ex, i) => h('div', { key: i, style: { fontSize: 12.5, color: 'var(--state-pass)', marginBottom: 3 } }, `✓ ${ex}`))
-			),
+				expLines.map((ex, i) => h('div', { key: i, style: { fontSize: 12.5, color: 'var(--ink-primary)', marginBottom: 3 } }, `${i + 1}. ${ex}`))
+			) : null,
 
 			// 恢复步骤
 			(restoreItems.length || restoreSteps.length) ? h('div', { style: { border: '1px solid var(--border-hair)', padding: 8, background: 'var(--bg-canvas)' } },
@@ -830,7 +846,7 @@ export function TestingStep() {
 		return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
 			h('div', { style: { fontWeight: 600, fontSize: 14.5 } }, item.requirement || item.title || item.objective),
 			h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
-				item.priority ? h('span', { className: 'cts-badge accent' }, item.priority) : null,
+				item.priority ? h('span', { className: 'cts-badge' }, item.priority) : null,
 				item.type ? h('span', { className: 'cts-badge' }, item.type) : null,
 				item.feature_id ? h('span', { className: 'cts-badge font-mono' }, item.feature_id) : null,
 				item.classification ? h('span', { className: 'cts-badge' }, item.classification) : null,
@@ -846,7 +862,7 @@ export function TestingStep() {
 			) : null,
 			item.condition ? h('div', { style: { fontSize: 12.5 } }, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '触发条件'), item.condition) : null,
 			item.action ? h('div', { style: { fontSize: 12.5 } }, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '测试动作'), item.action) : null,
-			item.expected ? h('div', { style: { fontSize: 12.5, color: 'var(--state-pass)' } }, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '预期结果'), item.expected) : null,
+			item.expected ? h('div', { style: { fontSize: 12.5 } }, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '预期结果'), item.expected) : null,
 			item.verification ? h('div', { style: { fontSize: 12.5 } }, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '判定方式'), item.verification) : null,
 			item.recovery ? h('div', { style: { fontSize: 12.5 } }, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '恢复条件'), item.recovery) : null,
 			toArray(item.expected_items).length ? h('div', null,
