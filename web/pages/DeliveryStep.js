@@ -37,6 +37,12 @@ export function DeliveryStep() {
 		}
 	}, [projectId, moduleId, notify]);
 
+	React.useEffect(() => {
+		setDownloads([]);
+		setExportMeta(null);
+		setSelectedPkgId('');
+	}, [projectId, moduleId]);
+
 	React.useEffect(() => { loadAll(); }, [loadAll, revision]);
 
 	const cases = art?.cases?.items || [];
@@ -49,6 +55,10 @@ export function DeliveryStep() {
 	const deliveryInfo = art?.delivery || {};
 	const latestPkg = currentPkg || (pkgList.length ? pkgList[pkgList.length - 1] : null);
 	const orderedPkgs = [...pkgList].reverse();
+	const frozenPkg = currentPkg?.status === 'frozen'
+		? currentPkg
+		: (isFrozen ? orderedPkgs.find((p) => p.status === 'frozen') || null : null);
+	const isFrozenDelivery = Boolean(isFrozen || currentPkg?.status === 'frozen');
 
 	const funnelStages = [
 		{ name: '证据片段', count: workbench?.basis?.evidence_items ?? 0 },
@@ -117,6 +127,8 @@ export function DeliveryStep() {
 		setBusy('freeze');
 		try {
 			await apiCall('package.freeze', { project: projectId, module: moduleId, note: '工作台交付冻结' });
+			setDownloads([]);
+			setExportMeta(null);
 			await loadAll();
 			await refreshWorkbench();
 			bumpRevision();
@@ -132,6 +144,8 @@ export function DeliveryStep() {
 		setBusy('fork');
 		try {
 			await apiCall('package.fork', { project: projectId, module: moduleId, note: '派生新修订版本' });
+			setDownloads([]);
+			setExportMeta(null);
 			await loadAll();
 			await refreshWorkbench();
 			bumpRevision();
@@ -144,13 +158,42 @@ export function DeliveryStep() {
 	};
 
 	const handleExportBundle = async () => {
+		if (isFrozenDelivery && !frozenPkg?.package_id) {
+			notify('未找到当前冻结交付包版本，请刷新页面后重试', 'warn');
+			return;
+		}
 		setBusy('export');
 		try {
-			const res = await apiCall('artifacts.exportBundle', { project: projectId, module: moduleId });
-			const files = res?.files || res?.downloads || [];
-			setDownloads(Array.isArray(files) ? files : []);
-			setExportMeta(res ? { count: res.count, status: res.status, bench_verified: res.bench_verified } : null);
-			notify('已生成多格式交付包（xlsx / html / json / md）', 'pass');
+			if (isFrozenDelivery) {
+				const res = await apiCall('package.export', {
+					project: projectId,
+					module: moduleId,
+					package_id: frozenPkg.package_id,
+					bundle: true
+				});
+				const files = res?.downloads || res?.files || [];
+				setDownloads(Array.isArray(files) ? files : []);
+				setExportMeta({
+					count: res?.count ?? frozenPkg?.artifacts?.cases?.count ?? cases.length,
+					status: 'frozen',
+					packageId: frozenPkg.package_id,
+					version: frozenPkg.version ?? null,
+					bench_verified: Boolean(res?.bench_verified ?? frozenPkg?.bench_verified)
+				});
+				notify(`已生成正式交付包 ${frozenPkg.package_id}（xlsx / html / json / md）`, 'pass');
+			} else {
+				const res = await apiCall('artifacts.exportBundle', { project: projectId, module: moduleId });
+				const files = res?.files || res?.downloads || [];
+				setDownloads(Array.isArray(files) ? files : []);
+				setExportMeta(res ? {
+					count: res.count,
+					status: res.status || 'candidate',
+					packageId: '',
+					version: null,
+					bench_verified: Boolean(res.bench_verified)
+				} : null);
+				notify('已生成候选评审包（xlsx / html / json / md）', 'pass');
+			}
 		} catch (e) {
 			notify(e.message, 'fail');
 		} finally {
@@ -184,8 +227,13 @@ export function DeliveryStep() {
 						: h('button', { type: 'button', className: 'cts-btn primary', disabled: !canEdit || !cases.length || busy === 'freeze', onClick: handleFreezePackage },
 							busy === 'freeze' ? '冻结中…' : '冻结交付包'
 						),
-					h('button', { type: 'button', className: 'cts-btn primary', disabled: !cases.length || busy === 'export', onClick: handleExportBundle },
-						busy === 'export' ? '导出中…' : '导出交付包 (xlsx/html/json/md)'
+					h('button', {
+						type: 'button',
+						className: 'cts-btn primary',
+						disabled: loading || (!cases.length && !(frozenPkg?.artifacts?.cases?.count > 0)) || busy === 'export' || (isFrozenDelivery && !frozenPkg?.package_id),
+						onClick: handleExportBundle
+					},
+						busy === 'export' ? '导出中…' : (isFrozenDelivery ? '导出正式交付包 (xlsx/html/json/md)' : '导出候选评审包 (xlsx/html/json/md)')
 					)
 				)
 			),
@@ -239,9 +287,9 @@ export function DeliveryStep() {
 					// 导出下载列表
 					downloads.length ? h('div', { className: 'cts-panel' },
 						h('div', { className: 'cts-panel-head' },
-							h('span', { className: 'cts-panel-title' }, '本轮导出文件'),
+							h('span', { className: 'cts-panel-title' }, exportMeta?.status === 'frozen' ? '本轮导出文件 · 正式冻结交付' : '本轮导出文件 · 候选评审'),
 							exportMeta ? h('span', { className: 'font-mono tnum', style: { fontSize: 11.5, color: 'var(--ink-secondary)' } },
-								`共 ${exportMeta.count ?? cases.length} 条 · ${exportMeta.status || 'draft'}${exportMeta.bench_verified ? ' · 台架已验' : ''}`
+								`${exportMeta.packageId ? `${exportMeta.packageId}${exportMeta.version ? ` (v${exportMeta.version})` : ''} · ` : ''}共 ${exportMeta.count ?? cases.length} 条 · ${exportMeta.status === 'frozen' ? '正式冻结 (frozen)' : exportMeta.status === 'candidate' ? '候选评审 (candidate)' : (exportMeta.status || 'draft')}${exportMeta.bench_verified ? ' · 台架已验' : ''}`
 							) : null
 						),
 						h('div', { style: { padding: 14, display: 'flex', gap: 10, flexWrap: 'wrap' } },

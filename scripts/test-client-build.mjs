@@ -136,4 +136,131 @@ try {
 	fs.rmSync(tmpRoot, { recursive: true, force: true });
 }
 
+// 回归校验：构建出的 client.js 中 DeliveryStep 冻结态走 package.export，JobsDrawer 续跑与禁用态对齐后端
+{
+	const stateQueue = [];
+	let stateIdx = 0;
+	let mockCtxValue = {};
+	const apiCalls = [];
+	const hooksReact = {
+		...mockReact,
+		createContext: (val) => ({ Provider: 'Provider', _default: val }),
+		useContext: () => mockCtxValue,
+		useState: (init) => {
+			const val = stateIdx < stateQueue.length
+				? stateQueue[stateIdx]
+				: (typeof init === 'function' ? init() : init);
+			stateIdx += 1;
+			return [val, noop];
+		}
+	};
+	const findNodes = (node, pred, out = []) => {
+		if (!node || typeof node !== 'object') return out;
+		if (Array.isArray(node)) { node.forEach((n) => findNodes(n, pred, out)); return out; }
+		if (pred(node)) out.push(node);
+		if (node.children) findNodes(node.children, pred, out);
+		return out;
+	};
+	const textOf = (node) => {
+		if (node == null || typeof node === 'boolean') return '';
+		if (typeof node === 'string' || typeof node === 'number') return String(node);
+		if (Array.isArray(node)) return node.map(textOf).join('');
+		return textOf(node.children);
+	};
+
+	let uiMod = null;
+	const uiSandbox = {
+		window: { __ModuleLoader__: { load(m) { uiMod = m; } } },
+		localStorage: { getItem: () => '', setItem: noop, removeItem: noop },
+		fetch: async (_url, opts) => {
+			apiCalls.push(JSON.parse(opts.body));
+			return {
+				ok: true,
+				json: async () => ({ ok: true, state: { count: 594, downloads: [], files: [], status: 'candidate' } })
+			};
+		},
+		setTimeout, clearTimeout, setInterval, clearInterval
+	};
+	uiSandbox.globalThis = uiSandbox;
+	vm.runInNewContext(code, uiSandbox, { filename: 'client.js' });
+	const uiRegs = [];
+	uiMod.factory(() => hooksReact).apply({
+		slots: {
+			inject: (_s, fn) => fn(),
+			register: (meta, comp) => { uiRegs.push({ meta, comp }); return { meta, comp }; }
+		}
+	});
+	// 从 Boundary -> Page -> WorkspaceProvider -> WorkbenchShell 取出组件引用
+	const boundaryVnode = uiRegs[0].comp();
+	const pageVnode = new boundaryVnode.type({ ...boundaryVnode.props, children: boundaryVnode.children[0] }).render();
+	const providerVnode = pageVnode.type();
+	mockCtxValue = { projectId: 'P-1', moduleId: 'M-1', route: 'delivery', jobs: [], workbench: {} };
+	stateIdx = 0;
+	stateQueue.length = 0;
+	const shellVnode = providerVnode.children[0].type();
+	const compMap = new Map();
+	for (const n of findNodes(shellVnode, (x) => typeof x.type === 'function')) {
+		compMap.set(n.type.name, n.type);
+	}
+	const DeliveryStepComp = compMap.get('DeliveryStep');
+	const JobsDrawerComp = compMap.get('JobsDrawer');
+	assert.ok(DeliveryStepComp && JobsDrawerComp, '应能从 client.js 解析 DeliveryStep 与 JobsDrawer');
+
+	// 1. DeliveryStep 冻结态点击导出必须走 package.export
+	const frozenPkg = { package_id: 'PKG-001-12345678', version: 1, status: 'frozen', artifacts: { cases: { count: 594 } } };
+	mockCtxValue = {
+		projectId: 'P-1', moduleId: 'M-1', workbench: {}, isFrozen: true, isReadonly: false, canEdit: false,
+		refreshWorkbench: async () => {}, navigate: noop, notify: noop, revision: 0, bumpRevision: noop
+	};
+	stateQueue.splice(0, stateQueue.length, { cases: { items: [{ case_id: 'C-1' }] }, points: { items: [] }, facts: { items: [] }, delivery: {} }, [frozenPkg], frozenPkg);
+	stateIdx = 0;
+	const frozenTree = DeliveryStepComp();
+	const frozenBtn = findNodes(frozenTree, (n) => n.type === 'button' && textOf(n).includes('导出正式交付包'))[0];
+	assert.ok(frozenBtn && !frozenBtn.props.disabled, '冻结态导出正式交付包按钮应可用');
+	await frozenBtn.props.onClick();
+	assert.deepEqual(apiCalls.at(-1), {
+		action: 'package.export', project: 'P-1', module: 'M-1', package_id: 'PKG-001-12345678', bundle: true
+	});
+
+	// 2. DeliveryStep 草稿态点击导出仍走 artifacts.exportBundle
+	mockCtxValue = { ...mockCtxValue, isFrozen: false, canEdit: true };
+	stateQueue.splice(0, stateQueue.length, { cases: { items: [{ case_id: 'C-1' }] }, points: { items: [] }, facts: { items: [] }, delivery: {} }, [], null);
+	stateIdx = 0;
+	const draftTree = DeliveryStepComp();
+	const draftBtn = findNodes(draftTree, (n) => n.type === 'button' && textOf(n).includes('导出候选评审包'))[0];
+	assert.ok(draftBtn && !draftBtn.props.disabled, '草稿态导出候选评审包按钮应可用');
+	await draftBtn.props.onClick();
+	assert.deepEqual(apiCalls.at(-1), { action: 'artifacts.exportBundle', project: 'P-1', module: 'M-1' });
+
+	// 3. JobsDrawer：无 failedCount 的 failed 任务、paused、孤立 queued 均有续跑入口，冻结态全部禁用
+	const sampleJobs = [
+		{ job_id: 'J-fail0', kind: 'cases', status: 'failed', error: '服务重启中断' },
+		{ job_id: 'J-pause', kind: 'cases', status: 'paused', progress: { label: '生成中', batchDone: 2, batchTotal: 5, produced: 8 } },
+		{ job_id: 'J-queue', kind: 'cases', status: 'queued', resume_pending: true },
+		{ job_id: 'J-stop', kind: 'cases', status: 'completed', result: { stopped: '暂停', missing: 3 } }
+	];
+	mockCtxValue = {
+		projectId: 'P-1', drawer: 'jobs', setDrawer: noop, liveRun: null, steerLiveRun: noop, pauseLiveRun: noop,
+		startGenerate: noop, jobs: sampleJobs, refreshJobs: async () => [], refreshWorkbench: async () => {},
+		bumpRevision: noop, notify: noop, canEdit: true, isFrozen: false, isReadonly: false
+	};
+	stateQueue.length = 0;
+	stateIdx = 0;
+	const jobsTree = JobsDrawerComp();
+	const resumeBtns = findNodes(jobsTree, (n) => n.type === 'button' && textOf(n).includes('从断点续跑'));
+	const triggerBtn = findNodes(jobsTree, (n) => n.type === 'button' && textOf(n).includes('触发续跑'))[0];
+	const retryBtn = findNodes(jobsTree, (n) => n.type === 'button' && textOf(n).includes('续跑未完成/失败项'))[0];
+	assert.equal(resumeBtns.length, 2, 'failed（即使 failedCount=0）与 paused 均应提供断点续跑按钮');
+	assert.ok(triggerBtn && !triggerBtn.props.disabled, '无运行中任务时孤立 queued 应可触发续跑');
+	assert.ok(retryBtn && !retryBtn.props.disabled, 'completed 带缺口应可重试未完成项');
+	await resumeBtns[0].props.onClick();
+	assert.equal(apiCalls.at(-1).action, 'jobs.resume');
+
+	mockCtxValue = { ...mockCtxValue, canEdit: false, isFrozen: true };
+	stateIdx = 0;
+	const frozenJobsTree = JobsDrawerComp();
+	const frozenResumeBtns = findNodes(frozenJobsTree, (n) => n.type === 'button' && (textOf(n).includes('续跑') || textOf(n).includes('重试')));
+	assert.ok(frozenResumeBtns.length >= 4 && frozenResumeBtns.every((b) => b.props.disabled === true), '冻结态下所有续跑按钮必须禁用');
+}
+
 console.log('test-client-build: all assertions passed');

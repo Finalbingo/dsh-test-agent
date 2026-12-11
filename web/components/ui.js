@@ -10,11 +10,13 @@ export function TopBar() {
 
 	const activePhaseRoute = workbench?.phase ? phaseToRoute(workbench.phase) : '';
 	const blockers = workbench?.blockers || [];
-	const runningJobs = jobs.filter((j) => j.status === 'running' || j.status === 'pausing').length;
+	const runningJobs = jobs.filter((j) => ['running', 'pausing', 'cancelling'].includes(j.status)).length;
 	const queuedJobs = jobs.filter((j) => j.status === 'queued').length;
 
 	const activeJob = !liveRun?.running
-		? jobs.find((j) => ['running', 'queued', 'pausing'].includes(j.status))
+		? (jobs.find((j) => ['running', 'pausing', 'cancelling'].includes(j.status))
+			|| jobs.find((j) => j.status === 'queued')
+			|| null)
 		: null;
 	const bannerRun = liveRun?.running ? {
 		label: liveRun.label || '生成中…',
@@ -27,9 +29,23 @@ export function TopBar() {
 		const batch = Number(prog.batchDone || 0);
 		const total = Number(prog.batchTotal || 0);
 		const queued = activeJob.status === 'queued';
+		const pausing = activeJob.status === 'pausing';
+		const cancelling = activeJob.status === 'cancelling';
 		return {
-			label: prog.label || (queued ? '后台队列等待执行…' : `后台生成 ${activeJob.kind || '用例'}`),
-			statText: queued ? '排队中（刷新页面不中断）' : `批次 ${batch}${total ? `/${total}` : ''} · 已产出 ${prog.produced ?? 0} 条`,
+			label: pausing
+				? '正在安全暂停当前批次…'
+				: cancelling
+					? '正在取消后台任务…'
+					: (prog.label || (queued
+						? (activeJob.resume_pending ? '后台任务恢复排队中…' : '后台队列等待执行…')
+						: (activeJob.resume_pending ? `后台任务从断点续跑中 (${activeJob.kind || '用例'})` : `后台生成 ${activeJob.kind || '用例'}`))),
+			statText: pausing
+				? `批次 ${batch}${total ? `/${total}` : ''} · 等待当前批落盘`
+				: cancelling
+					? `批次 ${batch}${total ? `/${total}` : ''} · 正在终止`
+					: queued
+						? (activeJob.resume_pending ? '重启/断点续跑排队中' : '排队中（刷新页面不中断）')
+						: `批次 ${batch}${total ? `/${total}` : ''} · 已产出 ${prog.produced ?? 0} 条`,
 			hasTotal: total > 0,
 			pct: total > 0 ? Math.min(100, Math.round((batch / total) * 100)) : (queued ? 12 : 25)
 		};
