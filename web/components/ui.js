@@ -222,7 +222,7 @@ export function BlockerBanner() {
 					navigate(dest, tab);
 					if (tab) setSubTab(tab);
 				}
-			}, next.label) : null
+			}, first && next.label === first.reason ? '前往处理 →' : next.label) : null
 		)
 	);
 }

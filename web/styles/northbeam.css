@@ -756,7 +756,7 @@
 .cts-footer-inner {
   max-width: 1440px;
   margin: 0 auto;
-  padding: 8px 28px;
+  padding: 8px 88px 8px 28px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1679,7 +1679,8 @@ button.cts-asset-proj-chip:hover {
 }
 
 @media (max-width: 640px) {
-  .cts-topbar-inner, .cts-main, .cts-blocker-inner, .cts-footer-inner { padding-left: 14px; padding-right: 14px; }
+  .cts-topbar-inner, .cts-main, .cts-blocker-inner { padding-left: 14px; padding-right: 14px; }
+  .cts-footer-inner { padding-left: 14px; padding-right: 76px; }
   .cts-kpi-cell { padding: 14px 16px; }
   .cts-kpi-val { font-size: 22px; }
   .cts-steps { width: 100%; overflow-x: auto; }

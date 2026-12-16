@@ -1266,7 +1266,12 @@ export function TestingStep() {
 										}
 									}, editingId ? '取消编辑' : '编辑'),
 									h('button', { type: 'button', className: 'cts-btn sm', disabled: busy.startsWith('regen-'), onClick: () => handleRegenerate(tab, tab === 'points' ? activeItem.point_id : activeItem.case_id) }, '重写'),
-									h('button', { type: 'button', className: 'cts-btn sm primary', disabled: busy === (tab === 'points' ? activeItem.point_id : activeItem.case_id), onClick: () => handleDecision(tab, tab === 'points' ? activeItem.point_id : activeItem.case_id, 'approve') }, tab === 'cases' ? '评审并批准' : '批准')
+									h('button', {
+										type: 'button',
+										className: 'cts-btn sm primary',
+										disabled: busy === (tab === 'points' ? activeItem.point_id : activeItem.case_id) || (tab === 'points' && activeItem.review_status === 'approved' && Boolean(activeItem.reviewed_at)),
+										onClick: () => handleDecision(tab, tab === 'points' ? activeItem.point_id : activeItem.case_id, 'approve')
+									}, tab === 'cases' ? '评审并批准' : (activeItem.review_status === 'approved' && activeItem.reviewed_at ? '已批准' : '批准'))
 								) : null
 							),
 							h('div', { className: 'cts-inspector-body' },

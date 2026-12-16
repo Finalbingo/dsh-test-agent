@@ -213,7 +213,16 @@ export function extractControls(facts) {
 		}
 		return [...hints];
 	};
+	const isNoiseControlName = (raw) => {
+		const s = String(raw || '').trim();
+		if (!s) return true;
+		// 过滤纯数字/纯数值刻度、标点符号及字体字号样式图层名。
+		if (/^[\d.+\-*/%°℃:：\s]+$/.test(s)) return true;
+		if (/(?:思源黑|苹方|微软雅黑|PingFang|Noto\s*Sans|Source\s*Han|字号\s*[-:]?\s*\d+|font[-_\s]*size)/i.test(s)) return true;
+		return false;
+	};
 	const add = (name, fact, pages) => {
+		if (isNoiseControlName(name)) return;
 		const key = norm(name);
 		if (key.length < 2 || key.length > 16) return;
 		if (STOP.has(name) || STOP.has(name.replace(/(按键|开关|图标|按钮)$/, ''))) return;
@@ -438,6 +447,7 @@ export function suggest(projectDir, projectId, dataRoot, facts, meta = {}) {
 					const result = designSearch(design.store, variant, { limit: 12 });
 					for (const hit of result.results || []) {
 						if (collected.has(hit.entity_id) || hit.entity_type === 'page') continue;
+						if (/(?:思源黑|苹方|微软雅黑|PingFang|Noto\s*Sans|Source\s*Han|字号\s*[-:]?\s*\d+|font[-_\s]*size)/i.test(String(hit.name || ''))) continue;
 						const node = norm(hit.name);
 						const strippedNode = norm(stripDesignPrefix(hit.name));
 						const score = variants.includes(node) ? 1

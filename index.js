@@ -1459,7 +1459,7 @@ export function apply(ctx, config) {
 		}
 	};
 
-	const refreshQuestions = async (projectId) => {
+	const refreshQuestions = async (projectId, moduleId = currentModule()) => {
 		const [bindings, cases, points, facts] = await Promise.all([
 			Promise.resolve(loadBindings(root, projectId)),
 			loadArtifact(root, projectId, 'cases'),
@@ -1468,8 +1468,8 @@ export function apply(ctx, config) {
 		]);
 		const states = loadStates(root, projectId);
 		const fresh = deriveQuestions({ bindings, states, cases, points, facts });
-		const merged = mergeQuestions(loadQuestions(root, projectId), fresh);
-		return saveQuestions(root, projectId, merged);
+		const merged = mergeQuestions(loadQuestions(root, projectId, moduleId), fresh);
+		return saveQuestions(root, projectId, merged, moduleId);
 	};
 
 	const pixsoToken = async (config) => {
@@ -3844,7 +3844,7 @@ export function apply(ctx, config) {
 					return (r && validTransitionsByFeature.get(featureId)?.has(r)) ? r : '';
 				};
 				const current = loadStates(root, projectId);
-				const decisions = new Map(loadQuestions(root, projectId).items
+				const decisions = new Map(loadQuestions(root, projectId, currentModule()).items
 					.filter((item) => item.kind === 'state' && item.status === 'answered' && item.answer && !item.options?.includes(item.answer))
 					.map((item) => [item.ref, item.answer]));
 				const replaceStates = body.replace !== false;
@@ -6519,19 +6519,21 @@ export function apply(ctx, config) {
 					return;
 				}
 				case 'questions.list': {
-					const document = loadQuestions(root, body.project);
+					const modId = currentModule();
+					const document = loadQuestions(root, body.project, modId);
 					const scope = typeof body.scope === 'string' && body.scope !== '' ? body.scope : '';
 					const items = scope === '' ? document.items : document.items.filter((item) => (item.scope || 'design') === scope);
 					sendJson(res, 200, { ok: true, state: { document: { ...document, items }, open: items.filter((item) => item.status === 'open').length } });
 					return;
 				}
 				case 'questions.build': {
-					const document = await refreshQuestions(body.project);
+					const document = await refreshQuestions(body.project, currentModule());
 					sendJson(res, 200, { ok: true, state: { document, open: document.items.filter((item) => item.status === 'open').length } });
 					return;
 				}
 				case 'questions.dismiss': {
-					const document = loadQuestions(root, body.project);
+					const modId = currentModule();
+					const document = loadQuestions(root, body.project, modId);
 					const ids = body.all === true
 						? document.items.filter((item) => item.status === 'open').map((item) => item.id)
 						: Array.isArray(body.ids) ? body.ids : [body.id];
@@ -6543,12 +6545,13 @@ export function apply(ctx, config) {
 						item.dismissedAt = new Date().toISOString();
 						changed += 1;
 					}
-					saveQuestions(root, body.project, document.items);
+					saveQuestions(root, body.project, document.items, modId);
 					sendJson(res, 200, { ok: true, state: { dismissed: changed } });
 					return;
 				}
 				case 'questions.answer': {
-					const document = loadQuestions(root, body.project);
+					const modId = currentModule();
+					const document = loadQuestions(root, body.project, modId);
 					const item = document.items.find((entry) => entry.id === body.id);
 					if (!item) throw new Error('问题不存在');
 					const answer = String(body.answer || '').trim();
@@ -6565,7 +6568,7 @@ export function apply(ctx, config) {
 					item.answer = answer;
 					item.applied = body.apply === true;
 					item.answeredAt = new Date().toISOString();
-					saveQuestions(root, body.project, document.items);
+					saveQuestions(root, body.project, document.items, modId);
 					// A binding question doubles as the binding action when the answer names a candidate.
 					if (item.kind === 'binding' && item.ref && answer !== '' && answer !== '跳过') {
 						const bindings = loadBindings(root, body.project);
@@ -7883,7 +7886,8 @@ export function apply(ctx, config) {
 						else unknown.push(token);
 					}
 					// Signals that really are absent from the DBC become human questions.
-					const document = loadQuestions(root, body.project);
+					const modId = currentModule();
+					const document = loadQuestions(root, body.project, modId);
 					const existing = new Set(document.items.map((item) => `${item.kind}:${item.subject}`));
 					let created = 0;
 					for (const token of unknown) {
@@ -7909,7 +7913,7 @@ export function apply(ctx, config) {
 					// Drop stale signal questions that are now resolved (message names or known signals).
 					document.items = document.items.filter((item) => !(item.kind === 'signal' && (known.has(item.subject) || messageNames.has(item.subject))));
 					document.items.forEach((item, index) => { item.id = `Q-${String(index + 1).padStart(3, '0')}`; });
-					saveQuestions(root, body.project, document.items);
+					saveQuestions(root, body.project, document.items, modId);
 					sendJson(res, 200, {
 						ok: true,
 						state: { seen: tokens.size, known: known.size, unknown: unknown.length, remappable: remapped.length, created, samples: unknown.slice(0, 12) }
@@ -8326,7 +8330,7 @@ export function apply(ctx, config) {
 						}
 						return [...findings.values()];
 					});
-					const factQuestions = loadQuestions(root, projectId).items.filter((item) =>
+					const factQuestions = loadQuestions(root, projectId, currentModule()).items.filter((item) =>
 						item.scope === 'ecsm' && item.status === 'open' && factsById.has(item.ref))
 						.map((item) => ({ id: item.id, question: item.question, fact_id: item.ref,
 							evidence_refs: (factsById.get(item.ref).evidence_refs || []).filter((id) => evidenceIds.has(id)) }));
@@ -10260,7 +10264,10 @@ export function apply(ctx, config) {
 				res.statusCode = 200;
 				res.setHeader('content-type', mime);
 				if (url.searchParams.get('inline') !== '1') {
-					const fallback = filename.replace(/[^\x20-\x7E]/g, '_') || 'export';
+					const extName = path.extname(filename);
+					const stem = extName ? filename.slice(0, -extName.length) : filename;
+					const asciiStem = stem.replace(/[^\x20-\x7E]+/g, '_').replace(/^_+|_+$/g, '') || 'cts-export';
+					const fallback = `${asciiStem}${extName}`;
 					res.setHeader('content-disposition', `attachment; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(filename)}`);
 				}
 				res.setHeader('cache-control', 'no-store');

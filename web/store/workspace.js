@@ -40,6 +40,8 @@ export function WorkspaceProvider({ children }) {
 	// 前台 SSE 生成态
 	const [liveRun, setLiveRun] = React.useState(null);
 	const runAbortRef = React.useRef(null);
+	const wbSeqRef = React.useRef(0);
+	const skillsSeqRef = React.useRef(0);
 
 	// 后台 FIFO 队列
 	const [jobs, setJobs] = React.useState([]);
@@ -90,6 +92,7 @@ export function WorkspaceProvider({ children }) {
 	}, [notify]);
 
 	const refreshWorkbench = React.useCallback(async (pid = projectId, mid = moduleId) => {
+		const seq = ++wbSeqRef.current;
 		if (!pid) {
 			setWorkbench(null);
 			return null;
@@ -97,13 +100,14 @@ export function WorkspaceProvider({ children }) {
 		setLoadingWb(true);
 		try {
 			const res = await apiCall('workbench.state', { project: pid, module: mid || undefined });
+			if (seq !== wbSeqRef.current) return null;
 			setWorkbench(res);
 			return res;
 		} catch (e) {
-			notify(e.message || '获取工作台状态失败', 'fail');
+			if (seq === wbSeqRef.current) notify(e.message || '获取工作台状态失败', 'fail');
 			return null;
 		} finally {
-			setLoadingWb(false);
+			if (seq === wbSeqRef.current) setLoadingWb(false);
 		}
 	}, [projectId, moduleId, notify]);
 
@@ -120,12 +124,14 @@ export function WorkspaceProvider({ children }) {
 	}, [projectId]);
 
 	const refreshMatchedSkills = React.useCallback(async (pid = projectId, mid = moduleId) => {
+		const seq = ++skillsSeqRef.current;
 		if (!pid) { setMatchedSkillsCount(0); return; }
 		try {
 			const res = await apiCall('domainSkills.previewMatch', { project: pid, module: mid || undefined });
+			if (seq !== skillsSeqRef.current) return;
 			setMatchedSkillsCount(Array.isArray(res?.matched) ? res.matched.length : 0);
 		} catch {
-			setMatchedSkillsCount(0);
+			if (seq === skillsSeqRef.current) setMatchedSkillsCount(0);
 		}
 	}, [projectId, moduleId]);
 
@@ -161,11 +167,14 @@ export function WorkspaceProvider({ children }) {
 
 	React.useEffect(() => {
 		if (!projectId) {
+			wbSeqRef.current += 1;
+			skillsSeqRef.current += 1;
 			setWorkbench(null);
 			setJobs([]);
 			setMatchedSkillsCount(0);
 			return;
 		}
+		setWorkbench(null);
 		refreshWorkbench(projectId, moduleId);
 		refreshJobs(projectId);
 		refreshMatchedSkills(projectId, moduleId);

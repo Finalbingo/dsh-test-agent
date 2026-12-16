@@ -16,10 +16,15 @@ export function DeliveryStep() {
 	const [downloads, setDownloads] = React.useState([]);
 	const [exportMeta, setExportMeta] = React.useState(null);
 	const [selectedPkgId, setSelectedPkgId] = React.useState('');
+	const [exportTemplate, setExportTemplate] = React.useState(() => {
+		try { return localStorage.getItem('cts.nb.exportTemplate') || 'standard'; } catch { return 'standard'; }
+	});
 	const [loading, setLoading] = React.useState(false);
 	const [busy, setBusy] = React.useState('');
+	const loadSeqRef = React.useRef(0);
 
 	const loadAll = React.useCallback(async () => {
+		const seq = ++loadSeqRef.current;
 		if (!projectId) return;
 		setLoading(true);
 		try {
@@ -27,17 +32,22 @@ export function DeliveryStep() {
 				apiCall('artifacts.load', { project: projectId, module: moduleId }).catch(() => null),
 				apiCall('package.list', { project: projectId, module: moduleId }).catch(() => ({ items: [] }))
 			]);
+			if (seq !== loadSeqRef.current) return;
 			setArt(artRes);
 			setPkgList(toArray(pkgRes?.packages || pkgRes?.items));
 			setCurrentPkg(pkgRes?.current || null);
 		} catch (e) {
-			notify(e.message || '加载交付数据失败', 'fail');
+			if (seq === loadSeqRef.current) notify(e.message || '加载交付数据失败', 'fail');
 		} finally {
-			setLoading(false);
+			if (seq === loadSeqRef.current) setLoading(false);
 		}
 	}, [projectId, moduleId, notify]);
 
 	React.useEffect(() => {
+		loadSeqRef.current += 1;
+		setArt(null);
+		setPkgList([]);
+		setCurrentPkg(null);
 		setDownloads([]);
 		setExportMeta(null);
 		setSelectedPkgId('');
@@ -169,6 +179,7 @@ export function DeliveryStep() {
 					project: projectId,
 					module: moduleId,
 					package_id: frozenPkg.package_id,
+					export_template: exportTemplate,
 					bundle: true
 				});
 				const files = res?.downloads || res?.files || [];
@@ -182,7 +193,7 @@ export function DeliveryStep() {
 				});
 				notify(`已生成正式交付包 ${frozenPkg.package_id}（xlsx / html / json / md）`, 'pass');
 			} else {
-				const res = await apiCall('artifacts.exportBundle', { project: projectId, module: moduleId });
+				const res = await apiCall('artifacts.exportBundle', { project: projectId, module: moduleId, export_template: exportTemplate });
 				const files = res?.files || res?.downloads || [];
 				setDownloads(Array.isArray(files) ? files : []);
 				setExportMeta(res ? {
@@ -227,6 +238,20 @@ export function DeliveryStep() {
 						: h('button', { type: 'button', className: 'cts-btn primary', disabled: !canEdit || !cases.length || busy === 'freeze', onClick: handleFreezePackage },
 							busy === 'freeze' ? '冻结中…' : '冻结交付包'
 						),
+					h('select', {
+						className: 'cts-select',
+						'aria-label': '导出模板选择',
+						style: { width: 'auto', minWidth: 168, height: 32, fontSize: 12 },
+						value: exportTemplate,
+						onChange: (e) => {
+							const v = e.target.value;
+							setExportTemplate(v);
+							try { localStorage.setItem('cts.nb.exportTemplate', v); } catch {}
+						}
+					},
+						h('option', { value: 'standard' }, '标准归档模板 (29列 standard)'),
+						h('option', { value: 'execution' }, '执行精简模板 (14列 execution)')
+					),
 					h('button', {
 						type: 'button',
 						className: 'cts-btn primary',
@@ -297,7 +322,7 @@ export function DeliveryStep() {
 								key: idx,
 								className: 'cts-btn sm primary',
 								href: d.url || downloadUrl({ project: projectId, file: d.file || d.path }),
-								download: d.name || ''
+								...(d.name ? { download: d.name } : {})
 							}, `下载 ${d.label || d.key || d.format || d.name || '文件'}`))
 						)
 					) : null,
