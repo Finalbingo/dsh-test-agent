@@ -6,10 +6,12 @@
  * binding is worse than a missing one.
  */
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import { currentModule, surfaces, configTerms, termsPattern } from './scope.js';
 import path from 'node:path';
 import { search as designSearch, state as designState, node as designNode, pages as designPages } from './design.js';
 import { extractSignalMatrix, canId } from './parsers/xlsx.js';
+import { readJsonSafeSync } from './artifacts.js';
 
 const norm = (value) => String(value || '').replace(/[\s_\-·、，,。.:：;；()（）【】\[\]"'“”]/g, '').toLowerCase();
 
@@ -29,14 +31,65 @@ function walkFiles(dir, extension, out, depth = 0) {
 	}
 }
 
-/** Unified protocol signal index across both .dbc and Excel (.xlsx) communication matrices. */
-export function buildSignalIndex(projectDir) {
-	const dbcFiles = [];
-	const xlsxFiles = [];
-	walkFiles(projectDir, '.dbc', dbcFiles);
-	walkFiles(projectDir, '.xlsx', xlsxFiles);
+/** Unified protocol signal index across enabled .dbc and Excel (.xlsx) communication matrices. */
+export function buildSignalIndex(projectDir, options = {}) {
+	const allDbc = [];
+	const allXlsx = [];
+	walkFiles(projectDir, '.dbc', allDbc);
+	walkFiles(projectDir, '.xlsx', allXlsx);
+	const hasExplicitEnabled = options.enabledSources !== undefined && options.enabledSources !== null;
+	const enabled = Array.isArray(options.enabledSources)
+		? options.enabledSources.map((s) => path.posix.normalize(String(s || '').trim().replaceAll('\\', '/')).replace(/^\.\//, '')).filter(Boolean)
+		: (typeof options.enabledSources === 'string' && options.enabledSources.trim()
+			? [path.posix.normalize(options.enabledSources.trim().replaceAll('\\', '/')).replace(/^\.\//, '')]
+			: []);
+	const allProtoFiles = [...allDbc, ...allXlsx];
+	const baseCount = new Map();
+	for (const f of allProtoFiles) {
+		const b = path.basename(f);
+		baseCount.set(b, (baseCount.get(b) || 0) + 1);
+	}
+	const isEnabled = (file) => {
+		if (!hasExplicitEnabled) return true;
+		if (!enabled.length) return false;
+		const rel = path.posix.normalize(path.relative(projectDir, file).replaceAll('\\', '/'));
+		const fullNorm = path.posix.normalize(String(file).replaceAll('\\', '/'));
+		const base = path.basename(file);
+		return enabled.some((normTarget) => {
+			if (rel === normTarget || fullNorm === normTarget) return true;
+			// 仅当目标不带目录分隔符且项目内该文件名唯一时才允许旧式 basename 兼容，杜绝跨目录同名污染
+			if (!normTarget.includes('/') && base === normTarget && (baseCount.get(base) || 0) === 1) return true;
+			return false;
+		});
+	};
+	const dbcFiles = allDbc.filter(isEnabled);
+	const xlsxFiles = allXlsx.filter(isEnabled);
 	const index = new Map();
+	const byExact = new Map();
+	const byNormalized = new Map();
+	const collisions = new Map();
 	const sources = [];
+	const sourceVersions = {};
+	const seenIdentity = new Set();
+	const registerSignal = (entry) => {
+		const exactKey = String(entry.name || '');
+		const normKey = norm(exactKey);
+		if (!normKey) return;
+		const identity = `${entry.source_rel || entry.source || ''}|${entry.message_id || ''}|${entry.message || ''}|${exactKey}`;
+		if (seenIdentity.has(identity)) return;
+		seenIdentity.add(identity);
+		if (!byExact.has(exactKey)) byExact.set(exactKey, []);
+		byExact.get(exactKey).push(entry);
+		if (!byNormalized.has(normKey)) byNormalized.set(normKey, []);
+		const list = byNormalized.get(normKey);
+		list.push(entry);
+		if (list.length > 1) {
+			collisions.set(normKey, list);
+			index.set(normKey, { ...list[0], ambiguous: true, candidates: list });
+		} else {
+			index.set(normKey, entry);
+		}
+	};
 	for (const file of dbcFiles) {
 		let text;
 		try {
@@ -49,7 +102,10 @@ export function buildSignalIndex(projectDir) {
 		} catch {
 			continue;
 		}
-		sources.push(path.basename(file));
+		const rel = path.posix.normalize(path.relative(projectDir, file).replaceAll('\\', '/'));
+		const fileVer = crypto.createHash('sha256').update(text).digest('hex').slice(0, 16);
+		sources.push(rel);
+		sourceVersions[rel] = fileVer;
 		let message = null;
 		const values = new Map();
 		const pending = [];
@@ -69,13 +125,18 @@ export function buildSignalIndex(projectDir) {
 					message_id: canId(message.rawId),
 					transmitter: message.transmitter || '',
 					receivers: sg[11].split(',').map((v) => v.trim()).filter(Boolean),
+					signed: sg[5] === '-',
+					scale: Number(sg[6]),
+					offset: Number(sg[7]),
 					min: sg[8],
 					max: sg[9],
 					unit: sg[10],
-					source: path.basename(file)
+					source: path.basename(file),
+					source_rel: rel,
+					source_version: fileVer
 				};
 				pending.push(entry);
-				index.set(norm(sg[1]), entry);
+				registerSignal(entry);
 				continue;
 			}
 			const val = /^VAL_\s+(\d+)\s+([A-Za-z0-9_]+)\s+(.*)\s*;$/.exec(line);
@@ -98,30 +159,34 @@ export function buildSignalIndex(projectDir) {
 			continue;
 		}
 		if (!matrix.isMatrix) continue;
-		sources.push(path.basename(file));
+		const rel = path.posix.normalize(path.relative(projectDir, file).replaceAll('\\', '/'));
+		const fileVer = matrix.sha256 ? String(matrix.sha256).slice(0, 16) : '';
+		sources.push(rel);
+		sourceVersions[rel] = fileVer;
 		for (const message of matrix.messages.values()) {
 			for (const sig of message.signals) {
-				if (index.has(norm(sig.name))) continue;
-				index.set(norm(sig.name), {
+				registerSignal({
 					name: sig.name,
 					description: sig.description || '',
 					message: message.name,
 					message_id: message.id,
 					transmitter: message.transmitter || '',
 					receivers: sig.receivers || message.receivers || [],
+					source: path.basename(file),
+					source_rel: rel,
+					source_version: fileVer,
 					cycle: message.cycle || '',
 					min: sig.min,
 					max: sig.max,
 					unit: sig.unit,
 					initial: sig.initial || '',
 					invalid: sig.invalid || '',
-					valueDesc: sig.valueDesc || '',
-					source: path.basename(file)
+					valueDesc: sig.valueDesc || ''
 				});
 			}
 		}
 	}
-	return { index, sources };
+	return { index, byExact, byNormalized, collisions, sources, sourceVersions };
 }
 
 /** Chinese UI subjects live inside 【】 or follow an explicit click verb.
@@ -148,7 +213,16 @@ export function extractControls(facts) {
 		}
 		return [...hints];
 	};
+	const isNoiseControlName = (raw) => {
+		const s = String(raw || '').trim();
+		if (!s) return true;
+		// 过滤纯数字/纯数值刻度、标点符号及字体字号样式图层名。
+		if (/^[\d.+\-*/%°℃:：\s]+$/.test(s)) return true;
+		if (/(?:思源黑|苹方|微软雅黑|PingFang|Noto\s*Sans|Source\s*Han|字号\s*[-:]?\s*\d+|font[-_\s]*size)/i.test(s)) return true;
+		return false;
+	};
 	const add = (name, fact, pages) => {
+		if (isNoiseControlName(name)) return;
 		const key = norm(name);
 		if (key.length < 2 || key.length > 16) return;
 		if (STOP.has(name) || STOP.has(name.replace(/(按键|开关|图标|按钮)$/, ''))) return;
@@ -224,10 +298,30 @@ export function queryVariants(name) {
 }
 
 /** Candidate signal names are validated against the DBC index, not guessed. */
-export function extractSignals(facts, signalIndex) {
+export function extractSignals(facts, signalIndexOrBundle) {
+	const signalIndex = signalIndexOrBundle instanceof Map ? signalIndexOrBundle : (signalIndexOrBundle?.index || new Map());
+	const byExact = signalIndexOrBundle instanceof Map ? null : (signalIndexOrBundle?.byExact || null);
+	const byNormalized = signalIndexOrBundle instanceof Map ? null : (signalIndexOrBundle?.byNormalized || null);
+	const collisions = signalIndexOrBundle instanceof Map ? null : (signalIndexOrBundle?.collisions || null);
 	const found = new Map();
-	const lookupSignal = (key) => {
-		if (signalIndex.has(key)) return { key, hit: signalIndex.get(key) };
+	const lookupSignal = (raw, key) => {
+		const exactHits = byExact?.get(raw);
+		if (exactHits?.length) {
+			const collisionList = collisions?.get(key);
+			const ambiguous = exactHits.length > 1 || Boolean(collisionList && collisionList.length > 1);
+			const candidates = ambiguous && collisionList?.length ? collisionList : exactHits;
+			return { key, hit: candidates[0], match_type: ambiguous ? 'normalized_collision' : 'exact', ambiguous, candidates };
+		}
+		const normHits = byNormalized?.get(key);
+		if (normHits?.length) {
+			const ambiguous = normHits.length > 1;
+			return { key, hit: normHits[0], match_type: ambiguous ? 'normalized_collision' : 'normalized_exact', ambiguous, candidates: normHits };
+		}
+		if (signalIndex.has(key)) {
+			const hit = signalIndex.get(key);
+			const ambiguous = Boolean(hit?.ambiguous);
+			return { key, hit, match_type: ambiguous ? 'normalized_collision' : 'exact', ambiguous, candidates: hit?.candidates || [hit] };
+		}
 		const prefixHits = [];
 		const suffixHits = [];
 		const multisetHits = [];
@@ -248,10 +342,10 @@ export function extractSignals(facts, signalIndex) {
 				charsetHits.push({ key: k, hit: v });
 			}
 		}
-		if (prefixHits.length === 1) return prefixHits[0];
-		if (suffixHits.length === 1) return suffixHits[0];
-		if (multisetHits.length === 1) return multisetHits[0];
-		if (charsetHits.length === 1) return charsetHits[0];
+		if (prefixHits.length === 1) return { ...prefixHits[0], match_type: 'fuzzy_prefix', ambiguous: true, candidates: prefixHits[0].hit?.candidates || [prefixHits[0].hit] };
+		if (suffixHits.length === 1) return { ...suffixHits[0], match_type: 'fuzzy_suffix', ambiguous: true, candidates: suffixHits[0].hit?.candidates || [suffixHits[0].hit] };
+		if (multisetHits.length === 1) return { ...multisetHits[0], match_type: 'fuzzy_multiset', ambiguous: true, candidates: multisetHits[0].hit?.candidates || [multisetHits[0].hit] };
+		if (charsetHits.length === 1) return { ...charsetHits[0], match_type: 'fuzzy_charset', ambiguous: true, candidates: charsetHits[0].hit?.candidates || [charsetHits[0].hit] };
 		return null;
 	};
 	for (const fact of facts) {
@@ -260,10 +354,10 @@ export function extractSignals(facts, signalIndex) {
 			const raw = match[0].trim();
 			const rawKey = norm(raw);
 			if (rawKey.length < 5) continue;
-			const resolved = lookupSignal(rawKey);
+			const resolved = lookupSignal(raw, rawKey);
 			if (!resolved) continue;
-			const { key, hit } = resolved;
-			if (!found.has(key)) found.set(key, { name: hit.name, fact_ids: [], target: hit });
+			const { key, hit, match_type, ambiguous, candidates } = resolved;
+			if (!found.has(key)) found.set(key, { name: hit.name, fact_ids: [], target: hit, match_type, ambiguous, candidates });
 			if (!found.get(key).fact_ids.includes(fact.fact_id)) {
 				found.get(key).fact_ids.push(fact.fact_id);
 			}
@@ -277,11 +371,7 @@ export function bindingsPath(dataRoot, projectId) {
 }
 
 export function loadBindings(dataRoot, projectId) {
-	try {
-		return JSON.parse(fs.readFileSync(bindingsPath(dataRoot, projectId), 'utf8'));
-	} catch {
-		return { version: 0, updatedAt: null, items: [] };
-	}
+	return readJsonSafeSync(bindingsPath(dataRoot, projectId), () => ({ version: 0, updatedAt: null, items: [] }), { artifact: 'bindings' });
 }
 
 export function saveBindings(dataRoot, projectId, items, meta = {}) {
@@ -312,10 +402,11 @@ const stripDesignPrefix = (s) => String(s || '').replace(/^[A-Za-z][-_]+(?:(?:�
 /** Suggest bindings for every extracted subject; nothing is auto-confirmed.
  * 重跑保护：人工确认/手填的目标与否定过的候选都会保留。 */
 export function suggest(projectDir, projectId, dataRoot, facts, meta = {}) {
-	const { index, sources } = buildSignalIndex(projectDir);
+	const signalBundle = buildSignalIndex(projectDir, meta.enabledSources !== undefined ? { enabledSources: meta.enabledSources } : {});
+	const { sources, sourceVersions } = signalBundle;
 	const design = designState(projectDir, projectId, dataRoot);
 	const controls = extractControls(facts.items || facts);
-	const signals = extractSignals(facts.items || facts, index);
+	const signals = extractSignals(facts.items || facts, signalBundle);
 	const items = [];
 	const allFacts = facts.items || facts;
 	const namesBySource = new Map();
@@ -356,6 +447,7 @@ export function suggest(projectDir, projectId, dataRoot, facts, meta = {}) {
 					const result = designSearch(design.store, variant, { limit: 12 });
 					for (const hit of result.results || []) {
 						if (collected.has(hit.entity_id) || hit.entity_type === 'page') continue;
+						if (/(?:思源黑|苹方|微软雅黑|PingFang|Noto\s*Sans|Source\s*Han|字号\s*[-:]?\s*\d+|font[-_\s]*size)/i.test(String(hit.name || ''))) continue;
 						const node = norm(hit.name);
 						const strippedNode = norm(stripDesignPrefix(hit.name));
 						const score = variants.includes(node) ? 1
@@ -485,16 +577,97 @@ export function suggest(projectDir, projectId, dataRoot, facts, meta = {}) {
 		items.push(item);
 	}
 
+	const sigIdentity = (cand) => `${cand?.source_rel || cand?.source || ''}|${cand?.message_id || ''}|${cand?.message || ''}|${norm(cand?.name || '')}`;
 	for (const signal of signals) {
+		const before = priorSignalByName.get(norm(signal.name));
+		const bindingId = before?.binding_id || '';
+		if (before?.decided_by === 'human' && before.status === 'bound' && before.target) {
+			const srcKey = before.target.source_rel || before.target.source || '';
+			const curVer = srcKey ? (sourceVersions[srcKey] || '') : '';
+			const verChanged = Boolean(before.target.source_version && curVer && before.target.source_version !== curVer);
+			items.push({
+				binding_id: bindingId,
+				kind: 'signal',
+				subject: { name: signal.name, fact_ids: signal.fact_ids },
+				target: before.target,
+				candidates: before.candidates || [],
+				method: before.method || 'manual',
+				confidence: 1,
+				status: 'bound',
+				decided_by: 'human',
+				decided_at: before.decided_at,
+				...(verChanged ? { version_changed: true, needs_review: true } : {})
+			});
+			continue;
+		}
+		const rawPool = signal.candidates && signal.candidates.length ? signal.candidates : (signal.target ? [signal.target] : []);
+		const rejList = Array.isArray(before?.rejected_candidates) ? [...before.rejected_candidates] : [];
+		if (before?.status === 'rejected' && before.rejected_target) {
+			rejList.push({ target: before.rejected_target, source_version: before.rejected_target?.source_version || '' });
+		}
+		const rejectedSameVersion = new Set();
+		const rejectedAnyVersion = new Set();
+		let versionChangedAfterReject = false;
+		for (const cand of rawPool) {
+			const id = sigIdentity(cand);
+			const curVer = cand?.source_version || (cand?.source_rel ? sourceVersions[cand.source_rel] : '') || '';
+			for (const rej of rejList) {
+				if (sigIdentity(rej.target) !== id) continue;
+				rejectedAnyVersion.add(id);
+				const rejVer = rej.source_version || rej.target?.source_version || '';
+				if (!rejVer || !curVer || rejVer === curVer) {
+					rejectedSameVersion.add(id);
+				} else {
+					versionChangedAfterReject = true;
+				}
+			}
+		}
+		const allowedPool = rawPool.filter((cand) => !rejectedSameVersion.has(sigIdentity(cand)));
+		const candidateList = allowedPool.map((cand) => ({ type: 'dbc_signal', ...cand, sources }));
+		if (before?.status === 'rejected' && allowedPool.length === 0) {
+			items.push({
+				binding_id: bindingId,
+				kind: 'signal',
+				subject: { name: signal.name, fact_ids: signal.fact_ids },
+				target: null,
+				candidates: [],
+				method: 'rejected',
+				confidence: 0,
+				status: 'rejected',
+				rejected_target: before.rejected_target || null,
+				rejected_candidates: before.rejected_candidates || [],
+				decided_by: before.decided_by || 'human',
+				decided_at: before.decided_at || null
+			});
+			continue;
+		}
+		if (rejectedAnyVersion.size > 0 && versionChangedAfterReject) {
+			items.push({
+				binding_id: bindingId,
+				kind: 'signal',
+				subject: { name: signal.name, fact_ids: signal.fact_ids },
+				target: null,
+				candidates: candidateList,
+				method: 'version_changed_review',
+				confidence: 0.5,
+				status: 'ambiguous',
+				version_changed: true,
+				needs_review: true,
+				rejected_candidates: before?.rejected_candidates || []
+			});
+			continue;
+		}
+		const isExactUnique = !signal.ambiguous && allowedPool.length === 1 && (signal.match_type === 'exact' || signal.match_type === 'normalized_exact');
 		items.push({
-			binding_id: priorSignalByName.get(norm(signal.name))?.binding_id || '',
+			binding_id: bindingId,
 			kind: 'signal',
 			subject: { name: signal.name, fact_ids: signal.fact_ids },
-			target: { type: 'dbc_signal', ...signal.target, sources },
-			candidates: [],
-			method: 'exact_name',
-			confidence: 1,
-			status: 'bound'
+			target: isExactUnique ? { type: 'dbc_signal', ...allowedPool[0], sources } : null,
+			candidates: isExactUnique ? [] : candidateList,
+			method: isExactUnique ? 'exact_name' : (signal.match_type || 'candidates'),
+			confidence: isExactUnique ? 1 : (signal.match_type === 'normalized_collision' ? 0.5 : 0.7),
+			status: isExactUnique ? 'bound' : (allowedPool.length ? 'ambiguous' : 'rejected'),
+			...(before?.rejected_candidates?.length ? { rejected_candidates: before.rejected_candidates } : {})
 		});
 	}
 
@@ -537,13 +710,25 @@ export function manual(dataRoot, projectId, bindingId, target) {
 	return saveBindings(dataRoot, projectId, document.items);
 }
 
-export function reject(dataRoot, projectId, bindingId, rejectedTarget = null) {
+export function reject(dataRoot, projectId, bindingId, rejectedTarget = null, meta = {}) {
 	const document = loadBindings(dataRoot, projectId);
 	const item = document.items.find((entry) => entry.binding_id === bindingId);
 	if (!item) throw new Error(`绑定不存在：${bindingId}`);
+	const target = rejectedTarget || item.target || null;
 	item.status = 'rejected';
-	// 记住被否定的具体候选，重跑时继续排除；未指定时保留原目标供追溯。
-	item.rejected_target = rejectedTarget || item.target || null;
+	// 记住被否定的具体候选及来源版本，重跑时继续排除且可追溯。
+	item.rejected_target = target;
+	const history = Array.isArray(item.rejected_candidates) ? item.rejected_candidates.slice() : [];
+	if (target) {
+		history.push({
+			target,
+			source_rel: target?.source_rel || target?.source || '',
+			source_version: meta.source_version || target?.source_version || '',
+			decided_by: 'human',
+			decided_at: new Date().toISOString()
+		});
+	}
+	item.rejected_candidates = history;
 	item.target = null;
 	item.decided_by = 'human';
 	item.decided_at = new Date().toISOString();

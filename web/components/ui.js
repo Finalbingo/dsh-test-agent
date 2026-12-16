@@ -10,8 +10,46 @@ export function TopBar() {
 
 	const activePhaseRoute = workbench?.phase ? phaseToRoute(workbench.phase) : '';
 	const blockers = workbench?.blockers || [];
-	const runningJobs = jobs.filter((j) => j.status === 'running' || j.status === 'pausing').length;
+	const runningJobs = jobs.filter((j) => ['running', 'pausing', 'cancelling'].includes(j.status)).length;
 	const queuedJobs = jobs.filter((j) => j.status === 'queued').length;
+
+	const activeJob = !liveRun?.running
+		? (jobs.find((j) => ['running', 'pausing', 'cancelling'].includes(j.status))
+			|| jobs.find((j) => j.status === 'queued')
+			|| null)
+		: null;
+	const bannerRun = liveRun?.running ? {
+		label: liveRun.label || '生成中…',
+		statText: `批次 ${liveRun.batch}${liveRun.total ? `/${liveRun.total}` : ''}`
+			+ (liveRun.selectedCount ? ` · 新增 ${liveRun.addedCount ?? 0}` : ` · 已产出 ${liveRun.produced ?? 0} 条`),
+		hasTotal: liveRun.total > 0,
+		pct: liveRun.total > 0 ? Math.min(100, Math.round((liveRun.batch / liveRun.total) * 100)) : 35
+	} : activeJob ? (() => {
+		const prog = activeJob.progress || {};
+		const batch = Number(prog.batchDone || 0);
+		const total = Number(prog.batchTotal || 0);
+		const queued = activeJob.status === 'queued';
+		const pausing = activeJob.status === 'pausing';
+		const cancelling = activeJob.status === 'cancelling';
+		return {
+			label: pausing
+				? '正在安全暂停当前批次…'
+				: cancelling
+					? '正在取消后台任务…'
+					: (prog.label || (queued
+						? (activeJob.resume_pending ? '后台任务恢复排队中…' : '后台队列等待执行…')
+						: (activeJob.resume_pending ? `后台任务从断点续跑中 (${activeJob.kind || '用例'})` : `后台生成 ${activeJob.kind || '用例'}`))),
+			statText: pausing
+				? `批次 ${batch}${total ? `/${total}` : ''} · 等待当前批落盘`
+				: cancelling
+					? `批次 ${batch}${total ? `/${total}` : ''} · 正在终止`
+					: queued
+						? (activeJob.resume_pending ? '重启/断点续跑排队中' : '排队中（刷新页面不中断）')
+						: `批次 ${batch}${total ? `/${total}` : ''} · 已产出 ${prog.produced ?? 0} 条`,
+			hasTotal: total > 0,
+			pct: total > 0 ? Math.min(100, Math.round((batch / total) * 100)) : (queued ? 12 : 25)
+		};
+	})() : null;
 
 	const hasStaleInStep = (stepKey) => {
 		if (stepKey === 'testing') {
@@ -114,11 +152,21 @@ export function TopBar() {
 				}, '日志 · 设置')
 			)
 		),
-		liveRun?.running ? h('div', { className: 'cts-run-strip', title: liveRun.label },
-			h('div', {
-				className: 'cts-run-strip-fill',
-				style: { width: liveRun.total > 0 ? `${Math.min(100, Math.round((liveRun.batch / liveRun.total) * 100))}%` : '45%' }
-			})
+		bannerRun ? h('div', { className: 'cts-run-banner', role: 'status', 'aria-live': 'polite' },
+			h('div', { className: 'cts-run-banner-inner' },
+				h('div', { className: 'cts-run-meta' },
+					h('span', { className: 'cts-run-dot', 'aria-hidden': 'true' }),
+					h('strong', { className: 'cts-run-label' }, bannerRun.label),
+					h('span', { className: 'font-mono tnum cts-run-stat' }, bannerRun.statText)
+				),
+				h('div', { className: 'cts-run-bar-wrap' },
+					h('div', { className: 'cts-run-track' },
+						h('div', { className: 'cts-run-fill', style: { width: `${bannerRun.pct}%` } })
+					),
+					h('span', { className: 'font-mono tnum cts-run-pct' }, bannerRun.hasTotal ? `${bannerRun.pct}%` : '处理中…')
+				),
+				h('button', { type: 'button', className: 'cts-btn sm', onClick: () => setDrawer('jobs') }, '查看 / 纠偏')
+			)
 		) : null
 	);
 }
@@ -138,15 +186,15 @@ export function KpiStrip({ items = [] }) {
 }
 
 export function BlockerBanner() {
-	const { workbench, navigate, setSubTab } = useWorkspace();
+	const { workbench, route, navigate, setSubTab } = useWorkspace();
 	const blockers = workbench?.blockers || [];
 	const next = workbench?.next_action;
 	if (!workbench || (!blockers.length && !next)) return null;
 
 	const first = blockers[0];
 	const tone = first && /FAIL|MISSING|BLOCKED/.test(first.code) ? 'fail' : blockers.length ? '' : 'accent';
-	const targetObj = first?.target || next?.target || {};
-	const targetRoute = phaseToRoute(targetObj.view || targetObj.tab || workbench.phase);
+	const nextTarget = next?.target || first?.target || {};
+	const nextRoute = phaseToRoute(nextTarget.view || nextTarget.tab || workbench.phase);
 
 	return h('div', { className: `cts-blocker ${tone}` },
 		h('div', { className: 'cts-blocker-inner' },
@@ -165,12 +213,16 @@ export function BlockerBanner() {
 				type: 'button',
 				className: 'cts-btn sm primary',
 				onClick: () => {
-					const dest = targetRoute || 'materials';
-					const tab = targetObj.tab || '';
+					const dest = nextRoute || 'materials';
+					const tab = nextTarget.tab || '';
+					if (dest === route && dest === 'delivery') {
+						document.getElementById('cts-delivery-packages')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+						return;
+					}
 					navigate(dest, tab);
 					if (tab) setSubTab(tab);
 				}
-			}, next.label) : null
+			}, first && next.label === first.reason ? '前往处理 →' : next.label) : null
 		)
 	);
 }
@@ -264,7 +316,7 @@ export function ConfirmModal() {
 		h('div', { className: 'cts-modal', role: 'dialog' },
 			h('div', { className: 'cts-panel-head' },
 				h('span', { className: 'cts-panel-title' }, confirmModal.title || '确认操作'),
-				h('button', { type: 'button', className: 'cts-btn sm', onClick: () => setConfirmModal(null) }, '取消')
+				h('button', { type: 'button', className: 'cts-btn sm', onClick: () => setConfirmModal(null), title: '关闭' }, '✕')
 			),
 			h('div', { style: { padding: 16, fontSize: 13 } }, confirmModal.message),
 			h('div', { style: { padding: '12px 16px', borderTop: '1px solid var(--border-hair)', display: 'flex', justifyContent: 'flex-end', gap: 8 } },

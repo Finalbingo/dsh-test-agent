@@ -33,6 +33,8 @@ export const COPILOT_TOOL_HELP = [
 	'{"tool":"pipeline.generate","args":{"kind":"facts|features|states|points|cases","replace":false,"coverage_mode":"standard|exhaustive","point_ids":["T-0001"]}}  → 运行单个生成阶段（可指定 point_ids 局部重跑）',
 	'{"tool":"pipeline.review","args":{"stage":"cases","case_ids":[],"auto_repair":true}}  → 对用例发起独立质量审查（auto_repair=true 时自动对打回项执行一轮定向返修与增量复审）',
 	'{"tool":"pipeline.autopilot","args":{"coverage_mode":"standard|exhaustive","include_review":false,"export_template":"standard"}}  → 端到端自动串联：建证据→抽事实→推绑定→产测试点→批量批准→展用例→(可选)审查→导出',
+	'{"tool":"pipeline.steer","args":{"note":"对后续批次的具体纠偏指令","run_id":"可选"}}  → 对正在运行的前台或后台生成任务下发实时纠偏（下一批立即生效）',
+	'{"tool":"pipeline.pause","args":{"run_id":"可选"}}  → 安全暂停正在运行的前台或后台生成任务（当前批完成后停止）',
 	'',
 	'规则：',
 	'1. 遇到资料缺口、歧义或高风险决定时，输出一行：{"gate":{"question":"要问用户的一句话","options":["可选项1","可选项2"]}}',
@@ -61,7 +63,9 @@ export const COPILOT_TOOL_LABELS = {
 	'copilot.undo': '撤销上次助手修改',
 	'pipeline.generate': '运行生成流水线阶段',
 	'pipeline.review': '执行独立质量审查',
-	'pipeline.autopilot': '端到端自动流水线'
+	'pipeline.autopilot': '端到端自动流水线',
+	'pipeline.steer': '下发实时纠偏指令',
+	'pipeline.pause': '安全暂停当前生成任务'
 };
 
 /**

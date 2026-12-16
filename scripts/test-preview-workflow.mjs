@@ -7,25 +7,35 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { execFileSync } from 'node:child_process';
 import { apply } from '../index.js';
 import { PixsoMcp } from '../design-mcp.js';
-import { layerChildren, layerSources } from '../design.js';
+import { layerChildren, layerSources, compile, layerPagesOfFile } from '../design.js';
 import { save } from '../artifacts.js';
 import { saveBindings } from '../bindings.js';
 
-const pix = process.argv[2];
-if (!pix) throw new Error('打开 Pixso 中的 V5-深浅后，传入对应的 .pix 文件路径');
-const live = await new PixsoMcp(undefined, 12000).connect();
-const identity = await live.callTool('eval_script', { script: 'return {name:pixso.root.name,pages:pixso.root.children.map(p=>p.id)};' });
-const doc = JSON.parse(identity.content[0].text);
-assert.equal(doc.name, 'V5-深浅');
+const [pix, snapshots] = process.argv.slice(2);
+if (!pix) throw new Error('传入 V5-深浅.pix，可追加离线截图目录；否则使用桌面 Pixso MCP');
 const board = '3204:113780';
 const closedBoard = '3825:88005';
-const [png, closedPng] = await Promise.all([board, closedBoard].map(async (id) => (await live.screenshot(id, { scale: 1 })).buffer));
-
 const root = await fs.mkdtemp(path.join(os.tmpdir(), 'cts-preview-test-'));
 const project = 'P-test';
 const dir = path.join(root, 'projects', project);
 await fs.mkdir(dir, { recursive: true });
 await fs.writeFile(path.join(dir, 'project.json'), JSON.stringify({ id: project }));
+let doc, png, closedPng;
+if (snapshots) {
+	const fixture = path.join(root, 'fixture', 'design');
+	await fs.mkdir(fixture, { recursive: true });
+	await fs.copyFile(pix, path.join(fixture, path.basename(pix)));
+	compile(path.dirname(fixture), 'fixture', root);
+	const [source] = layerSources(root, 'fixture');
+	doc = { name: source.name, pages: layerPagesOfFile(source.db, source.id).map((page) => page.id) };
+	[png, closedPng] = await Promise.all([board, closedBoard].map((id) => fs.readFile(path.join(snapshots, id.replace(':', '_') + '.png'))));
+} else {
+	const live = await new PixsoMcp(undefined, 12000).connect();
+	const identity = await live.callTool('eval_script', { script: 'return {name:pixso.root.name,pages:pixso.root.children.map(p=>p.id)};' });
+	doc = JSON.parse(identity.content[0].text);
+	[png, closedPng] = await Promise.all([board, closedBoard].map(async (id) => (await live.screenshot(id, { scale: 1 })).buffer));
+}
+assert.equal(doc.name.replace(/\.pix$/i, ''), 'V5-深浅');
 
 let wrong = false;
 let down = false;
@@ -162,22 +172,22 @@ try {
 	});
 	const stream = await generation.text();
 	assert.ok(!stream.includes('event: error'), stream);
-	assert.match(stream, /"missingImages":1/);
+	assert.match(stream, /"missingInterfaceImages":1/);
 	assert.ok(received.some((item) => item?.startsWith('T-0001 · 操作定位 · ')), JSON.stringify(received));
 	assert.ok(received.some((item) => item?.startsWith('T-0002 · 预期界面参考 · ')), JSON.stringify(received));
-	assert.ok(received.some((item) => item?.startsWith('T-0003 · 信号参考 · ')), JSON.stringify(received));
+	assert.ok(!received.some((item) => item?.startsWith('T-0003 · ')), JSON.stringify(received));
 	const { cases: { items } } = await api('artifacts.load');
 	assert.equal(items[0].image_refs.length, 2);
 	assert.equal(items[0].image_refs[0].step, 1);
 	assert.equal(items[1].image_refs[0].role, '预期界面参考');
-	assert.equal(items[2].image_refs[0].role, '信号参考');
+	assert.equal(items[2].image_refs.length, 0);
 	const edit = await api('cases.images', { id: items[3].case_id, node: board, step: 1, role: '预期界面参考' });
 	assert.ok(edit.item.image_refs[0].manual);
 	console.log('PASS offline preview, model image input, step references and manual addition');
 
 	const workbook = await api('artifacts.export');
 	execFileSync('python3', ['-c',
-		'import sys,zipfile,xml.etree.ElementTree as E; z=zipfile.ZipFile(sys.argv[1]); d=E.fromstring(z.read("xl/drawings/drawing1.xml")); assert [int(a.text) for a in d.findall("./{*}oneCellAnchor/{*}from/{*}row")]==[1,1,2,3,4]; assert sum(n.startswith("xl/media/") for n in z.namelist())==5; print("PASS 5 embedded Excel pictures")',
+		'import sys,zipfile,xml.etree.ElementTree as E; z=zipfile.ZipFile(sys.argv[1]); d=E.fromstring(z.read("xl/drawings/drawing1.xml")); assert [int(a.text) for a in d.findall("./{*}oneCellAnchor/{*}from/{*}row")]==[1,1,2,4]; assert sum(n.startswith("xl/media/") for n in z.namelist())==4; print("PASS 4 embedded Excel pictures")',
 		workbook.file], { stdio: 'inherit' });
 	await fetch(origin + '/cts/api/upload', {
 		method: 'POST',

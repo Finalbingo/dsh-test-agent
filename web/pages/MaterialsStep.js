@@ -1,4 +1,4 @@
-import { apiCall, uploadFile, toArray } from '../api/rpc.js';
+import { apiCall, uploadFile, toArray, waitDesignPreview } from '../api/rpc.js';
 import { useWorkspace } from '../store/workspace.js';
 import { KpiStrip, EmptyState } from '../components/ui.js';
 import { DesignTreeViewer } from '../components/DesignTreeViewer.js';
@@ -7,6 +7,7 @@ function classifyPoolAsset(item) {
 	const name = String(item?.name || item?.path || '').toLowerCase();
 	const kind = String(item?.kind || '');
 	if (item?.mcp || item?.dir === 'design' || /设计|UI/i.test(kind) || /\.(png|jpe?g|webp|svg|pix)$/i.test(name)) return 'design';
+	if (/\.(md|markdown|pdf|docx?|txt|html?)$/i.test(name)) return 'prd';
 	if (item?.dir === 'signals' || /信号|协议|矩阵/i.test(kind) || /\.(dbc|arxml|ldf|xlsx|xls|csv)$/i.test(name)) return 'signals';
 	return 'prd';
 }
@@ -14,7 +15,7 @@ function classifyPoolAsset(item) {
 export function MaterialsStep() {
 	const {
 		projectId, moduleId, workbench, canEdit,
-		refreshWorkbench, navigate, notify, revision, bumpRevision
+		refreshWorkbench, navigate, notify, revision, bumpRevision, setDrawer
 	} = useWorkspace();
 
 	const [rows, setRows] = React.useState([]);
@@ -50,7 +51,7 @@ export function MaterialsStep() {
 				apiCall('design.state', { project: projectId, module: moduleId || undefined }).catch(() => null),
 				apiCall('ui.boards', { project: projectId, module: moduleId || undefined }).catch(() => null),
 				apiCall('design.jsdesign.status', { project: projectId }).catch(() => null),
-				apiCall('design.oauthStatus', { project: projectId }).catch(() => null)
+				apiCall('design.mcp', { project: projectId, mode: 'local' }).catch(() => null)
 			]);
 			setRows(Array.isArray(srcRes?.rows) ? srcRes.rows : []);
 			setScopeVersion(scopeRes?.version ?? 0);
@@ -159,6 +160,10 @@ export function MaterialsStep() {
 		const items = rows
 			.filter((r) => (r.path === row.path ? !r.selected : r.selected))
 			.map((r) => ({ path: r.path, role: r.role || inferRole(r.path) }));
+		if (!items.length) {
+			notify('至少保留 1 份本轮资料；如需替换请先勾选其他资料', 'warn');
+			return;
+		}
 		setBusy(row.path);
 		try {
 			await apiCall('sources.save', { project: projectId, module: moduleId, version: scopeVersion, items, mode: 'selected' });
@@ -257,16 +262,31 @@ export function MaterialsStep() {
 	const handleImportPixsoCurrent = async () => {
 		setBusy('pixsoImport');
 		try {
-			await apiCall('design.importCurrent', { project: projectId, module: moduleId });
+			const started = await apiCall('design.importCurrent', { project: projectId, module: moduleId });
+			const finalJob = started?.running
+				? await waitDesignPreview({ project: projectId, module: moduleId })
+				: started;
 			await loadAll();
 			await refreshWorkbench();
-			notify('已触发导入当前 Pixso 文件到本模块', 'pass');
+			const name = finalJob?.source ? `「${finalJob.source}」` : '当前 Pixso 文件';
+			const shotInfo = finalJob?.total ? `（截图 ${finalJob.done ?? 0}/${finalJob.total}）` : '';
+			notify(`已导入 ${name} 到本模块${shotInfo}`, finalJob?.failed ? 'warn' : 'pass');
 		} catch (e) {
 			notify(e.message, 'fail');
 		} finally {
 			setBusy('');
 		}
 	};
+
+	const filteredPoolAssets = React.useMemo(() => {
+		const q = pickerQuery.trim().toLowerCase();
+		return poolAssets.filter((it) => {
+			if (pickerCat !== 'all' && classifyPoolAsset(it) !== pickerCat) return false;
+			if (!q) return true;
+			const copy = toArray(it.copies)[0] || it;
+			return `${it.name || ''} ${copy.path || it.path || ''} ${it.kind || ''}`.toLowerCase().includes(q);
+		});
+	}, [poolAssets, pickerCat, pickerQuery]);
 
 	if (treeOpen) {
 		return h(DesignTreeViewer, {
@@ -285,16 +305,6 @@ export function MaterialsStep() {
 	const missingBoardCount = boardsList.filter((b) => !b.preview && !b.hasPreview && !b.image && b.missingAsset).length || pendingRenderCount;
 	const roleLabel = (role) => ({ requirement: '需求', interface: '接口', design: '设计', reference: '参考' }[role] || role || '参考');
 	const tagScopeLabel = (scope) => ({ module: '本模块', shared: '共享', other_module: '其他模块', untagged: '未打标' }[scope] || scope || '');
-
-	const filteredPoolAssets = React.useMemo(() => {
-		const q = pickerQuery.trim().toLowerCase();
-		return poolAssets.filter((it) => {
-			if (pickerCat !== 'all' && classifyPoolAsset(it) !== pickerCat) return false;
-			if (!q) return true;
-			const copy = toArray(it.copies)[0] || it;
-			return `${it.name || ''} ${copy.path || it.path || ''} ${it.kind || ''}`.toLowerCase().includes(q);
-		});
-	}, [poolAssets, pickerCat, pickerQuery]);
 
 	return h('div', null,
 		h(KpiStrip, {
@@ -493,17 +503,26 @@ export function MaterialsStep() {
 							)
 						) : h(React.Fragment, null,
 							h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
-								h('span', { style: { fontSize: 12.5 } }, 'Pixso MCP 授权状态'),
-								h('span', { className: `cts-badge ${pixsoStatus?.hasToken ? 'pass' : 'warn'}` },
-									pixsoStatus?.hasToken ? '已授权' : (pixsoStatus?.pending ? '授权等待回调…' : '未授权')
+								h('span', { style: { fontSize: 12.5 } }, '本地 Pixso MCP 状态'),
+								h('span', { className: `cts-badge ${pixsoStatus?.connected ? 'pass' : 'warn'}` },
+									pixsoStatus?.connected ? '已连接' : '未连接'
 								)
 							),
+							h('div', { className: 'font-mono', style: { fontSize: 11, padding: '8px 10px', background: 'var(--bg-canvas)', border: '1px solid var(--border-hair)' } },
+								pixsoStatus?.url || 'http://127.0.0.1:3667/mcp'
+							),
+							pixsoStatus?.document?.name ? h('div', { style: { fontSize: 12, color: 'var(--ink-secondary)' } },
+								`当前设计稿：${pixsoStatus.document.name}`
+							) : null,
+							!pixsoStatus?.connected || pixsoStatus?.hint ? h('div', { style: { fontSize: 11.5, color: 'var(--ink-secondary)' } },
+								pixsoStatus?.hint || pixsoStatus?.error || '请开启 Pixso 桌面端并启用 Local MCP（默认 3667 端口）'
+							) : null,
 							h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
 								h('button', { type: 'button', className: 'cts-btn primary sm', disabled: !canEdit || busy === 'pixsoImport', onClick: handleImportPixsoCurrent },
 									busy === 'pixsoImport' ? '导入中…' : '导入当前 Pixso 文件'
 								),
-								h('button', { type: 'button', className: 'cts-btn sm', disabled: busy === 'pixso', onClick: handlePixsoAuth }, '打开 Pixso 授权'),
-								h('button', { type: 'button', className: 'cts-btn sm', onClick: loadAll }, '检测连接')
+								h('button', { type: 'button', className: 'cts-btn sm', onClick: loadAll }, '刷新连接'),
+								h('button', { type: 'button', className: 'cts-btn sm', onClick: () => setDrawer('governance') }, '配置 MCP 地址')
 							)
 						),
 						h('div', { style: { borderTop: '1px solid var(--border-hair)', paddingTop: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },

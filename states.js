@@ -7,6 +7,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { currentModule } from './scope.js';
 import path from 'node:path';
+import { readJsonSafeSync } from './artifacts.js';
 
 /** Same stable-short-digest contract as the other artifacts (16 hex chars). */
 const digestOf = (items) => crypto.createHash('sha256').update(JSON.stringify(items)).digest('hex').slice(0, 16);
@@ -16,18 +17,31 @@ export function statesPath(dataRoot, projectId) {
 }
 
 export function loadStates(dataRoot, projectId) {
-	try {
-		return JSON.parse(fs.readFileSync(statesPath(dataRoot, projectId), 'utf8'));
-	} catch {
-		return { version: 0, updatedAt: null, items: [] };
-	}
+	return readJsonSafeSync(statesPath(dataRoot, projectId), () => ({ version: 0, updatedAt: null, items: [] }), { artifact: 'states' });
 }
 
-export function saveStates(dataRoot, projectId, items, meta = {}) {
+export function saveStates(dataRoot, projectId, items, meta = {}, options = {}) {
 	const file = statesPath(dataRoot, projectId);
 	fs.mkdirSync(path.dirname(file), { recursive: true });
-	const next = { version: 1, updatedAt: new Date().toISOString(), digest: digestOf(items), ...meta, items };
-	fs.writeFileSync(file, JSON.stringify(next, null, 1), 'utf8');
+	const current = loadStates(dataRoot, projectId);
+	const currentVersion = Number.isInteger(current?.version) ? current.version : 0;
+	if (options.expectedVersion !== undefined && options.expectedVersion !== currentVersion) {
+		const err = new Error(`状态文件版本冲突：期望 ${options.expectedVersion}，实际 ${currentVersion}`);
+		err.code = 'VERSION_CONFLICT';
+		err.expectedVersion = options.expectedVersion;
+		err.actualVersion = currentVersion;
+		throw err;
+	}
+	const next = {
+		version: currentVersion + 1,
+		updatedAt: new Date().toISOString(),
+		digest: digestOf(items),
+		...meta,
+		items,
+	};
+	const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+	fs.writeFileSync(tmp, JSON.stringify(next, null, 1), 'utf8');
+	fs.renameSync(tmp, file);
 	return next;
 }
 

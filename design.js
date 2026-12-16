@@ -8,6 +8,7 @@
 import { execFile, execFileSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import fs from 'node:fs';
+import os from 'node:os';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -17,10 +18,11 @@ import queryApi from './vendor/pixso/src/query.js';
 import pixsoUtil from './vendor/pixso/src/util.js';
 
 const CLI = path.join(import.meta.dirname, 'vendor', 'pixso', 'src', 'cli.js');
-const BUNDLED_NODE = path.join(process.env.HOME || '', '.dsh', 'dsh-runtimes', 'dsh-primary-runtime', 'dependencies', 'node', 'bin', 'node');
+const BUNDLED_NODE = path.join(os.homedir(), '.dsh', 'dsh-runtimes', 'dsh-primary-runtime', 'dependencies', 'node', 'bin', process.platform === 'win32' ? 'node.exe' : 'node');
 
 function nodeBinary() {
 	if (process.env.DSH_NODE && fs.existsSync(process.env.DSH_NODE)) return process.env.DSH_NODE;
+	if (process.execPath && fs.existsSync(process.execPath)) return process.execPath;
 	if (fs.existsSync(BUNDLED_NODE)) return BUNDLED_NODE;
 	return 'node';
 }
@@ -160,8 +162,17 @@ export function compile(projectDir, projectId, dataRoot, options = {}) {
 		fs.mkdirSync(old);
 		let nextId = 1;
 		const sources = files.map((file, index) => {
-			const relative = path.join('uploads', `${index + 1}-${path.basename(file)}`);
-			fs.symlinkSync(file, path.join(stage, relative));
+			const relative = `uploads/${index + 1}-${path.basename(file)}`;
+			const linkTarget = path.join(stage, relative);
+			if (process.platform === 'win32') {
+				fs.copyFileSync(file, linkTarget);
+			} else {
+				try {
+					fs.symlinkSync(file, linkTarget);
+				} catch {
+					fs.copyFileSync(file, linkTarget);
+				}
+			}
 			let id = byFile.get(file);
 			if (!id) {
 				do { id = `pixso.${projectId}.${nextId++}`; } while (usedIds.has(id));
@@ -588,15 +599,29 @@ export function copyMcpDesign(dataRoot, fromProjectId, toProjectId, sourceId, re
 			sources: [{ logical_file_id: sourceId, source_sha256: revision, bundle_path: dstBundle }]
 		});
 	}
-	if (fromDir && toDir && path.resolve(fromDir) !== path.resolve(toDir)) {
-		const srcImages = path.join(fromDir, 'design', 'images', revision);
-		const dstImages = path.join(toDir, 'design', 'images', revision);
-		if (fs.existsSync(srcImages)) {
-			fs.mkdirSync(path.dirname(dstImages), { recursive: true });
-			fs.cpSync(srcImages, dstImages, { recursive: true });
+	mergePreviewCache(fromDir, toDir, revision);
+	return { id: sourceId, revision };
+}
+
+export function mergePreviewCache(fromDir, toDir, revision, filename) {
+	if (!fromDir || !toDir || path.resolve(fromDir) === path.resolve(toDir) || !/^[a-f0-9]{64}$/.test(revision)) return;
+	const src = path.join(fromDir, 'design', 'images', revision);
+	const dst = path.join(toDir, 'design', 'images', revision);
+	if (!fs.existsSync(src)) return;
+	for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+		if (!entry.isFile() || !/^[a-z0-9_-]+\.png$/i.test(entry.name) || (filename && entry.name !== filename)) continue;
+		const source = path.join(src, entry.name);
+		const target = path.join(dst, entry.name);
+		if (fs.statSync(target, { throwIfNoEntry: false })?.size > 0 || fs.statSync(source).size < 24) continue;
+		fs.mkdirSync(dst, { recursive: true });
+		const temp = target + '.' + crypto.randomUUID() + '.tmp';
+		try {
+			fs.copyFileSync(source, temp);
+			fs.renameSync(temp, target);
+		} finally {
+			fs.rmSync(temp, { force: true });
 		}
 	}
-	return { id: sourceId, revision };
 }
 
 function previewName(nodeId) {

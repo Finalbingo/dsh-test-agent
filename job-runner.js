@@ -10,6 +10,7 @@ import { randomUUID } from 'node:crypto';
 const activeExecutors = new Map(); // jobId -> { pauseRequested: boolean, cancelRequested: boolean }
 const projectQueues = new Map(); // projectId -> { running: boolean, queue: Array<{ jobId: string, executor: Function }> }
 
+const queueKey = (dataRoot, projectId) => path.resolve(dataRoot, 'jobs', projectId);
 const jobsFile = (dataRoot, projectId) => path.join(dataRoot, 'jobs', `${projectId}.json`);
 
 function readJobs(dataRoot, projectId) {
@@ -73,7 +74,7 @@ export function pauseJob(dataRoot, projectId, jobId) {
 export function cancelJob(dataRoot, projectId, jobId) {
 	const job = getJob(dataRoot, projectId, jobId);
 	if (!job) throw new Error(`任务不存在：${jobId}`);
-	const pq = projectQueues.get(projectId);
+	const pq = projectQueues.get(queueKey(dataRoot, projectId));
 	if (pq) pq.queue = pq.queue.filter((item) => item.jobId !== jobId);
 	const state = activeExecutors.get(jobId);
 	if (state) {
@@ -96,7 +97,7 @@ export function steerJob(dataRoot, projectId, jobId, note) {
 async function runJobLoop(dataRoot, projectId, jobId, executor) {
 	const ctrl = { pauseRequested: false, cancelRequested: false };
 	activeExecutors.set(jobId, ctrl);
-	updateJob(dataRoot, projectId, jobId, { status: 'running', pause_requested: false, started_at: new Date().toISOString() });
+	updateJob(dataRoot, projectId, jobId, { status: 'running', pause_requested: false, started_at: new Date().toISOString(), error: null, finished_at: null });
 	try {
 		const current = getJob(dataRoot, projectId, jobId);
 		const result = await executor(current, {
@@ -124,11 +125,12 @@ async function runJobLoop(dataRoot, projectId, jobId, executor) {
 }
 
 function scheduleProjectQueue(dataRoot, projectId, jobId, executor) {
-	let pq = projectQueues.get(projectId);
+	let pq = projectQueues.get(queueKey(dataRoot, projectId));
 	if (!pq) {
 		pq = { running: false, queue: [] };
-		projectQueues.set(projectId, pq);
+		projectQueues.set(queueKey(dataRoot, projectId), pq);
 	}
+	if (pq.queue.some((entry) => entry.jobId === jobId)) return;
 	pq.queue.push({ jobId, executor });
 	if (pq.running) return;
 	pq.running = true;
@@ -137,7 +139,7 @@ function scheduleProjectQueue(dataRoot, projectId, jobId, executor) {
 			while (pq.queue.length > 0) {
 				const next = pq.queue.shift();
 				const cur = getJob(dataRoot, projectId, next.jobId);
-				if (!cur || cur.status === 'cancelled') continue;
+				if (cur?.status !== 'queued') continue;
 				await runJobLoop(dataRoot, projectId, next.jobId, next.executor);
 			}
 		} finally {
@@ -172,9 +174,44 @@ export function enqueueJob(dataRoot, projectId, spec, executor = null) {
 export function resumeJob(dataRoot, projectId, jobId, executor = null) {
 	const job = getJob(dataRoot, projectId, jobId);
 	if (!job) throw new Error(`任务不存在：${jobId}`);
-	const updated = updateJob(dataRoot, projectId, jobId, { status: 'queued', pause_requested: false });
+	if (activeExecutors.has(jobId)) return job;
+	if (!['paused', 'failed', 'queued'].includes(job.status)) throw new Error('只有已暂停或失败的任务可续跑');
+	const updated = updateJob(dataRoot, projectId, jobId, { status: 'queued', pause_requested: false, resume_pending: true });
 	if (typeof executor === 'function') {
 		scheduleProjectQueue(dataRoot, projectId, jobId, executor);
 	}
 	return updated;
+}
+
+export function recoverJobs(dataRoot, executor, onError) {
+	const dir = path.join(dataRoot, 'jobs');
+	if (!fs.existsSync(dir)) return;
+	for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+		if (!entry.isFile() || !/^P-[a-z0-9_-]+\.json$/i.test(entry.name)) continue;
+		const projectId = entry.name.slice(0, -5);
+		try {
+			const doc = readJobs(dataRoot, projectId);
+			const pending = [];
+			let changed = false;
+			for (const job of doc.items) {
+				if (activeExecutors.has(job.job_id)) continue;
+				const interrupted = job.status === 'running';
+				if (job.status === 'pausing' || job.status === 'cancelling') {
+					job.status = job.status === 'pausing' ? 'paused' : 'cancelled';
+					changed = true;
+				} else if (interrupted || job.status === 'queued') {
+					if (interrupted) {
+						job.status = 'queued';
+						job.resume_pending = true;
+						changed = true;
+					}
+					pending.push(job);
+				}
+			}
+			if (changed) writeJobs(dataRoot, projectId, doc);
+			for (const job of pending) scheduleProjectQueue(dataRoot, projectId, job.job_id, executor);
+		} catch (error) {
+			onError(projectId, error);
+		}
+	}
 }

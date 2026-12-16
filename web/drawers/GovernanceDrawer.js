@@ -58,8 +58,12 @@ function aggregateRuns(rawItems) {
 
 export function GovernanceDrawer() {
 	const {
-		projectId, moduleId, currentProject, drawer, setDrawer, notify, loadProjects
+		projectId, moduleId, currentProject, route, drawer, setDrawer, notify, loadProjects
 	} = useWorkspace();
+
+	const inModule = Boolean(projectId && !['projects', 'assets'].includes(route));
+	const activeProjectId = inModule ? projectId : '';
+	const activeProject = inModule ? currentProject : null;
 
 	const open = drawer === 'governance';
 	const [tab, setTab] = React.useState('activity'); // activity | settings | skills
@@ -69,6 +73,58 @@ export function GovernanceDrawer() {
 	const [busy, setBusy] = React.useState('');
 	const isStandalone = typeof window !== 'undefined' && Boolean(window.__CTS_STANDALONE__);
 	const [llmCfg, setLlmCfg] = React.useState({ baseUrl: '', model: '', apiKey: '', hasKey: false, maskedKey: '', source: '' });
+	const [pixsoMcp, setPixsoMcp] = React.useState({ url: '', defaultUrl: 'http://127.0.0.1:3667/mcp', source: 'default', probe: null });
+
+	const loadPixsoMcpSetting = React.useCallback(async () => {
+		try {
+			const res = await apiCall('settings.status', {});
+			const px = res?.pixso;
+			if (px) {
+				setPixsoMcp((prev) => ({
+					...prev,
+					url: px.mcpUrl || px.defaultMcpUrl || 'http://127.0.0.1:3667/mcp',
+					defaultUrl: px.defaultMcpUrl || 'http://127.0.0.1:3667/mcp',
+					source: px.mcpSource || 'default'
+				}));
+			}
+		} catch {}
+	}, []);
+
+	const testPixsoMcp = React.useCallback(async () => {
+		setBusy('testPixsoMcp');
+		try {
+			const res = await apiCall('design.mcp', { mode: 'local', project: activeProjectId || undefined });
+			setPixsoMcp((prev) => ({ ...prev, probe: res }));
+			if (res?.connected) {
+				notify(res?.document?.name ? `已连接 Pixso：${res.document.name}` : '已连接本地 Pixso MCP', 'pass');
+			} else {
+				notify(res?.hint || res?.error || '未能连接本地 Pixso MCP', 'warn');
+			}
+		} catch (e) {
+			notify(e.message, 'fail');
+		} finally {
+			setBusy('');
+		}
+	}, [activeProjectId, notify]);
+
+	const savePixsoMcp = async (nextUrl = pixsoMcp.url) => {
+		setBusy('savePixsoMcp');
+		try {
+			const res = await apiCall('settings.pixsoMcp', { url: nextUrl });
+			setPixsoMcp((prev) => ({
+				...prev,
+				url: res?.url || prev.defaultUrl,
+				defaultUrl: res?.defaultUrl || prev.defaultUrl,
+				source: res?.source || 'default',
+				probe: null
+			}));
+			notify(nextUrl ? '本地 Pixso MCP 地址已保存' : '已恢复默认 Pixso MCP 地址', 'pass');
+		} catch (e) {
+			notify(e.message, 'fail');
+		} finally {
+			setBusy('');
+		}
+	};
 
 	const loadStandaloneLlm = React.useCallback(async () => {
 		if (!isStandalone) return;
@@ -112,8 +168,8 @@ export function GovernanceDrawer() {
 		setBusy(append ? 'more' : 'refresh');
 		try {
 			const res = await apiCall('activity.list', {
-				project: projectId || undefined,
-				module: moduleId || undefined,
+				project: activeProjectId || undefined,
+				module: activeProjectId ? (moduleId || undefined) : undefined,
 				cursor
 			});
 			const rows = toArray(res?.items);
@@ -128,8 +184,11 @@ export function GovernanceDrawer() {
 
 	React.useEffect(() => {
 		if (open && tab === 'activity') loadActivities();
-		if (open && tab === 'settings' && isStandalone) loadStandaloneLlm();
-	}, [open, tab, loadActivities, isStandalone, loadStandaloneLlm]);
+		if (open && tab === 'settings') {
+			loadPixsoMcpSetting();
+			if (isStandalone) loadStandaloneLlm();
+		}
+	}, [open, tab, loadActivities, isStandalone, loadStandaloneLlm, loadPixsoMcpSetting]);
 
 	const handleAutoConfig = async () => {
 		if (!projectId) return;
@@ -168,13 +227,13 @@ export function GovernanceDrawer() {
 	return h(SideDrawer, {
 		open,
 		title: '活动日志与平台设置',
-		subtitle: projectId ? `${currentProject?.name || projectId}` : '全局工作台',
+		subtitle: activeProjectId ? `${activeProject?.name || activeProjectId}` : '全局工作台',
 		onClose: () => setDrawer(null)
 	},
 		h('div', { style: { display: 'flex', flexDirection: 'column', gap: 14 } },
 			h('div', { className: 'cts-subtabs' },
 				h('button', { type: 'button', className: `cts-subtab${tab === 'activity' ? ' active' : ''}`, onClick: () => setTab('activity') }, `活动遥测 (${runs.length})`),
-				h('button', { type: 'button', className: `cts-subtab${tab === 'settings' ? ' active' : ''}`, onClick: () => setTab('settings') }, '项目配置'),
+				h('button', { type: 'button', className: `cts-subtab${tab === 'settings' ? ' active' : ''}`, onClick: () => setTab('settings') }, '平台与项目配置'),
 				h('button', { type: 'button', className: `cts-subtab${tab === 'skills' ? ' active' : ''}`, onClick: () => setTab('skills') }, '🔒 业务规则')
 			),
 
@@ -280,14 +339,57 @@ export function GovernanceDrawer() {
 						onClick: saveStandaloneLlm
 					}, busy === 'saveLlm' ? '保存中…' : '保存模型配置')
 				) : null,
+				h('div', { className: 'cts-panel', style: { padding: 14, display: 'flex', flexDirection: 'column', gap: 8 } },
+					h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 } },
+						h('span', { style: { fontWeight: 600 } }, '本地 Pixso MCP 配置'),
+						h('span', { className: `cts-badge ${pixsoMcp.probe ? (pixsoMcp.probe.connected ? 'pass' : 'warn') : 'neutral'}` },
+							pixsoMcp.probe
+								? (pixsoMcp.probe.connected ? (pixsoMcp.probe.document?.name ? `已连接 · ${pixsoMcp.probe.document.name}` : '已连接（未开设计稿）') : '未连接')
+								: (pixsoMcp.source === 'ui' ? '已自定义' : pixsoMcp.source === 'config' ? '配置文件' : '默认端口')
+						)
+					),
+					h('label', { style: { fontSize: 11, color: 'var(--ink-secondary)' } }, '本地 MCP 服务地址（Pixso 桌面端开启 Local MCP，默认 3667 端口）'),
+					h('input', {
+						className: 'cts-input font-mono',
+						value: pixsoMcp.url,
+						placeholder: pixsoMcp.defaultUrl || 'http://127.0.0.1:3667/mcp',
+						onChange: (e) => setPixsoMcp((prev) => ({ ...prev, url: e.target.value }))
+					}),
+					pixsoMcp.probe && !pixsoMcp.probe.connected ? h('div', { style: { fontSize: 11.5, color: 'var(--state-warn)' } },
+						pixsoMcp.probe.error || pixsoMcp.probe.hint || '请先打开 Pixso 桌面端并启用 Local MCP'
+					) : null,
+					pixsoMcp.probe?.connected && pixsoMcp.probe.hint ? h('div', { style: { fontSize: 11.5, color: 'var(--ink-secondary)' } },
+						pixsoMcp.probe.hint
+					) : null,
+					h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+						h('button', {
+							type: 'button',
+							className: 'cts-btn primary sm',
+							disabled: busy === 'savePixsoMcp',
+							onClick: () => savePixsoMcp(pixsoMcp.url)
+						}, busy === 'savePixsoMcp' ? '保存中…' : '保存地址'),
+						h('button', {
+							type: 'button',
+							className: 'cts-btn sm',
+							disabled: busy === 'testPixsoMcp',
+							onClick: testPixsoMcp
+						}, busy === 'testPixsoMcp' ? '检测中…' : '检测连接'),
+						h('button', {
+							type: 'button',
+							className: 'cts-btn sm',
+							disabled: busy === 'savePixsoMcp' || pixsoMcp.source === 'default',
+							onClick: () => savePixsoMcp('')
+						}, '恢复默认')
+					)
+				),
 				h('div', { className: 'cts-panel', style: { padding: 14, display: 'flex', flexDirection: 'column', gap: 10 } },
-					!currentProject ? h('div', { style: { color: 'var(--ink-secondary)' } }, '请先选择一个项目')
+					!activeProject ? h('div', { style: { color: 'var(--ink-secondary)', fontSize: 12.5 } }, '当前处于全局工作台视图；进入具体项目模块后可在此查看或识别项目质量配置。')
 						: h(React.Fragment, null,
-							h('div', { style: { fontWeight: 600 } }, currentProject.name),
+							h('div', { style: { fontWeight: 600 } }, activeProject.name),
 							h('pre', { className: 'font-mono', style: { margin: 0, fontSize: 11, background: 'var(--bg-canvas)', padding: 10, border: '1px solid var(--border-hair)', overflowX: 'auto' } },
-								JSON.stringify(currentProject.quality || {}, null, 2)
+								JSON.stringify(activeProject.quality || {}, null, 2)
 							),
-							h('button', { type: 'button', className: 'cts-btn primary sm', disabled: busy === 'autoConfig' || currentProject.readonly, onClick: handleAutoConfig },
+							h('button', { type: 'button', className: 'cts-btn primary sm', disabled: busy === 'autoConfig' || activeProject.readonly, onClick: handleAutoConfig },
 								busy === 'autoConfig' ? '识别中…' : '自动识别项目质量配置'
 							)
 						)

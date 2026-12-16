@@ -2,7 +2,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { currentModule } from './scope.js';
-import { digestOf, isPointCopy } from './artifacts.js';
+import { digestOf, isPointCopy, readJsonSafeSync } from './artifacts.js';
+import { evaluateContractEligibility, evaluatePointEligibility } from './scene-eligibility.js';
+import { computeEquivalenceDigest } from './numeric-audit.js';
 
 /**
  * One gate for every path that can turn a candidate into an approval:
@@ -11,10 +13,12 @@ import { digestOf, isPointCopy } from './artifacts.js';
  * review record written against this exact content can approve it.
  */
 export const REVIEW_FIELDS = ['review_status', 'reviewed_at', 'review_conclusion', 'review_comment', 'reviewer', 'lint_passed', 'review_digest', 'review_kind'];
+const DERIVED_DISPLAY_FIELDS = ['prd_clause', 'prd_l2', 'prd_l3', 'prd_l4', 'prd_l5', 'prd_location', 'prd_page'];
 
 export function caseContentDigest(item) {
 	const content = { ...item };
 	for (const key of REVIEW_FIELDS) delete content[key];
+	for (const key of DERIVED_DISPLAY_FIELDS) delete content[key];
 	return crypto.createHash('sha256').update(JSON.stringify(content)).digest('hex');
 }
 
@@ -23,20 +27,85 @@ export function reviewsPath(dataRoot, projectId) {
 }
 
 export function loadReviews(dataRoot, projectId) {
-	try {
-		return JSON.parse(fs.readFileSync(reviewsPath(dataRoot, projectId), 'utf8'));
-	} catch {
-		return { version: 0, updatedAt: null, items: [] };
-	}
+	const doc = readJsonSafeSync(reviewsPath(dataRoot, projectId), () => ({ version: 0, updatedAt: null, items: [], equivalence_decisions: [] }), { artifact: 'case-reviews' });
+	if (!Array.isArray(doc.equivalence_decisions)) doc.equivalence_decisions = [];
+	return doc;
 }
 
 export function saveReviews(dataRoot, projectId, document) {
 	const file = reviewsPath(dataRoot, projectId);
 	fs.mkdirSync(path.dirname(file), { recursive: true });
-	const next = { version: (document.version || 0) + 1, updatedAt: new Date().toISOString(), items: document.items };
+	const next = {
+		version: (document.version || 0) + 1,
+		updatedAt: new Date().toISOString(),
+		items: document.items || [],
+		equivalence_decisions: Array.isArray(document.equivalence_decisions) ? document.equivalence_decisions : []
+	};
 	fs.writeFileSync(file + '.tmp', JSON.stringify(next, null, 1));
 	fs.renameSync(file + '.tmp', file);
 	return next;
+}
+
+/** 录入人工等价裁决（R06 / R1.1-03）：由服务端确定性计算 content_digest，严禁模型代签或信任客户端伪造摘要。 */
+export function recordEquivalenceDecision(dataRoot, projectId, decision) {
+	if (!decision || typeof decision !== 'object') throw new Error('等价裁决内容不能为空');
+	if (decision.decided_by !== undefined && String(decision.decided_by).trim() !== '' && String(decision.decided_by).trim() !== 'human') {
+		throw new Error(`严禁非人工身份签发等价裁决：decided_by=${decision.decided_by}`);
+	}
+	const required = [
+		['obligation_id', '义务ID'],
+		['expected_target', '原始目标'],
+		['actual_target', '被裁决目标'],
+		['evidence_version', '来源版本'],
+		['reviewer', '裁决人'],
+		['basis', '裁决依据']
+	];
+	for (const [k, label] of required) {
+		if (!String(decision[k] || '').trim()) {
+			throw new Error(`人工等价裁决缺少必填字段：${label}（${k}）`);
+		}
+	}
+	if (decision.approved !== true) throw new Error('等价裁决必须明确 approved: true');
+	const serverDigest = computeEquivalenceDigest({
+		obligation_id: decision.obligation_id,
+		evidence_version: decision.evidence_version,
+		expected_target: decision.expected_target,
+		actual_target: decision.actual_target,
+		object: decision.object || '',
+		kind: decision.kind || '',
+		delay_s: decision.delay_s ?? '',
+		since: decision.since || '',
+		signal: decision.signal || '',
+		direction: decision.direction || ''
+	});
+	if (decision.content_digest !== undefined && String(decision.content_digest).trim() !== '' && String(decision.content_digest).trim() !== serverDigest) {
+		throw new Error(`人工等价裁决摘要不匹配：服务端计算为 ${serverDigest}，收到 ${decision.content_digest}`);
+	}
+	const document = loadReviews(dataRoot, projectId);
+	const list = Array.isArray(document.equivalence_decisions) ? document.equivalence_decisions.slice() : [];
+	const entry = {
+		obligation_id: String(decision.obligation_id).trim(),
+		expected_target: String(decision.expected_target).trim(),
+		actual_target: String(decision.actual_target).trim(),
+		evidence_version: String(decision.evidence_version).trim(),
+		object: String(decision.object || '').trim(),
+		kind: String(decision.kind || '').trim(),
+		delay_s: decision.delay_s ?? '',
+		since: String(decision.since || '').trim(),
+		signal: String(decision.signal || '').trim(),
+		direction: String(decision.direction || '').trim(),
+		content_digest: serverDigest,
+		reviewer: String(decision.reviewer).trim(),
+		basis: String(decision.basis).trim(),
+		approved: true,
+		decided_by: 'human',
+		decided_at: new Date().toISOString()
+	};
+	const idx = list.findIndex((d) => d.obligation_id === entry.obligation_id && d.content_digest === entry.content_digest);
+	if (idx >= 0) list[idx] = entry;
+	else list.push(entry);
+	document.equivalence_decisions = list;
+	return saveReviews(dataRoot, projectId, document);
 }
 
 /** Keep the first decision: a later pass must not erase a first-round rejection. */
@@ -113,20 +182,16 @@ export function reviewPagesPath(dataRoot, projectId, stage = 'cases') {
 }
 
 export function loadReviewPages(dataRoot, projectId, stage) {
-	try {
-		return JSON.parse(fs.readFileSync(reviewPagesPath(dataRoot, projectId, stage), 'utf8'));
-	} catch {
-		return { baseline: null, config: null, pages: {} };
-	}
+	return readJsonSafeSync(reviewPagesPath(dataRoot, projectId, stage), () => ({ baseline: null, config: null, pages: {} }), { artifact: 'review-pages' });
 }
 
 /**
  * 评审配置键必须覆盖全部有效输入：换模型、换提示/Skill、换参数或换证据版本都要重审，
  * 否则旧回执会冒充新配置下的独立评审。prompt 传空页提示骨架（已含 Skill 正文）。
  */
-export function reviewConfigKey({ reviewer, pageSize, skill, provider, model, prompt, params, evidence }) {
+export function reviewConfigKey({ reviewer, pageSize, skill, provider, model, prompt, params, evidence, stage = '', qualityRuleVersion = '' }) {
 	return digestOf({ reviewer, page_size: pageSize, skill: skill || '', provider, model,
-		prompt: digestOf(prompt), params, evidence: evidence || '' });
+		prompt: digestOf(prompt), params, evidence: evidence || '', stage: stage || '', quality_rule_version: qualityRuleVersion || '' });
 }
 
 /** 成功页按「内容基线 + 评审配置 + 页内 ID」留档；基线或配置一变，旧回执一律不再复用。 */
@@ -175,6 +240,7 @@ export function approvalGate(item, { reviews, errors = [], point, points, cases 
 	const blocking = errors.filter((entry) => entry.severity !== 'warning');
 	const lintPassed = blocking.length === 0;
 	if (!lintPassed) reasons.push(...blocking.map((entry) => `${entry.code}: ${entry.message}`));
+	if (!String(item?.case_id || '').trim()) reasons.push('缺少正式用例编号（case_id）');
 	if (!point) reasons.push(`来源测试点不存在：${item.point_id}`);
 	else if (point.review_status !== 'approved') reasons.push(`来源测试点未批准：${item.point_id}`);
 	if (points && cases && cases.source_points_digest !== digestOf(points.items)) reasons.push('用例基线与当前测试点不一致，请重新生成');
@@ -207,7 +273,8 @@ export function markLintPassed(item, errors) {
 export function applyReviewExport(items, decisions, includeAll = false) {
 	const rows = items.filter((item) => includeAll || !decisions[item.case_id]?.rejected);
 	for (const item of rows) {
-		const decision = decisions[item.case_id] || { conclusion: '待评审', comment: '', findings: [], reviewer: '' };
+		const defaultConclusion = (item.needs_clarification || item.review_status === '待确认') ? '待确认' : '待评审';
+		const decision = decisions[item.case_id] || { conclusion: defaultConclusion, comment: '', findings: [], reviewer: '' };
 		item.review_conclusion = decision.conclusion;
 		item.review_comment = decision.comment;
 		item.review_findings = decision.findings?.length ? JSON.stringify(decision.findings) : '';
@@ -251,31 +318,27 @@ export function classifyApprovalBuckets(kind, items = [], context = {}) {
 		for (const item of items) {
 			const id = item.contract_id;
 			if (!id) continue;
+			const elig = evaluateContractEligibility(item, { factIds, openConflicts, hasUnresolvedBinding });
 			if (item.status === 'approved') {
-				byId[id] = { bucket: 'approved', reasons: [] };
-				counts.approved += 1;
+				if (elig.ok) {
+					byId[id] = { bucket: 'approved', reasons: [], sceneType: elig.sceneType };
+					counts.approved += 1;
+				} else {
+					byId[id] = { bucket: 'red', reasons: [`已批准但当前资格失效：${elig.redReasons.join('；')}`], sceneType: elig.sceneType };
+					counts.red += 1;
+				}
 				continue;
 			}
-			const redReasons = [];
-			const missing = [!item.trigger && '触发动作', !item.condition && '前置条件', !item.expected && '可观察预期'].filter(Boolean);
-			if (missing.length) redReasons.push(`缺字段：${missing.join('、')}`);
-			if (!item.fact_refs?.length) redReasons.push('缺少来源事实');
-			else if (factIds && item.fact_refs.some((ref) => !factIds.has(ref))) redReasons.push('引用事实已失效');
-			if (redReasons.length) {
-				byId[id] = { bucket: 'red', reasons: redReasons };
+			if (!elig.ok) {
+				byId[id] = { bucket: 'red', reasons: elig.redReasons, sceneType: elig.sceneType };
 				counts.red += 1;
 				continue;
 			}
-			const yellowReasons = [];
-			if (openConflicts.has(id)) yellowReasons.push('存在待裁决冲突');
-			const joined = `${item.condition || ''} ${item.trigger || ''} ${item.expected || ''}`;
-			if (TBD_RE.test(joined)) yellowReasons.push('含待确认/TBD条款');
-			if (hasUnresolvedBinding(joined)) yellowReasons.push('关联未确认信号/控件');
-			if (yellowReasons.length) {
-				byId[id] = { bucket: 'yellow', reasons: yellowReasons };
+			if (elig.yellowReasons.length) {
+				byId[id] = { bucket: 'yellow', reasons: elig.yellowReasons, sceneType: elig.sceneType };
 				counts.yellow += 1;
 			} else {
-				byId[id] = { bucket: 'green', reasons: ['四要素齐全且无冲突'] };
+				byId[id] = { bucket: 'green', reasons: ['要素齐全且无冲突'], sceneType: elig.sceneType };
 				counts.green += 1;
 			}
 		}
@@ -284,38 +347,31 @@ export function classifyApprovalBuckets(kind, items = [], context = {}) {
 
 	if (kind === 'points') {
 		const pointQuality = context.pointQuality || {};
+		const factIds = context.factIds instanceof Set ? context.factIds : null;
 		for (const item of items) {
 			const id = item.point_id;
 			if (!id) continue;
+			const elig = evaluatePointEligibility(item, { factIds, pointQuality, hasUnresolvedBinding });
 			if (item.review_status === 'approved') {
-				byId[id] = { bucket: 'approved', reasons: [], p0: item.priority === 'P0' };
-				counts.approved += 1;
+				if (elig.ok) {
+					byId[id] = { bucket: 'approved', reasons: [], p0: item.priority === 'P0', sceneType: elig.sceneType };
+					counts.approved += 1;
+				} else {
+					byId[id] = { bucket: 'red', reasons: [`已批准但当前资格失效：${elig.redReasons.join('；')}`], p0: item.priority === 'P0', sceneType: elig.sceneType };
+					counts.red += 1;
+				}
 				continue;
 			}
-			const redReasons = [];
-			if (item.classification && item.classification !== 'required') {
-				redReasons.push(`非必测分支（${item.classification}）`);
-			}
-			const missingPointFields = [!item.action && '操作步骤', !item.expected && '预期结果'].filter(Boolean);
-			if (missingPointFields.length) redReasons.push(`缺字段：${missingPointFields.join('、')}`);
-			if (!item.fact_refs?.length && !item.contract_id) redReasons.push('缺少来源依据');
-			const qIssues = pointQuality[id] || [];
-			if (qIssues.length) redReasons.push(...qIssues.slice(0, 2));
-			if (redReasons.length) {
-				byId[id] = { bucket: 'red', reasons: redReasons, p0: item.priority === 'P0' };
+			if (!elig.ok) {
+				byId[id] = { bucket: 'red', reasons: elig.redReasons, p0: item.priority === 'P0', sceneType: elig.sceneType };
 				counts.red += 1;
 				continue;
 			}
-			const yellowReasons = [];
-			if (item.priority === 'P0') yellowReasons.push('★ P0 核心主流程/高危项');
-			const joined = `${item.condition || ''} ${item.action || ''} ${item.expected || ''}`;
-			if (TBD_RE.test(joined)) yellowReasons.push('含待确认/TBD表述');
-			if (hasUnresolvedBinding(joined)) yellowReasons.push('关联未确认信号/控件');
-			if (yellowReasons.length) {
-				byId[id] = { bucket: 'yellow', reasons: yellowReasons, p0: item.priority === 'P0' };
+			if (elig.yellowReasons.length) {
+				byId[id] = { bucket: 'yellow', reasons: elig.yellowReasons, p0: item.priority === 'P0', sceneType: elig.sceneType };
 				counts.yellow += 1;
 			} else {
-				byId[id] = { bucket: 'green', reasons: ['来源齐全且零质量告警'], p0: false };
+				byId[id] = { bucket: 'green', reasons: ['来源齐全且零质量告警'], p0: false, sceneType: elig.sceneType };
 				counts.green += 1;
 			}
 		}
@@ -352,11 +408,6 @@ export function classifyApprovalBuckets(kind, items = [], context = {}) {
 		const id = item.case_id;
 		if (!id) continue;
 		const isP0 = item.priority === 'P0';
-		if (item.review_status === 'approved') {
-			byId[id] = { bucket: 'approved', reasons: [], p0: isP0, modelPassed: true };
-			counts.approved += 1;
-			continue;
-		}
 		const digest = caseContentDigest(item);
 		const rec = reviewByCase.get(id);
 		const agentRec = agentReviewByCase.get(id);
@@ -369,13 +420,27 @@ export function classifyApprovalBuckets(kind, items = [], context = {}) {
 		const dbcErrs = dbcErrorsByCase.get(id) || [];
 		if (lintErrs.length) redReasons.push(`结构校验未通过（${lintErrs[0].code || 'LINT'}）`);
 		else if (!(item.steps?.length) || !(item.expected_items?.length)) redReasons.push('缺少执行步骤或预期结果');
-		if (dbcErrs.length) redReasons.push(`通信校验未通过（${dbcErrs[0].status || 'DBC'}）`);
+		if (dbcErrs.length) redReasons.push(`通信校验未通过（${dbcErrs[0].code || dbcErrs[0].status || 'DBC'}）`);
 		const pt = pointById.get(item.point_id);
 		if (!pt) redReasons.push('来源测试点缺失');
 		else if (pt.review_status !== 'approved') redReasons.push('来源测试点尚未批准');
 		if (freshConclusion === '待修改') {
 			const fCount = (freshRec?.findings || agentRec?.findings || []).length;
 			redReasons.push(`AI 审查打回（${fCount || 1} 处待修改）`);
+		}
+		if (item.review_status === 'approved') {
+			const approvedInvalid = [...redReasons];
+			if (!freshRec || freshRec.review_kind === 'lint' || freshRec.review_kind === 'model' || !PASS.has(freshRec.conclusion)) {
+				approvedInvalid.push('缺少本版本有效人工/独立裁决回执');
+			}
+			if (approvedInvalid.length) {
+				byId[id] = { bucket: 'red', reasons: [`已批准但当前资格失效：${approvedInvalid.join('；')}`], p0: isP0, modelPassed: false };
+				counts.red += 1;
+			} else {
+				byId[id] = { bucket: 'approved', reasons: [], p0: isP0, modelPassed: true };
+				counts.approved += 1;
+			}
+			continue;
 		}
 		if (redReasons.length) {
 			byId[id] = { bucket: 'red', reasons: redReasons, p0: isP0, modelPassed: false };

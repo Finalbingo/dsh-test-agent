@@ -107,9 +107,14 @@ check('写死的报文号与信号一起校验', () => {
 
 check('拼写有差异的信号不进入已核对提示', () => {
 	const dbc = parseDbc(path.join(root, 'projects', project, declaredSource('dbc')));
-	const rows = auditCases(cases.items, dbc);
+	const { message, signal } = [...dbc.messages.values()]
+		.flatMap((message) => message.signals.map((signal) => ({ message, signal })))
+		.find(({ signal }) => /^(IVI|HVAC|CDC|CAN)_[A-Za-z]+_[A-Za-z]+/.test(signal.name));
+	const spelling = signal.name.replace(/_([^_]+)$/, ' $1');
+	const probe = { case_id: 'C-SPELLING', steps: [`在采集工具中读取 ${message.name}(${message.id}) 的信号「${spelling}」`] };
+	const rows = auditCases([probe], dbc);
 	const differs = [...new Set(rows.filter((row) => row.status === 'name_format_differs').map((row) => row.signal))];
-	assert.ok(differs.length > 0, '语料里应存在拼写差异信号，否则本检查无意义');
+	assert.deepEqual(differs, [spelling]);
 	for (const name of differs) assert.equal(locateSignal(dbc, name).length, 0, `${name} 不得被精确命中后自动替换`);
 });
 

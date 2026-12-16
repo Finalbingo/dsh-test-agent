@@ -33,12 +33,22 @@ const GLOBAL_PROMPTS = [
 
 export function CopilotDrawer() {
 	const {
-		projectId, moduleId, currentProject, currentModule, route, subTab, drawer, setDrawer, notify, refreshWorkbench, bumpRevision
+		projectId, moduleId, currentProject, currentModule, route, subTab, drawer, setDrawer, notify,
+		refreshWorkbench, bumpRevision, liveRun, jobs, refreshJobs
 	} = useWorkspace();
 
 	const inModule = Boolean(projectId && !['projects', 'assets'].includes(route));
 	const activeProjectId = inModule ? projectId : '';
 	const activeModuleId = inModule ? moduleId : '';
+	const activeBgJob = React.useMemo(
+		() => (jobs || []).find((j) => ['running', 'queued', 'pausing'].includes(j.status)) || null,
+		[jobs]
+	);
+	const activeRunCtx = liveRun?.running
+		? { run_id: liveRun.runId || '', label: liveRun.label || liveRun.kind || '生成中', source: 'live' }
+		: activeBgJob
+			? { run_id: activeBgJob.job_id, label: activeBgJob.progress?.label || activeBgJob.kind || '后台任务', source: 'job' }
+			: null;
 
 	const open = drawer === 'copilot';
 	const [messages, setMessages] = React.useState([]);
@@ -95,17 +105,46 @@ export function CopilotDrawer() {
 			await streamSse('/cts/api/chat', {
 				project: activeProjectId || undefined,
 				module: activeModuleId || undefined,
-				ui_context: { view: route, tab: subTab },
+				ui_context: { view: route, tab: subTab, ...(activeRunCtx ? { active_run: activeRunCtx } : {}) },
 				message: text
 			}, (event, data) => {
+				if (ctrl.signal.aborted) return;
 				updateMessages((prev) => {
 					const next = [...prev];
 					const last = { ...next[next.length - 1] };
-					if (event === 'text.delta') last.text += data.text || '';
-					else if (event === 'final') last.text = data.text || last.text;
-					else if (event === 'tool.start') last.tools = [...(last.tools || []), { callId: data.callId, tool: data.tool, done: false }];
-					else if (event === 'tool.end') {
+					if (event === 'text.delta') {
+						last.text += data.text || '';
+						last.status = '';
+					} else if (event === 'final') {
+						last.text = data.text || last.text;
+						last.status = '';
+					} else if (event === 'agent.status') {
+						last.status = data?.label || '';
+					} else if (event === 'tool.start') {
+						last.status = '';
+						last.tools = [...(last.tools || []), { callId: data.callId, tool: data.tool, done: false }];
+					} else if (event === 'tool.progress') {
+						last.status = data?.label || '';
+						if (data?.callId) {
+							last.tools = (last.tools || []).map((t) => t.callId === data.callId ? { ...t, summary: data?.label || t.summary } : t);
+						}
+					} else if (event === 'tool.end') {
+						last.status = '';
 						last.tools = (last.tools || []).map((t) => t.callId === data.callId ? { ...t, done: true, summary: data.summary } : t);
+					} else if (event === 'gate.request') {
+						last.status = '';
+						last.gate = {
+							gateId: data.gateId,
+							title: data.title || '需要你确认',
+							summary: data.summary || '',
+							question: data.question || '',
+							options: Array.isArray(data.options) && data.options.length ? data.options : ['确认', '取消'],
+							answered: ''
+						};
+					} else if (event === 'gate.answered') {
+						if (last.gate && last.gate.gateId === data.gateId) {
+							last.gate = { ...last.gate, answered: data.answer || '已回复' };
+						}
 					}
 					next[next.length - 1] = last;
 					return next;
@@ -113,13 +152,17 @@ export function CopilotDrawer() {
 			}, ctrl.signal);
 			if (activeProjectId) {
 				await refreshWorkbench();
+				refreshJobs(activeProjectId);
 				bumpRevision();
 			}
 		} catch (e) {
 			if (!ctrl.signal.aborted) notify(e.message || 'Copilot 请求失败', 'fail');
 		} finally {
-			setRunning(false);
-			if (messagesRef.current.length > 0) {
+			if (abortRef.current === ctrl) {
+				abortRef.current = null;
+				setRunning(false);
+			}
+			if (!ctrl.signal.aborted && messagesRef.current.length > 0) {
 				apiCall('chat.save', { project: activeProjectId, module: activeModuleId, messages: messagesRef.current }).catch(() => {});
 			}
 		}
@@ -138,11 +181,25 @@ export function CopilotDrawer() {
 	};
 
 	const handleClear = async () => {
-		await apiCall('chat.clear', { project: activeProjectId, module: activeModuleId }).catch(() => {});
+		abortRef.current?.abort();
+		abortRef.current = null;
+		setRunning(false);
 		updateMessages([]);
+		await apiCall('chat.clear', { project: activeProjectId, module: activeModuleId }).catch(() => {});
 	};
 
-	const quickPrompts = inModule ? MODULE_PROMPTS : GLOBAL_PROMPTS;
+	const answerGate = async (gateId, choice) => {
+		try {
+			await apiCall('gate.answer', { project: activeProjectId, gate_id: gateId, answer: choice });
+			updateMessages((prev) => prev.map((m) => (m.gate?.gateId === gateId ? { ...m, gate: { ...m.gate, answered: choice } } : m)));
+		} catch (e) {
+			notify(e.message || '提交确认失败', 'fail');
+		}
+	};
+
+	const quickPrompts = inModule
+		? (activeRunCtx ? ['后续批次把前置条件补齐点火状态', '帮我安全暂停当前生成任务', ...MODULE_PROMPTS.slice(0, 2)] : MODULE_PROMPTS)
+		: GLOBAL_PROMPTS;
 	const subtitle = inModule
 		? `${currentProject?.name || activeProjectId} / ${currentModule?.name || activeModuleId || '默认'}`
 		: '全局工作台 · 全项目与 UI 助手';
@@ -187,9 +244,36 @@ export function CopilotDrawer() {
 					) : null,
 					m.role === 'user'
 						? h('div', null, m.text)
-						: (m.text
-							? h(MarkdownContent, { text: m.text, className: 'cts-md-chat' })
-							: (running && i === messages.length - 1 ? h('div', { style: { color: 'var(--ink-secondary)' } }, '思考中…') : null))
+						: h(React.Fragment, null,
+							m.gate ? h('div', {
+								style: {
+									padding: '10px 12px',
+									marginBottom: m.text ? 8 : 0,
+									border: '1px solid var(--border-strong)',
+									borderRadius: 8,
+									background: 'var(--bg-canvas)'
+								}
+							},
+								h('div', { style: { fontWeight: 600, fontSize: 12.5, marginBottom: 4 } }, m.gate.title),
+								m.gate.summary ? h('div', { className: 'font-mono', style: { fontSize: 11, color: 'var(--ink-secondary)', marginBottom: 6 } }, m.gate.summary) : null,
+								m.gate.question ? h('div', { style: { fontSize: 12, lineHeight: 1.5, marginBottom: 8 } }, m.gate.question) : null,
+								m.gate.answered
+									? h('div', { className: 'cts-badge pass' }, `已选择：${m.gate.answered}`)
+									: h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
+										m.gate.options.map((opt, oi) => h('button', {
+											key: opt,
+											type: 'button',
+											className: oi === 0 ? 'cts-btn sm primary' : 'cts-btn sm',
+											onClick: () => answerGate(m.gate.gateId, opt)
+										}, opt))
+									)
+							) : null,
+							m.text
+								? h(MarkdownContent, { text: m.text, className: 'cts-md-chat' })
+								: (!m.gate || m.gate.answered) && running && i === messages.length - 1
+									? h('div', { style: { color: 'var(--ink-secondary)' } }, m.status || '思考中…')
+									: null
+						)
 				)),
 				h('div', { ref: listEndRef })
 			),
@@ -218,7 +302,7 @@ export function CopilotDrawer() {
 				onClick: () => setDrawer(open ? null : 'copilot'),
 				title: open ? '收起 Copilot' : '打开 Copilot',
 				'aria-label': 'Copilot'
-			}, h(SparkleIcon, { size: 26, gradId: 'ctsSparkFab' }))
+			}, h(SparkleIcon, { size: 24, gradId: 'ctsSparkFab' }))
 		)
 	);
 }

@@ -14,7 +14,7 @@ const NODE_ICONS = {
 };
 
 export function DesignTreeViewer({ projectId, moduleId = '', sourceId = '', sourceName = '', title = 'UI 设计稿树状预览', onBack, notify }) {
-	const { setConfirmModal } = useWorkspace();
+	const { projects, setConfirmModal } = useWorkspace();
 	const [sources, setSources] = React.useState([]);
 	const [showAllSources, setShowAllSources] = React.useState(!sourceId);
 	const [loading, setLoading] = React.useState(true);
@@ -142,7 +142,8 @@ export function DesignTreeViewer({ projectId, moduleId = '', sourceId = '', sour
 	const visibleSourceIds = React.useMemo(() => new Set(visibleSources.map((s) => s.id)), [visibleSources]);
 
 	const handleRenderAll = () => {
-		const targetDesc = projectId === '__pool__' ? '全局资产池' : `项目 ${projectId}`;
+		const projName = projects?.find((p) => p.id === projectId)?.name;
+		const targetDesc = projectId === '__pool__' ? '全局资产池' : (projName || '当前项目');
 		const scopeDesc = visibleSources.map((s) => `${s.name || s.id}（${toArray(s.pages).length} 页）`).join('、') || '当前全部设计稿';
 		setConfirmModal({
 			title: '确认补齐画板截图',
@@ -340,6 +341,8 @@ export function DesignTreeViewer({ projectId, moduleId = '', sourceId = '', sour
 						key: hit.entity_id || idx,
 						type: 'button',
 						className: 'cts-btn sm',
+						title: hit.name || nodeId,
+						style: { maxWidth: '100%', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'inline-block' },
 						onClick: () => selectNode(hit.logical_file_id, { id: nodeId, name: hit.name || nodeId, type: hit.type || 'FRAME' })
 					}, hit.name || nodeId);
 				})

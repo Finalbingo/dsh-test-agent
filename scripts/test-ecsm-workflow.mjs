@@ -45,21 +45,55 @@ const llm = {
 		}
 		const pathRole = /case_role 原样填写 (path-\d+)/.exec(input);
 		if (pathRole) {
-			yield { type: 'text-delta', text: JSON.stringify({ cases: [{ ...example, title: '归档路径', case_role: pathRole[1] }] }) };
+			const obMatches = [...input.matchAll(/\[(OB-[A-Za-z0-9_.-]+)\][^「\\n]*对象「([^」]+)」应为「([^」]+)」/g)];
+			const pathBase = obMatches.length
+				? {
+					...example,
+					steps: [{ key: 's1', role: 'action', text: '在归档页面点击【运行归档】' }, ...obMatches.map((m, idx) => ({ key: `s${idx + 2}`, role: 'observe', text: `在归档页面观察【${m[2].trim()}】` }))],
+					expected_items: obMatches.map((m, idx) => ({ key: `e${idx + 1}`, assertion_ref: m[1], object: m[2].trim(), target: m[3].trim(), kind: 'ui_immediate', trigger: 's1', observe: `s${idx + 2}`, evidence_ref: 'E-0001' })),
+					restore_items: [{ key: 'r1', text: '恢复归档初态', baseline: '初始', read_back: '确认恢复' }]
+				}
+				: example;
+			yield { type: 'text-delta', text: JSON.stringify({ cases: [{ ...pathBase, title: '归档路径', case_role: pathRole[1] }] }) };
 			return;
 		}
 		if (variantFixture && input.includes('每条测试点生成一条用例')) {
-			const clickCase = { ...example, case_role: 'click', title: '点击重做' };
+			const obMatches = [...input.matchAll(/\[(OB-[A-Za-z0-9_.-]+)\][^「\\n]*对象「([^」]+)」应为「([^」]+)」/g)];
+			const validBase = obMatches.length
+				? {
+					...example,
+					steps: [{ key: 's1', role: 'action', text: '在归档页面点击【运行归档】' }, ...obMatches.map((m, idx) => ({ key: `s${idx + 2}`, role: 'observe', text: `在归档页面观察【${m[2].trim()}】` }))],
+					expected_items: obMatches.map((m, idx) => ({ key: `e${idx + 1}`, assertion_ref: m[1], object: m[2].trim(), target: m[3].trim(), kind: 'ui_immediate', trigger: 's1', observe: `s${idx + 2}`, evidence_ref: 'E-0001' })),
+					restore_items: [{ key: 'r1', text: '恢复归档初态', baseline: '初始', read_back: '确认恢复' }]
+				}
+				: example;
+			const clickCase = { ...validBase, case_role: 'click', title: '点击重做' };
 			const brokenClick = { ...clickCase, steps: [{ key: 'observe', role: 'observe', text: '在页面观察记录' }],
 				expected_items: [{ object: '记录', target: '保留', observe: 'observe', kind: 'ui_immediate' }] };
 			const cases = input.includes('只重做以下用例角色')
 				? [input.includes('只重新提交本次校验未通过') ? clickCase : brokenClick]
-				: [{ ...example, case_role: 'drag', title: '拖动' }, { ...example, case_role: 'click', title: '点击' }];
+				: [{ ...validBase, case_role: 'drag', title: '拖动' }, { ...validBase, case_role: 'click', title: '点击' }];
 			yield { type: 'text-delta', text: JSON.stringify({ cases }) };
 			return;
 		}
-		const result = input.includes('每条测试点生成一条用例') ? { cases: [input.includes('审批后归档') ? { ...example, title: '归档操作', precondition: '审批已完成', steps: ['确认审批已完成并记录初态', '运行归档', '查询归档记录'], expected: '查询到归档记录保留' } : example] }
-			: input.includes('将事实拆成独立') ? { contracts: [{ title: '审批后归档', condition: '审批已完成', trigger: '运行归档', expected: '归档记录保留', fact_refs: ['F-0001'] }] }
+		let casePayload = example;
+		if (input.includes('每条测试点生成一条用例')) {
+			if (input.includes('审批后归档')) {
+				casePayload = { ...example, title: '归档操作', precondition: '审批已完成', steps: [{ key: 's1', role: 'action', text: '在归档页面点击【运行归档】' }, { key: 's2', role: 'observe', text: '在归档页面观察【归档记录】' }], expected_items: [{ key: 'e1', object: '归档记录', target: '保留', kind: 'ui_immediate', trigger: 's1', observe: 's2', evidence_ref: 'E-0001' }], restore_items: [{ key: 'r1', text: '恢复归档初态', baseline: '初始', read_back: '确认恢复' }] };
+			} else {
+				const obMatches = [...input.matchAll(/\[(OB-[A-Za-z0-9_.-]+)\][^「\\n]*对象「([^」]+)」应为「([^」]+)」/g)];
+				if (obMatches.length) {
+					casePayload = {
+						...example,
+						steps: [{ key: 's1', role: 'action', text: '在界面点击【确认】' }, ...obMatches.map((m, idx) => ({ key: `s${idx + 2}`, role: 'observe', text: `在界面观察【${m[2].trim()}】` }))],
+						expected_items: obMatches.map((m, idx) => ({ key: `e${idx + 1}`, assertion_ref: m[1], object: m[2].trim(), target: m[3].trim(), kind: 'ui_immediate', trigger: 's1', observe: `s${idx + 2}`, evidence_ref: 'E-0001' })),
+						restore_items: [{ key: 'r1', text: '按记录的初态恢复并读回', baseline: '初始', read_back: '确认恢复' }]
+					};
+				}
+			}
+		}
+		const result = input.includes('每条测试点生成一条用例') ? { cases: [casePayload] }
+			: input.includes('事实拆成独立') ? { contracts: [{ title: '审批后归档', condition: '审批已完成', trigger: '运行归档', expected: '归档记录保留', expected_items: [{ object: '归档记录', target: '保留', kind: 'ui_immediate', fact_refs: ['F-0001'], evidence_refs: ['E-0001'], quote: '归档记录保留' }], fact_refs: ['F-0001'] }] }
 			: input.includes('下面是产品事实，请归并成功能点') ? { features: [{ name: '归档', fact_refs: ['F-0001'] }] }
 			: input.includes('归档规则') ? { facts: [{ statement: '完成审批后归档', type: 'rule', evidence_refs: ['E-0001'] }] }
 			: input.includes('receipts') ? { receipts: [...new Set([...input.matchAll(/\[(C-\d{4})\]/g)].map((match) => match[1]))].map((case_id) => ({ case_id, conclusion: '通过', findings: [] })) }
@@ -162,8 +196,9 @@ try {
 	assert.match(review, /event: run\.end/);
 	const chat = await (await send('/cts/api/chat', { module: 'M-a', message: '仅用于测试的聊天内容' })).text();
 	assert.match(chat, /event: tool\.end/);
+	const { items: chatActivity } = await api('activity.list', { module: 'M-a' });
 	const { items: activity } = await api('activity.list');
-	assert.ok(activity.some((item) => item.module === 'M-a' && item.action === 'Agent 对话' && item.stage === 'tool_completed'));
+	assert.ok(chatActivity.some((item) => item.module === 'M-a' && item.action === 'Agent 对话' && item.stage === 'tool_completed'));
 	assert.ok(activity.some((item) => item.module === 'M-b' && item.action === '生成用例' && item.stage === 'completed'));
 	assert.ok(activity.some((item) => item.action === '独立审查用例' && item.stage === 'completed'));
 	assert.ok(activity.some((item) => item.action === '重生成条目' && item.stage === 'completed'));
@@ -236,8 +271,10 @@ try {
 	const invalidEdit = await (await send('/cts/api', { action: 'artifact.update', module, kind: 'points', id: 'T-0001', patch: { expected: '未经合同确认的预期' } })).json();
 	assert.match(invalidEdit.error, /需求合同/);
 	for (const item of contractPoints.items) await api('artifact.approve', { module, kind: 'points', id: item.point_id });
-	assert.match(await (await send('/cts/api/generate', { module, kind: 'cases', draft: false })).text(), /event: run\.end/);
+	const genSseText = await (await send('/cts/api/generate', { module, kind: 'cases', draft: false })).text();
+	assert.match(genSseText, /event: run\.end/);
 	const linkedCase = (await api('artifacts.load', { module })).cases.items.find((item) => item.point_id === 'T-0001');
+	assert.ok(linkedCase, `linkedCase missing, SSE=${genSseText.slice(-400)}`);
 	assert.ok(linkedCase.source_reference.includes(firstContract.item.contract_id));
 	assert.ok(!(await api('pipeline.status', { module })).stale.includes('points'));
 	await writeEvidence('操作依据已调整');
@@ -295,7 +332,8 @@ try {
 	assert.equal(draftState.delivery.blocker.step, 'outline');
 	const blockedDelivery = await send('/cts/api', { action: 'package.freeze', ...ns });
 	assert.equal((await blockedDelivery.json()).error, draftState.delivery.blocker.message);
-	assert.equal(saveOutline.rows[0].state, 'missing');
+	assert.equal(saveOutline.rows[0].state, 'uncovered');
+	assert.equal(saveOutline.rows[0].legacy_state, 'missing');
 	assert.equal(saveOutline.outline.outside[0].id, 'OTHER');
 	const exportedOutline = await api('outline.export', ns);
 	assert.equal((await api('outline.reviewPreview', { ...ns, file: exportedOutline.xmind })).changes.length, 0);
@@ -310,13 +348,16 @@ try {
 	const generateArchive = async (kind) => (await send('/cts/api/generate', { ...ns, kind, draft: false, from_contracts: true })).text();
 	assert.match(await generateArchive('points'), /"transitions":0,"transitionScope":"outline","covered":0/);
 	await api('artifact.delete', { ...ns, kind: 'points', id: 'T-0001' });
-	assert.equal((await api('outline.view', ns)).rows[0].state, 'missing');
+	assert.equal((await api('outline.view', ns)).rows[0].state, 'uncovered');
+	assert.equal((await api('outline.view', ns)).rows[0].legacy_state, 'missing');
 	assert.match(await generateArchive('points'), /event: run\.end/);
 	await api('artifact.approve', { ...ns, kind: 'points', id: 'T-0001' });
 	assert.match(await generateArchive('cases'), /event: run\.end/);
 	const draftExport = await api('artifacts.export', ns);
 	const casePreview = await api('cases.reviewPreview', { ...ns, file: draftExport.file });
-	assert.equal(casePreview.changes.length, 0);
+	assert.deepEqual(casePreview.changes, [{
+		case_id: 'C-0001', patch: { review_comment: '缺少本版本的逐例评审记录' }
+	}]);
 	const newCases = (await api('artifacts.load', ns)).cases;
 	assert.match(await (await send('/cts/api/review', ns)).text(), /event: run\.end/);
 	const reviewedId = newCases.items[0].case_id;
@@ -399,7 +440,7 @@ try {
 	const contractBase = await api('agent.review.repairPreview', contractSelection);
 	const contractAdvice = await api('agent.review.suggest', { ...contractSelection, basis: contractBase.basis });
 	assert.deepEqual(contractAdvice.changes.map((entry) => entry.field), ['title']);
-	assert.match(seenPrompt, /角色：需求 Agent/);
+	assert.match(seenPrompt, /角色：三源分析 Agent/);
 	assert.equal((await api('agent.design.coverageAdvice', ns)).skill, 'cts-test-design');
 	assert.equal((await api('agent.review.deliverySummary', ns)).skill, 'cts-review');
 	await api('skills.replace', { name: 'cts-review', filename: 'review-test.md', content: '审查覆盖版本标记' });

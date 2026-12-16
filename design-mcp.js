@@ -80,6 +80,10 @@ export class PixsoMcp {
 		this.protocolVersion = parsed?.result?.protocolVersion || '2025-06-18';
 		await this.post({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }).catch(() => {});
 		this.serverInfo = parsed?.result?.serverInfo || null;
+		if (!isRemote(this.url)) {
+			// 新版 Pixso 桌面端 Local MCP 要求先调 get_mcp_server_info 完成握手
+			await this.callTool('get_mcp_server_info', {}).catch(() => {});
+		}
 		return this;
 	}
 

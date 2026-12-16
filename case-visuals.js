@@ -1,26 +1,48 @@
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import { existsSync, statSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { exactDesignNodes, layerSources, previewFile, previewNode } from './design.js';
 import { stepIds } from './steps.js';
 import { currentConfig } from './scope.js';
 
-const bundledPython = path.join(process.env.HOME || '', '.dsh', 'dsh-runtimes', 'dsh-primary-runtime', 'dependencies', 'python', 'bin', 'python3');
+const bundledPython = path.join(os.homedir(), '.dsh', 'dsh-runtimes', 'dsh-primary-runtime', 'dependencies', 'python', process.platform === 'win32' ? 'python.exe' : path.join('bin', 'python3'));
+
+let cachedPython = null;
+function resolvePython() {
+	if (cachedPython) return cachedPython;
+	const candidates = [
+		...(process.env.CTS_PYTHON ? [[process.env.CTS_PYTHON, []]] : []),
+		...(existsSync(bundledPython) ? [[bundledPython, []]] : []),
+		...(process.platform === 'win32'
+			? [['python', []], ['py', ['-3']], ['python3', []]]
+			: [['python3', []], ['python', []]])
+	];
+	for (const [cmd, prefix] of candidates) {
+		try {
+			execFileSync(cmd, [...prefix, '--version'], { stdio: 'ignore', timeout: 5000 });
+			cachedPython = [cmd, prefix];
+			return cachedPython;
+		} catch {}
+	}
+	cachedPython = [process.platform === 'win32' ? 'python' : 'python3', []];
+	return cachedPython;
+}
 
 /** 与 ui.js 保持同一状态词表；最长优先，避免“未激活”被识别成“激活”。 */
 const STATE_WORDS = /(未选中|未激活|未开启|不可用|加载中|选中|默认|禁用|置灰|变灰|开启|关闭|打开|成功|失败|错误|正常|异常|高亮|激活|灰)/g;
 
 export function designEvidenceApplicable() {
-	const capabilities = currentConfig().capabilities;
-	return !Array.isArray(capabilities) || capabilities.includes('design');
+	const { capabilities, sources } = currentConfig();
+	return Boolean(sources?.design) || !Array.isArray(capabilities) || capabilities.includes('design');
 }
 
 export function renderVisual(mode, target, spec) {
-	const python = existsSync(bundledPython) ? bundledPython : 'python3';
+	const [python, pyPrefix] = resolvePython();
 	return new Promise((resolve, reject) => {
-		const child = spawn(python, [path.join(import.meta.dirname, 'case-visuals.py'), mode, target], {
+		const child = spawn(python, [...pyPrefix, path.join(import.meta.dirname, 'case-visuals.py'), mode, target], {
 			stdio: ['pipe', 'ignore', 'pipe'], timeout: 120000
 		});
 		let stderr = '';
@@ -237,15 +259,40 @@ export function missingInterfaceFigures(item, figures = item.image_refs || []) {
 		? figure.step_id === ids[index]
 		: Number(figure.step) === index + 1;
 	for (const [index, step] of steps.entries()) {
+		// 纯协议操作/采集步骤不强制要求界面图证（S05）
+		const isPureProtocolStep = /(?:CAN|CANoe|DBC|原始采集|报文列表|总线注入|发送报文)/i.test(step) && !/界面|页面|弹窗|弹层|屏幕/.test(step);
+		if (isPureProtocolStep) continue;
 		const operation = /点击|点按|单击|双击|长按|滑动|拖动|轻触|(?:进入|按下|调节).*(?:界面|页面|菜单|控件|图标)|(?:在|通过).*(?:界面|页面|弹层|控件)/.test(step);
 		const observation = /(?:观察|检查|确认|验证).*(?:界面|页面|控件|图标|弹窗|显示)/i.test(step);
 		if (operation && !ui.some((f) => covers(f, index) && f.role !== '预期界面参考')) missing.push({ step: index + 1, role: '操作定位' });
 		if (observation && !ui.some((f) => covers(f, index) && f.role === '预期界面参考')) missing.push({ step: index + 1, role: '预期界面参考' });
 	}
 	if (/界面|页面|控件|图标|弹窗|显示/i.test(item.expected || '') &&
+		!(Array.isArray(item.expected_items) && item.expected_items.length > 0 && item.expected_items.every((e) => /^can_|^static/.test(e.kind || ''))) &&
 		!ui.some((f) => f.role === '预期界面参考') &&
 		!missing.some((gap) => gap.role === '预期界面参考')) missing.push({ step: 0, role: '预期界面参考' });
 	return missing;
+}
+
+/** 按用途、步骤 ID 与设计版本校验图证适用性，识别过期图证（S05/T21）。 */
+export function auditFigureRefs(item, revisions = new Map()) {
+	const valid = [];
+	const stale = [];
+	const unmapped = [];
+	const stepIdsSet = new Set((item?.step_items || []).map((s) => s.id));
+	for (const fig of item?.image_refs || []) {
+		if (!fig) continue;
+		if (fig.source_id && fig.revision && revisions.has(fig.source_id) && revisions.get(fig.source_id) !== fig.revision) {
+			stale.push({ ...fig, status: 'stale_figure', reason: `设计版本已变更（引用 ${fig.revision}，当前 ${revisions.get(fig.source_id)}）` });
+			continue;
+		}
+		if (fig.step_id && stepIdsSet.size > 0 && !stepIdsSet.has(fig.step_id)) {
+			unmapped.push({ ...fig, status: 'unmapped_step', reason: `步骤 ${fig.step_id} 不存在` });
+			continue;
+		}
+		valid.push({ ...fig, status: 'valid' });
+	}
+	return { valid, stale, unmapped };
 }
 
 export function caseFigurePath(dataRoot, projectId, figure) {

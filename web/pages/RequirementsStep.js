@@ -5,20 +5,16 @@ import { KpiStrip, EmptyState } from '../components/ui.js';
 const PAGE_SIZE = 80;
 
 function missingContractFields(c) {
-	if (Array.isArray(c?.missing_fields) && c.missing_fields.length) return c.missing_fields;
-	return [
-		!String(c?.trigger || '').trim() && '触发动作',
-		!String(c?.condition || '').trim() && '前置条件',
-		!String(c?.expected || '').trim() && '可观察预期'
-	].filter(Boolean);
+	return !String(c?.expected || '').trim() ? ['可观察预期'] : [];
 }
 
 export function RequirementsStep() {
 	const {
-		projectId, moduleId, workbench, canEdit,
+		projectId, moduleId, workbench, canEdit, liveRun,
 		refreshWorkbench, startGenerate, navigate, notify,
 		openEvidence, setConfirmModal, revision, bumpRevision
 	} = useWorkspace();
+	const isGenerating = Boolean(liveRun?.running);
 
 	const [tab, setTab] = React.useState('contracts'); // contracts | questions | facts | features | states | bindings
 	const [ecsmData, setEcsmData] = React.useState(null);
@@ -47,9 +43,10 @@ export function RequirementsStep() {
 	const [conflictDraft, setConflictDraft] = React.useState({ conclusion: '', rationale: '', reviewer: '需求评审人' });
 	const pendingFocusContractRef = React.useRef('');
 
+	const loadedRef = React.useRef(false);
 	const loadAll = React.useCallback(async () => {
 		if (!projectId) return;
-		setLoading(true);
+		if (!loadedRef.current) setLoading(true);
 		try {
 			const [ecsmRes, artRes, qRes, cRes, bRes] = await Promise.all([
 				apiCall('ecsm.view', { project: projectId, module: moduleId }).catch(() => null),
@@ -66,6 +63,7 @@ export function RequirementsStep() {
 			setConflictSuggestions(toArray(cRes?.suggestions));
 			setBindings(toArray(bRes?.document?.items || bRes?.items));
 			setBindingStats(bRes?.stats || null);
+			loadedRef.current = true;
 			let focusId = '';
 			try {
 				focusId = sessionStorage.getItem('cts.nb.focusContract') || '';
@@ -94,6 +92,7 @@ export function RequirementsStep() {
 		}
 	}, [projectId, moduleId, notify]);
 
+	React.useEffect(() => { loadedRef.current = false; }, [projectId, moduleId]);
 	React.useEffect(() => { loadAll(); }, [loadAll, revision]);
 	React.useEffect(() => {
 		setPage(1);
@@ -379,11 +378,11 @@ export function RequirementsStep() {
 	};
 
 	const primaryAction = !facts.length
-		? { label: '1. 抽取产品事实', onClick: () => handleGenerateStage('facts', '抽取产品事实', 'facts'), disabled: !canEdit }
+		? { label: isGenerating ? `${liveRun?.label || '生成中'}…` : '1. 抽取产品事实', onClick: () => handleGenerateStage('facts', '抽取产品事实', 'facts'), disabled: !canEdit || isGenerating }
 		: !features.length
-			? { label: '2. 归纳功能点', onClick: () => handleGenerateStage('features', '归纳功能点', 'features'), disabled: !canEdit }
+			? { label: isGenerating ? `${liveRun?.label || '生成中'}…` : '2. 归纳功能点', onClick: () => handleGenerateStage('features', '归纳功能点', 'features'), disabled: !canEdit || isGenerating }
 			: !contracts.length
-				? { label: '3. 生成需求合同', onClick: () => handleGenerateStage('contracts', '生成需求合同', 'contracts'), disabled: !canEdit }
+				? { label: isGenerating ? `${liveRun?.label || '生成中'}…` : '3. 生成需求合同', onClick: () => handleGenerateStage('contracts', '生成需求合同', 'contracts'), disabled: !canEdit || isGenerating }
 				: unapprovedContracts > 0
 					? { label: `4. 一键批准合规合同 (${unapprovedContracts})`, onClick: handleApproveAllContracts, disabled: !canEdit || busy === 'approveAll' }
 					: { label: busy === 'freeze' ? '冻结中…' : '5. 冻结需求基线并进入测试', onClick: handleFreezeEcsm, disabled: !canEdit || !facts.length || !features.length || busy === 'freeze' };
@@ -494,7 +493,9 @@ export function RequirementsStep() {
 			return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
 				h('div', { style: { fontSize: 14, fontWeight: 600 } }, selected.title),
 				miss.length ? h('div', { className: 'cts-badge fail', style: { whiteSpace: 'normal', padding: '6px 8px' } },
-					`缺失必填项：${miss.join('、')}。点击右上角「修订」补齐，或点「排除」移除非测试条目。`
+					canEdit
+						? `缺失必填项：${miss.join('、')}。点击右上角「修订」补齐，或点「排除」移除非测试条目。`
+						: `缺失必填项：${miss.join('、')}（当前版本已冻结或只读，需派生新版本后修订）。`
 				) : null,
 				toArray(contractTriage?.reasons).length ? h('div', { className: `cts-badge ${contractTriage.bucket === 'red' ? 'fail' : 'warn'}`, style: { whiteSpace: 'normal', padding: '6px 8px' } },
 					`门禁提示：${toArray(contractTriage.reasons).join('；')}`
@@ -507,9 +508,9 @@ export function RequirementsStep() {
 					selected.approved_at ? h('span', { className: 'cts-badge pass font-mono' }, `批准于 ${String(selected.approved_at).slice(0, 10)}`) : null
 				),
 				h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12.5 } },
-					h('div', null, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '前置条件'), selected.condition || '（缺失）'),
-					h('div', null, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '触发动作'), selected.trigger || '（缺失）'),
-					h('div', { style: { color: selected.expected ? 'var(--state-pass)' : 'var(--state-fail)' } },
+					h('div', null, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '前置条件'), selected.condition || '—'),
+					h('div', null, h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '触发动作'), selected.trigger || '—'),
+					h('div', { style: { color: selected.expected ? 'var(--ink-primary)' : 'var(--state-fail)' } },
 						h('strong', { style: { fontSize: 11, color: 'var(--ink-secondary)', display: 'block' } }, '可观察预期'),
 						selected.expected || '（缺失）'
 					),
@@ -600,15 +601,15 @@ export function RequirementsStep() {
 			const ownerFeatures = features.filter((f) => toArray(f.fact_refs).includes(selected.fact_id));
 			return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
 				h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
-					h('span', { className: 'cts-badge accent' }, selected.fact_id),
+					h('span', { className: 'cts-badge font-mono' }, selected.fact_id),
 					h('span', { className: 'cts-badge' }, selected.type || 'fact'),
 					selected.review_status ? h('span', { className: `cts-badge ${selected.review_status === 'approved' ? 'pass' : 'warn'}` }, selected.review_status) : null,
 					ownerFeatures.length
-						? ownerFeatures.map((f) => h('span', { key: f.feature_id, className: 'cts-badge pass' }, `${f.feature_id} ${f.name}`))
+						? ownerFeatures.map((f) => h('span', { key: f.feature_id, className: 'cts-badge' }, `${f.feature_id} ${f.name}`))
 						: h('span', { className: 'cts-badge warn' }, '未归属功能点')
 				),
 				h('div', { style: { fontSize: 13.5, lineHeight: 1.65, whiteSpace: 'pre-wrap' } }, selected.statement),
-				selected.human_decision ? h('div', { style: { border: '1px solid var(--border-hair)', padding: 8, background: 'var(--state-pass-soft)', fontSize: 12 } },
+				selected.human_decision ? h('div', { style: { border: '1px solid var(--border-hair)', padding: 8, background: 'var(--bg-canvas)', fontSize: 12 } },
 					h('strong', { style: { display: 'block', marginBottom: 4 } }, '人工澄清定论'),
 					selected.human_decision.question ? h('div', { style: { color: 'var(--ink-secondary)' } }, `问题：${selected.human_decision.question}`) : null,
 					selected.human_decision.answer ? h('div', null, `定论：${selected.human_decision.answer}`) : null
@@ -617,7 +618,7 @@ export function RequirementsStep() {
 					h('div', { style: { fontSize: 11, color: 'var(--ink-secondary)', marginBottom: 6 } }, '原文证据溯源（点击弹窗查看 PDF/DBC 原文）'),
 					h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
 						toArray(selected.evidence_refs).map((eid) => h('button', {
-							key: eid, type: 'button', className: 'cts-btn sm primary',
+							key: eid, type: 'button', className: 'cts-btn sm',
 							onClick: () => openEvidence(eid)
 						}, `查看原文 ${eid}`))
 					)
@@ -680,7 +681,7 @@ export function RequirementsStep() {
 							),
 							tr.trigger ? h('div', null, `触发：${tr.trigger}`) : null,
 							toArray(tr.conditions).length ? h('div', { style: { color: 'var(--ink-secondary)' } }, `条件：${toArray(tr.conditions).join('；')}`) : null,
-							toArray(tr.actions).length ? h('div', { style: { color: 'var(--state-pass)' } }, `动作：${toArray(tr.actions).join('；')}`) : null,
+							toArray(tr.actions).length ? h('div', null, `动作：${toArray(tr.actions).join('；')}`) : null,
 							toArray(tr.unbound_signals).length ? h('div', { style: { color: 'var(--state-fail)', fontSize: 11.5, marginTop: 3 } },
 								`未绑定信号：${toArray(tr.unbound_signals).join('、')}`
 							) : null,
@@ -705,7 +706,7 @@ export function RequirementsStep() {
 		const cands = toArray(selected.candidates);
 		return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
 			h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
-				h('span', { className: 'cts-badge accent' }, selected.kind === 'signal' ? '协议信号绑定' : 'UI 控件绑定'),
+				h('span', { className: 'cts-badge' }, selected.kind === 'signal' ? '协议信号绑定' : 'UI 控件绑定'),
 				h('span', { className: `cts-badge ${selected.status === 'bound' ? 'pass' : 'warn'}` }, selected.status),
 				selected.method ? h('span', { className: 'cts-badge font-mono' }, selected.method) : null,
 				typeof selected.confidence === 'number' ? h('span', { className: 'cts-badge font-mono tnum' }, `置信度 ${Math.round(selected.confidence * 100)}%`) : null
@@ -922,7 +923,7 @@ export function RequirementsStep() {
 					h('button', {
 						type: 'button',
 						className: 'cts-btn sm primary',
-						disabled: !canEdit,
+						disabled: !canEdit || isGenerating,
 						onClick: () => handleGenerateStage(
 							tab,
 							`${tab === 'facts' ? '试跑提取事实' : '试跑归纳功能'} (${pilotBatches} 批)`,
@@ -933,7 +934,7 @@ export function RequirementsStep() {
 					h('button', {
 						type: 'button',
 						className: 'cts-btn sm',
-						disabled: !canEdit,
+						disabled: !canEdit || isGenerating,
 						onClick: () => handleGenerateStage(tab, tab === 'facts' ? '续跑剩余产品事实' : '续跑剩余功能点', tab, { replace: false })
 					}, `▶ 续跑剩余${remainingBatches[tab] > 0 ? ` (${remainingBatches[tab]} 批)` : ''}`)
 				)
@@ -943,7 +944,7 @@ export function RequirementsStep() {
 				className: 'cts-badge font-mono tnum',
 				style: { display: 'flex', width: '100%', padding: '6px 10px', marginBottom: 12, gap: 12, flexWrap: 'wrap' }
 			},
-				`绑定总计 ${bindingStats.total ?? bindings.length} · 已绑定 ${bindingStats.bound ?? 0} · 歧义 ${bindingStats.ambiguous ?? 0} · 未匹配 ${bindingStats.unmatched ?? 0}${bindingStats.signalRate != null ? ` · 信号绑定率 ${Math.round(bindingStats.signalRate * 100)}%` : ''}${bindingStats.controlRate != null ? ` · 控件绑定率 ${Math.round(bindingStats.controlRate * 100)}%` : ''}`
+				`绑定总计 ${bindingStats.total ?? bindings.length} · 已绑定 ${bindingStats.bound ?? 0} · 歧义 ${bindingStats.ambiguous ?? 0} · 未匹配 ${bindingStats.unmatched ?? 0}${bindingStats.signalRate != null ? ` · 信号绑定率 ${Math.round(bindingStats.signalRate)}%` : ''}${bindingStats.controlRate != null ? ` · 控件绑定率 ${Math.round(bindingStats.controlRate)}%` : ''}`
 			) : null,
 
 			tab === 'questions' && conflictSuggestions.length > 0 ? h('div', {

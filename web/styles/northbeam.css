@@ -376,7 +376,7 @@
 .cts-main {
   max-width: 1440px;
   margin: 0 auto;
-  padding: 24px 28px 64px;
+  padding: 24px 28px 88px;
 }
 
 .cts-section-head {
@@ -433,12 +433,22 @@
   max-height: calc(100vh - 180px);
   display: flex;
   flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .cts-inspector-body {
-  padding: 16px;
+  padding: 16px 16px 84px;
   overflow-y: auto;
+  overflow-x: hidden;
+  min-width: 0;
+  overflow-wrap: anywhere;
   flex: 1 1 auto;
+}
+.cts-inspector-body .cts-badge {
+  max-width: 100%;
+  white-space: normal;
+  word-break: break-word;
 }
 
 /* 发丝数据表 */
@@ -615,9 +625,9 @@
 /* Toast 提示 */
 .cts-toast-host {
   position: fixed;
-  right: 20px;
-  bottom: 48px;
-  z-index: 80;
+  right: 24px;
+  bottom: 92px;
+  z-index: 960;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -659,17 +669,81 @@
   text-align: center;
 }
 
-/* 顶部细进度条 */
-.cts-run-strip {
-  height: 2px;
-  width: 100%;
-  background: rgba(45, 91, 255, 0.14);
+/* 顶部实时运行进度横幅 */
+@keyframes cts-run-pulse {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.35); opacity: 0.55; }
+}
+@keyframes cts-run-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+.cts-run-banner {
+  background: #EEF3FF;
+  border-bottom: 1px solid rgba(45, 91, 255, 0.24);
+}
+.cts-run-banner-inner {
+  max-width: 1440px;
+  margin: 0 auto;
+  padding: 8px 28px;
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.cts-run-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.cts-run-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+  animation: cts-run-pulse 1.4s ease-in-out infinite;
+}
+.cts-run-label {
+  font-size: 12.5px;
+  color: var(--ink-primary);
+  white-space: nowrap;
+}
+.cts-run-stat {
+  font-size: 12px;
+  color: var(--accent);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.cts-run-bar-wrap {
+  flex: 1 1 220px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 160px;
+}
+.cts-run-track {
+  flex: 1;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(45, 91, 255, 0.16);
   overflow: hidden;
 }
-.cts-run-strip-fill {
+.cts-run-fill {
   height: 100%;
-  background: var(--accent);
+  border-radius: 999px;
+  background: linear-gradient(90deg, #2D5BFF 0%, #38BDF8 50%, #2D5BFF 100%);
+  background-size: 200% 100%;
+  animation: cts-run-shimmer 1.8s linear infinite;
   transition: width 300ms var(--ease-out);
+}
+.cts-run-pct {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+  min-width: 42px;
+  text-align: right;
 }
 
 /* 底栏 */
@@ -682,7 +756,7 @@
 .cts-footer-inner {
   max-width: 1440px;
   margin: 0 auto;
-  padding: 8px 28px;
+  padding: 8px 88px 8px 28px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1349,8 +1423,8 @@ button.cts-asset-proj-chip:hover {
 }
 .cts-spark-wrap {
   position: fixed;
-  right: 24px;
-  bottom: 24px;
+  right: 14px;
+  bottom: 14px;
   z-index: 950;
   display: flex;
   align-items: center;
@@ -1375,8 +1449,8 @@ button.cts-asset-proj-chip:hover {
   transform: translateX(0);
 }
 .cts-spark-fab {
-  width: 52px;
-  height: 52px;
+  width: 46px;
+  height: 46px;
   border-radius: 50%;
   border: 1px solid rgba(45, 91, 255, 0.28);
   background: radial-gradient(circle at 30% 30%, #ffffff 0%, #f4f7ff 70%, #eef3ff 100%);
@@ -1412,8 +1486,8 @@ button.cts-asset-proj-chip:hover {
 
 .cts-copilot-pop {
   position: fixed;
-  right: 24px;
-  bottom: 88px;
+  right: 14px;
+  bottom: 72px;
   width: 390px;
   max-width: calc(100vw - 32px);
   height: 540px;
@@ -1605,7 +1679,8 @@ button.cts-asset-proj-chip:hover {
 }
 
 @media (max-width: 640px) {
-  .cts-topbar-inner, .cts-main, .cts-blocker-inner, .cts-footer-inner { padding-left: 14px; padding-right: 14px; }
+  .cts-topbar-inner, .cts-main, .cts-blocker-inner { padding-left: 14px; padding-right: 14px; }
+  .cts-footer-inner { padding-left: 14px; padding-right: 76px; }
   .cts-kpi-cell { padding: 14px 16px; }
   .cts-kpi-val { font-size: 22px; }
   .cts-steps { width: 100%; overflow-x: auto; }

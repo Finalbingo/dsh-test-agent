@@ -15,7 +15,10 @@ import { promisify } from 'node:util';
 
 const run = promisify(execFile);
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
+
+const toPosix = (p) => String(p || '').replace(/\\/g, '/');
 
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const CRC_TABLE = (() => {
@@ -130,7 +133,7 @@ export function normalizeJsDesignPng(buf, expectedWidth = 0, expectedHeight = 0)
 }
 import { ensureDataDir, listProjects, summary, project as findProject, appendEvent, readEvents, latestRun, dataDir, sourceRoots } from './store.js';
 import { build as buildEvidence, load as loadEvidence, loadAll as loadEvidenceAll, search as searchEvidence, read as readEvidence, loadDesignEvidence, formatSemanticDesignEvidence, semanticEvidenceDocument, buildDesignPageSemanticSummaries, stripDesignComponentPrefix } from './evidence.js';
-import { state as designState, compile as designCompile, compileAsync, pages as designPages, search as designSearch, node as designNode, layerPages, layerChildren, layerSources, layerPagesOfFile, layerDetailLocal, layerNodeInfo, previewFile, previewNode, saveMcpDesign, copyMcpDesign, removedDesigns, setDesignRemoved, deletePreviewCache, queryLayers } from './design.js';
+import { state as designState, compile as designCompile, compileAsync, pages as designPages, search as designSearch, node as designNode, layerPages, layerChildren, layerSources, layerPagesOfFile, layerDetailLocal, layerNodeInfo, previewFile, previewNode, saveMcpDesign, copyMcpDesign, mergePreviewCache, removedDesigns, setDesignRemoved, deletePreviewCache, queryLayers } from './design.js';
 import { buildIndex as buildUiIndex, state as uiState, loadIndex as loadUiIndex, query as queryUi, match as matchUi, derive as deriveUi, loadLinks as loadUiLinks, saveLinks as saveUiLinks, recordDecision as recordUiDecision, propagate as propagateUi, coverage as uiCoverage, variants as uiVariants, validateDecision as validateUiDecision, buildBoardSoMManifest } from './ui.js';
 import { attachCaseFigures } from './ui-figures.js';
 import { suggest as suggestBindings, loadBindings, confirm as confirmBinding, reject as rejectBinding, manual as manualBinding, stats as bindingStats, saveBindings, buildSignalIndex } from './bindings.js';
@@ -145,28 +148,35 @@ import { loadBundle, loadRules, makeSelection, digestFieldValid } from './tkr/re
 import { deriveProfile, derivePolicy, annotateSelection } from './tkr/profile.js';
 import { enterScope, isolateScope, resolveModule, currentModule, currentConfig, hasCapability, declaredSource, signalPrefixes, withModule, dutNode, defaultSurface, configTerms, coverageMode, includeSingleEntries } from './scope.js';
 import { checkFacts, checkCases } from './agents.js';
-import { buildOutline, buildOutlineFromBranches, branchResolvers, outlineFeatures, outlineCoverage, deliveryCases, generatableScenario, methods, reviewChanges } from './test-design.js';
+import { buildOutline, buildOutlineFromBranches, branchResolvers, outlineFeatures, outlineCoverage, summarizeCoverage, deliveryCases, generatableScenario, methods, reviewChanges } from './test-design.js';
+import { evaluateEvidenceExtractionState } from './obligations.js';
 import { buildWorkbook, zip } from './xlsx.js';
 import { listEntries, readText } from './parsers/zip.js';
 import { exportDelivery } from './delivery-export.js';
-import { contractBasis, editContract, contractPoints } from './contracts.js';
+import { contractBasis, editContract, contractPoints, contractDedupeKey, prepareGeneratedContract, contractObligationSetKey, markContractDedupeConflict } from './contracts.js';
 import { skill, compose, enterSkillScope, listSkills, updateSkill, skillDigests } from './skills.js';
 import { listDomainSkills, importDomainSkill, rollbackDomainSkill, toggleDomainSkill, validateDomainSkill, matchDomainSkills, formatDomainSkillPrompt } from './domain-skills.js';
 import { acquire as acquireLock } from './lock.js';
+import { loadProtocolContext as loadProjectProtocolContext } from './protocol-context.js';
+import { commitWithLockGuard } from './artifact-commit.js';
 import { parseXlsx, extractSignalMatrix } from './parsers/xlsx.js';
 import { parsePdf } from './parsers/pdf.js';
 import { parseDocx } from './parsers/docx.js';
 import { PixsoMcp, savePng, isRemote, REMOTE_URL, DEFAULT_URL } from './design-mcp.js';
-import { caseVisuals, caseFigurePath, missingInterfaceFigures, designEvidenceApplicable, confirmedFigures, figureBasis } from './case-visuals.js';
+import { caseVisuals, caseFigurePath, missingInterfaceFigures, designEvidenceApplicable, confirmedFigures, figureBasis, auditFigureRefs } from './case-visuals.js';
+import { alignObligationsWithSources } from './source-alignment.js';
 import { startFlow as startPixsoOAuth, finishFlow as finishPixsoOAuth, loadToken as loadPixsoToken, recordCallback } from './oauth.js';
 import { build as buildEcsm, currentVersion as currentEcsmVersion, versions as ecsmVersions, freeze as freezeEcsm, impact as ecsmImpact, frozenModel, modelIssues } from './ecsm.js';
 import { derive as deriveQuestions, load as loadQuestions, save as saveQuestions, merge as mergeQuestions } from './questions.js';
-import { startRun, recordBatch, finishRun, loadRun, listRuns, pendingPoints } from './case-runs.js';
+import { startRun, recordBatch, finishRun, loadRun, listRuns, pendingPoints, pendingVariants } from './case-runs.js';
+import { runWithProviderBudget } from './llm-budget.js';
 import { parseDbc, auditCases, auditQuotes, locateSignal, directionOf, suggestSignals } from './signal-audit.js';
 import { auditMutationSensitivity } from './mutation-audit.js';
-import { enqueueJob, listJobs, getJob, pauseJob, cancelJob, resumeJob, steerJob, isJobPauseRequested, getJobSteeringNotes } from './job-runner.js';
-import { caseContentDigest as caseDigest, REVIEW_FIELDS, loadReviews, recordReview, recordReviews, approvalGate, applyReviewExport, firstReviewStats, PASS, validateReceipts, loadReviewPages, saveReviewPage, reviewConfigKey, classifyApprovalBuckets } from './quality-gate.js';
-import { applyAuthority, applyCaseIds, attachReviewCard, buildGaps, buildRestore, normalizeCaseStructure, structureCase, enrichSignals, boundaryTargets, boundaryPrompt, buildCells, matrixPrompt, familyCoverage, digestOf, assignUnassigned, factPrompt, factTask, pointPrompt, casePrompt, caseVariant, parseJson, mergeFacts, mergePoints, checkPointQuality, mergeCases, mergeCasesDetailed, keepPointReviews, lint, isPointCopy, load as loadArtifact, save as saveArtifact, archive as archiveArtifact, exportCases, EXPORT_TEMPLATES, CASE_COLUMN_KEYS, applyPatch, removeItem, markReview, coverage, reviewPrompt, featurePrompt, mergeFeatures, attachFeatures, decorateCases, attachPrdTaxonomy, buildClosedLoopCoveragePlan, closedLoopForBatch, evaluateClosedLoopCoverage, closedLoopSupplementPrompt, buildExhaustiveExpansionHints, resolvePointFeedbackAttribution, enrichPrepareFeedbackReadback } from './artifacts.js';
+import { enqueueJob, listJobs, getJob, pauseJob, cancelJob, resumeJob, recoverJobs, steerJob, isJobPauseRequested, getJobSteeringNotes } from './job-runner.js';
+import { caseContentDigest as caseDigest, REVIEW_FIELDS, loadReviews, recordReview, recordReviews, recordEquivalenceDecision, approvalGate, applyReviewExport, firstReviewStats, PASS, validateReceipts, loadReviewPages, saveReviewPage, reviewConfigKey, classifyApprovalBuckets } from './quality-gate.js';
+import { renderAuthoritativeExpected, renderAuthoritativeSteps, renderAuthoritativeRestore } from './case-structure.js';
+import { evaluateCaseQuality, QUALITY_RULE_VERSION, HARD_DBC_STATUSES } from './case-quality.js';
+import { applyAuthority, applyCaseIds, attachReviewCard, buildGaps, buildRestore, normalizeCaseStructure, structureCase, enrichSignals, boundaryTargets, boundaryPrompt, buildCells, matrixPrompt, familyCoverage, digestOf, assignUnassigned, factPrompt, factTask, pointPrompt, casePrompt, caseVariant, parseJson, mergeFacts, mergePoints, checkPointQuality, mergeCases, mergeCasesDetailed, keepPointReviews, lint, isPointCopy, load as loadArtifact, save as saveArtifact, archive as archiveArtifact, exportCases, EXPORT_TEMPLATES, CASE_COLUMN_KEYS, applyPatch, removeItem, markReview, coverage, reviewPrompt, featurePrompt, mergeFeatures, attachFeatures, decorateCases, attachPrdTaxonomy, buildClosedLoopCoveragePlan, closedLoopForBatch, evaluateClosedLoopCoverage, closedLoopSupplementPrompt, buildExhaustiveExpansionHints, resolvePointFeedbackAttribution, enrichPrepareFeedbackReadback, findCollapsedTableFacts, applyTableExpansions } from './artifacts.js';
 
 export const name = 'cts-agent';
 export const inject = ['webServer', 'connection', 'tools'];
@@ -187,7 +197,7 @@ const JSDESIGN_BRIDGE = '/cts/api/jsdesign/bridge';
 const FACT_BATCH = 8;
 const FACT_MAX_BATCHES = 90;
 const POINT_BATCH = 20;
-const CASE_BATCH = 8;
+const CASE_BATCH = 4;
 const MAX_BATCHES = 60;
 const CASE_MAX_BATCHES = 240;
 
@@ -269,6 +279,14 @@ const GENERATION_LABELS = {
 	contracts: '生成需求合同', points: '生成测试点', cases: '生成用例'
 };
 const moduleLockKey = (projectId) => `${projectId}__${String(currentModule() || 'default').replace(/[^a-zA-Z0-9_.-]/g, '_')}`;
+const enabledProtocolSources = () => {
+	if (!hasCapability('protocol')) return [];
+	const dbc = declaredSource('dbc');
+	if (dbc) return [dbc];
+	const cfgSources = currentConfig()?.sources;
+	if (cfgSources && Array.isArray(cfgSources.enabled_protocols)) return cfgSources.enabled_protocols;
+	return undefined;
+};
 
 function sendJson(res, status, payload) {
 	res.statusCode = status;
@@ -402,15 +420,19 @@ function chunk(list, size) {
 	return out;
 }
 
-/** 通用顺序提交并发池：最多 concurrency 路并发执行 worker，结果按原批次顺序串行提交。 */
-async function runPool(list, concurrency, worker, { shouldStop = () => false, onResult = null } = {}) {
-	const limit = Math.max(1, Math.min(6, Number(concurrency) || 4));
+/** 通用并发池：最多 concurrency 路并发执行 worker；默认按原批次顺序串行提交，unordered=true 时谁先完谁先提交。 */
+async function runPool(list, concurrency, worker, { shouldStop = () => false, onResult = null, unordered = false } = {}) {
+	const limit = Math.max(1, Math.min(24, Number(concurrency) || 4));
 	const results = new Array(list.length);
 	let next = 0;
 	let nextCommit = 0;
 	let commitChain = Promise.resolve();
-	const flushCommitted = () => {
+	const flushCommitted = (doneIdx) => {
 		if (!onResult) return;
+		if (unordered) {
+			commitChain = commitChain.then(() => onResult(results[doneIdx], doneIdx));
+			return;
+		}
 		commitChain = commitChain.then(async () => {
 			while (nextCommit < list.length && results[nextCommit] !== undefined) {
 				const idx = nextCommit;
@@ -425,7 +447,7 @@ async function runPool(list, concurrency, worker, { shouldStop = () => false, on
 			if (idx >= list.length) break;
 			next += 1;
 			results[idx] = await worker(list[idx], idx);
-			flushCommitted();
+			flushCommitted(idx);
 		}
 	});
 	await Promise.all(runners);
@@ -455,8 +477,10 @@ async function collect(model, prompt, maxTokens = 6000, images = []) {
 		}
 		return text;
 	};
-	// 全链路永久关闭思考模式：避免思考耗尽 maxTokens 预算导致 JSON 截断。
-	return await run({ reasoningEffort: 'off' });
+	// 全链路永久关闭思考模式：避免思考耗尽 maxTokens 预算导致 JSON 截断，并受共享 provider 并发预算与退避控制。
+	return await runWithProviderBudget(model.provider || 'default', () => run({ reasoningEffort: 'off' }), {
+		maxConcurrent: Number(process.env.CTS_PROVIDER_MAX_CONCURRENT) || 4,
+	});
 }
 
 /**
@@ -493,6 +517,18 @@ function createLog(config, projectId, runId) {
 
 export function apply(ctx, config) {
 	const root = dataDir(config);
+	const pixsoMcpFile = path.join(root, 'pixso-mcp.json');
+	const readPixsoMcpSetting = () => {
+		try {
+			const saved = JSON.parse(fsSync.readFileSync(pixsoMcpFile, 'utf8'));
+			const customUrl = typeof saved?.url === 'string' ? saved.url.trim() : '';
+			if (customUrl) return { url: customUrl, source: 'ui' };
+		} catch {}
+		const configured = typeof config?.pixsoMcpUrl === 'string' ? config.pixsoMcpUrl.trim() : '';
+		if (configured) return { url: configured, source: 'config' };
+		return { url: DEFAULT_URL, source: 'default' };
+	};
+	const configuredPixsoMcpUrl = () => readPixsoMcpSetting().url;
 	const activityFor = (project, action, role, artifact, run = crypto.randomUUID(), module = currentModule()) => {
 		return (stage, detail = '') => {
 			try {
@@ -518,16 +554,29 @@ export function apply(ctx, config) {
 	const previewJobs = new Map();
 	const POOL_DESIGN_KEY = '__pool__';
 	const poolDesignDir = () => path.join(root, 'design', POOL_DESIGN_KEY);
+	const mirrorPreview = (projectId, projectDir, source, file) => {
+		if (projectId === POOL_DESIGN_KEY || !source.store) return;
+		const pooled = layerSources(root, POOL_DESIGN_KEY).some((entry) =>
+			entry.id === source.id && entry.revision === source.revision && entry.store);
+		if (pooled) mergePreviewCache(projectDir, poolDesignDir(), source.revision, path.basename(file));
+	};
 	const resolveDesignTarget = async (project) => (!project || project === POOL_DESIGN_KEY)
 		? { isPool: true, targetKey: POOL_DESIGN_KEY, info: { id: POOL_DESIGN_KEY, dir: poolDesignDir(), readonly: false } }
 		: { isPool: false, targetKey: project, info: await findProject(config, project) };
-	const localPixso = () => new PixsoMcp(isRemote(config?.pixsoMcpUrl) ? DEFAULT_URL : config?.pixsoMcpUrl || DEFAULT_URL, 45000);
+	const localPixso = () => {
+		const url = configuredPixsoMcpUrl();
+		return new PixsoMcp(isRemote(url) ? DEFAULT_URL : url, 45000);
+	};
 	const pixName = (name) => String(name || '').normalize('NFC').trim().replace(/\.pix$/i, '').toLowerCase();
 	const activeDocument = async (client) => {
 		const result = await client.callTool('eval_script', {
 			script: 'return { name: pixso.root.name, fileKey: pixso.fileKey || "", pages: pixso.root.children.map(page => page.id) };'
 		});
-		return JSON.parse(result.content.find((entry) => entry.type === 'text').text);
+		const text = result?.content?.find((entry) => entry.type === 'text')?.text;
+		if (!text || result?.isError) {
+			throw new Error(text || '本地 Pixso MCP 未返回当前设计稿信息（请确认 Pixso 桌面端已打开设计稿并支持 eval_script）');
+		}
+		return JSON.parse(text);
 	};
 	const inspectMcpDocument = async (client) => {
 		try {
@@ -602,7 +651,9 @@ export function apply(ctx, config) {
 						text: node.type === "TEXT" ? node.characters.slice(0, 4000) : ""
 					})) };
 			` });
-			const chunk = JSON.parse(result.content.find((entry) => entry.type === 'text').text);
+			const text = result?.content?.find((entry) => entry.type === 'text')?.text;
+			if (!text || result?.isError) throw new Error(text || 'Pixso 读取页面图层失败');
+			const chunk = JSON.parse(text);
 			if (!chunk || chunk.name !== document.name || chunk.fileKey !== (document.fileKey || '')) {
 				throw new Error('Pixso 当前设计稿已切换，请重新导入');
 			}
@@ -659,6 +710,7 @@ export function apply(ctx, config) {
 		} finally {
 			await fs.unlink(temp).catch(() => {});
 		}
+		mirrorPreview(projectId, projectDir, source, file);
 		return file;
 	}
 
@@ -893,6 +945,7 @@ export function apply(ctx, config) {
 		};
 		await isolateScope(() => streamHandler(makeInternalReq(payload, baseHeaders), res));
 		const errEv = events.find((e) => e.event === 'error');
+		if (res.statusCode >= 400) throw new Error(`后台调用失败（HTTP ${res.statusCode}）`);
 		if (errEv) throw new Error(errEv.data?.message || '流式任务执行失败');
 		return events;
 	};
@@ -1073,6 +1126,13 @@ export function apply(ctx, config) {
 						if (k === 'id' || k === idKey || k === 'patch') continue;
 						existing[k] = v;
 					}
+					if (kind === 'cases' && Array.isArray(patch.steps) && patch.step_items === undefined && Array.isArray(existing.step_items)) {
+						const prevSteps = existing.step_items;
+						existing.step_items = patch.steps.map((line, idx) => {
+							const prev = prevSteps[idx];
+							return prev ? { ...prev, text: String(line || '').trim() } : { id: `S${idx + 1}`, role: 'action', text: String(line || '').trim() };
+						});
+					}
 					if (kind === 'cases') structureCase(existing);
 					changed.push(targetId);
 				}
@@ -1099,7 +1159,8 @@ export function apply(ctx, config) {
 					changed.push(newId);
 				}
 			}
-			await withModule(moduleId, () => saveArtifact(root, projectId, kind, doc));
+			const { items: _i, version: _v, updatedAt: _u, digest: _d, ...meta } = doc;
+			await withModule(moduleId, () => saveArtifact(root, projectId, kind, { version: _v, items: doc.items, meta }));
 			return { _mutated: true, _undo: undo, kind, op, changed_count: changed.length, changed_ids: changed };
 		}
 		if (name === 'artifact.batch_status') {
@@ -1211,6 +1272,40 @@ export function apply(ctx, config) {
 			const loaded = await callInternalApi({ ...withMod, action: 'artifacts.load' }, headers);
 			return { _mutated: true, _undo: undo, kind, count: loaded?.[kind]?.items?.length || 0 };
 		}
+		if (name === 'pipeline.steer') {
+			const clean = String(args.note || '').trim();
+			if (!clean) throw new Error('请提供具体的纠偏指令 note');
+			const requestedId = String(args.run_id || args.job_id || '').trim();
+			const activeJobs = listJobs(root, projectId).filter((j) => ['running', 'queued', 'pausing'].includes(j.status));
+			const targetJob = requestedId ? getJob(root, projectId, requestedId) : activeJobs[0];
+			const targetRunId = requestedId || targetJob?.job_id || (activeGenRuns.size === 1 ? [...activeGenRuns.keys()][0] : '');
+			const runState = targetRunId ? activeGenRuns.get(targetRunId) : null;
+			if (!runState && !targetJob) {
+				return { steered: false, note: '当前没有正在运行的生成任务' };
+			}
+			if (runState) runState.steering_notes.push({ text: clean, at: new Date().toISOString() });
+			let jobNotes = null;
+			if (targetJob) {
+				const steeredJob = steerJob(root, projectId, targetJob.job_id, clean);
+				jobNotes = steeredJob?.steering_notes || [];
+				const linkedRun = activeGenRuns.get(targetJob.job_id);
+				if (linkedRun && jobNotes) linkedRun.steering_notes = jobNotes;
+			}
+			return { steered: true, target_id: targetJob?.job_id || targetRunId, note: clean, effect: '下一批生效' };
+		}
+		if (name === 'pipeline.pause') {
+			const requestedId = String(args.run_id || args.job_id || '').trim();
+			const activeJobs = listJobs(root, projectId).filter((j) => ['running', 'queued'].includes(j.status));
+			const targetJob = requestedId ? getJob(root, projectId, requestedId) : activeJobs[0];
+			const targetRunId = requestedId || targetJob?.job_id || (activeGenRuns.size === 1 ? [...activeGenRuns.keys()][0] : '');
+			const runState = targetRunId ? activeGenRuns.get(targetRunId) : null;
+			if (!runState && !targetJob) {
+				return { paused: false, note: '当前没有正在运行的生成任务' };
+			}
+			if (runState) runState.pauseRequested = true;
+			if (targetJob) pauseJob(root, projectId, targetJob.job_id);
+			return { paused: true, target_id: targetJob?.job_id || targetRunId, note: '当前批完成后安全暂停' };
+		}
 		if (name === 'pipeline.review') {
 			const stage = String(args.stage || 'cases');
 			const payload = { ...withMod, stage, ...(Array.isArray(args.case_ids) && args.case_ids.length ? { object_ids: args.case_ids } : {}) };
@@ -1307,7 +1402,7 @@ export function apply(ctx, config) {
 			const info = await findProject(config, projectId);
 			const structured = [];
 			if (info?.dir) {
-				const { index } = buildSignalIndex(info.dir);
+				const { index } = buildSignalIndex(info.dir, { enabledSources: enabledProtocolSources() });
 				const needle = query.toLowerCase();
 				const compactNeedle = needle.replace(/[\s_-]/g, '');
 				for (const sig of index.values()) {
@@ -1364,7 +1459,7 @@ export function apply(ctx, config) {
 		}
 	};
 
-	const refreshQuestions = async (projectId) => {
+	const refreshQuestions = async (projectId, moduleId = currentModule()) => {
 		const [bindings, cases, points, facts] = await Promise.all([
 			Promise.resolve(loadBindings(root, projectId)),
 			loadArtifact(root, projectId, 'cases'),
@@ -1373,8 +1468,8 @@ export function apply(ctx, config) {
 		]);
 		const states = loadStates(root, projectId);
 		const fresh = deriveQuestions({ bindings, states, cases, points, facts });
-		const merged = mergeQuestions(loadQuestions(root, projectId), fresh);
-		return saveQuestions(root, projectId, merged);
+		const merged = mergeQuestions(loadQuestions(root, projectId, moduleId), fresh);
+		return saveQuestions(root, projectId, merged, moduleId);
 	};
 
 	const pixsoToken = async (config) => {
@@ -1564,13 +1659,16 @@ export function apply(ctx, config) {
 	};
 	const moduleDesignRevisions = async (projectId) => {
 		const { rows } = await resolveMaterials(projectId, currentModule());
-		const scoped = new Map(rows.filter((row) => row.used && row.kind === 'pixso-mcp')
+		const scoped = new Map(rows.filter((row) => row.used && (row.usage === 'design' || row.path.startsWith('design/') || row.kind === 'pixso-mcp'))
 			.map((row) => [row.path.slice('design/'.length), row.content_version]));
 		return new Map(layerSources(root, projectId, false, scoped).filter((source) => !source.store || scoped.get(source.id) === source.revision)
 			.map((source) => [source.id, source.revision]));
 	};
 	const moduleCaseVisuals = async (info, projectId, bindings) => {
-		const allowed = await moduleDesignRevisions(projectId);
+		let allowed = await moduleDesignRevisions(projectId);
+		if (!allowed.size) {
+			allowed = new Map(layerSources(root, projectId).filter((s) => s.store).map((s) => [s.id, s.revision]));
+		}
 		return caseVisuals(root, projectId, info.dir, bindings, allowed);
 	};
 	const moduleLayerSources = async ({ project, module }) => {
@@ -1760,16 +1858,18 @@ export function apply(ctx, config) {
 	};
 	const assetBase = (scope, info, moduleId) => scope === 'global'
 		? path.join(root, 'assets', 'global')
-		: scope === 'module' ? path.join(info.dir, 'modules', moduleId, 'assets') : info.dir;
+		: scope === 'inbox' ? path.join(root, 'assets', 'inbox')
+			: scope === 'module' ? path.join(info.dir, 'modules', moduleId, 'assets') : info.dir;
 	const assetTrashRoot = (scope, info, moduleId) => scope === 'global'
 		? path.join(root, '.trash', 'assets')
-		: scope === 'module' ? path.join(info.dir, 'modules', moduleId, '.trash', 'assets') : path.join(info.dir, '.trash', 'assets');
+		: scope === 'inbox' ? path.join(root, '.trash', 'inbox')
+			: scope === 'module' ? path.join(info.dir, 'modules', moduleId, '.trash', 'assets') : path.join(info.dir, '.trash', 'assets');
 	const walkAssetFiles = async (base, prefix = '') => {
 		const found = [];
 		const entries = await fs.readdir(path.join(base, prefix), { withFileTypes: true }).catch(() => []);
 		for (const entry of entries) {
 			if (entry.name.startsWith('.')) continue;
-			const relative = prefix ? path.join(prefix, entry.name) : entry.name;
+			const relative = prefix ? `${prefix}/${entry.name}` : entry.name;
 			if (entry.isDirectory()) found.push(...await walkAssetFiles(base, relative));
 			else found.push(relative);
 		}
@@ -1970,6 +2070,14 @@ export function apply(ctx, config) {
 			const expected = String(body.asset_hash || body.expected_hash || '');
 			if (expected && expected !== sourceEntry.revision) throw new Error('资产内容版本已变化，请刷新预览后重新导入');
 			const hadInTarget = layerSources(root, info.id).some((s) => s.store && s.id === sourceId && s.revision === sourceEntry.revision);
+			if (fromProjectId === POOL_DESIGN_KEY) {
+				for (const candidate of await listProjects(config)) {
+					if (candidate.readonly) continue;
+					const sameRevision = layerSources(root, candidate.id, true, new Map([[sourceId, sourceEntry.revision]]))
+						.some((entry) => entry.store && entry.id === sourceId && entry.revision === sourceEntry.revision);
+					if (sameRevision) mergePreviewCache(candidate.dir, fromDir, sourceEntry.revision);
+				}
+			}
 			if (fromProjectId !== info.id) {
 				copyMcpDesign(root, fromProjectId, info.id, sourceEntry.id, sourceEntry.revision, fromDir, info.dir);
 			}
@@ -2028,7 +2136,7 @@ export function apply(ctx, config) {
 				let dest = path.join(dir, name);
 				if (fsSync.existsSync(dest)) dest = path.join(dir, `${hash.slice(0, 6)}-${name}`);
 				await fs.copyFile(sourceFile, dest);
-				projectPath = path.join(bucket, path.basename(dest));
+				projectPath = `${bucket}/${path.basename(dest)}`;
 				target = { path: projectPath };
 				created = true;
 				await registerProjectAsset(info, projectPath, []);
@@ -2173,11 +2281,13 @@ export function apply(ctx, config) {
 		rebuild: Boolean(outline.pending?.length || outline.empty?.length)
 	} : null;
 
-	const caseGaps = (projectId, item, revisions) => missingInterfaceFigures(item, (item.image_refs || []).filter((figure) => {
-		const image = caseFigurePath(root, projectId, figure);
-		return image && fsSync.existsSync(image) &&
-			(!revisions || !figure.source_id || !figure.revision || revisions.get(figure.source_id) === figure.revision);
-	}));
+	const caseGaps = (projectId, item, revisions) => {
+		const audited = auditFigureRefs(item, revisions);
+		return missingInterfaceFigures(item, audited.valid.filter((figure) => {
+			const image = caseFigurePath(root, projectId, figure);
+			return image && fsSync.existsSync(image);
+		}));
+	};
 
 	// 真实 UI 配图与信号/需求卡片分开统计，不把卡片算成界面覆盖。
 	const UI_FIGURE_ROLES = new Set(['页面定位', '操作定位', '控件局部', '预期界面参考', '界面参考', '恢复入口']);
@@ -2249,64 +2359,42 @@ export function apply(ctx, config) {
 	};
 
 	/** Every approval must still match the content it was granted for. */
+	const loadProtocolContext = (projectId) => loadProjectProtocolContext({ root, projectId, hasCapability, declaredSource });
+
 	const approvalAudit = (projectId, { points, cases }, factIds = new Set()) => {
 		const reviews = loadReviews(root, projectId);
 		const pointById = new Map(points.items.map((entry) => [entry.point_id, entry]));
-		const errors = lint(cases.items, new Set(points.items.map((entry) => entry.point_id)), factIds, pointById);
-		const byIndex = new Map();
-		for (const entry of errors) {
-			const index = Number(entry.at?.match(/\[(\d+)\]/)?.[1]);
-			if (!Number.isInteger(index)) continue;
-			if (!byIndex.has(index)) byIndex.set(index, []);
-			byIndex.get(index).push(entry);
-		}
-		const dbcFindingsByCase = new Map();
-		const dbcRel = declaredSource('dbc');
-		if (hasCapability('protocol') && dbcRel) {
-			const dbcFile = path.join(root, 'projects', projectId, dbcRel);
-			if (fsSync.existsSync(dbcFile)) {
-				const dbc = parseDbc(dbcFile);
-				const codeMap = {
-					unknown_signal: 'DBC_SIGNAL_MISSING',
-					unknown_message: 'DBC_MESSAGE_MISSING',
-					ambiguous_message: 'DBC_MESSAGE_AMBIGUOUS',
-					value_out_of_range: 'DBC_VALUE_OUT_OF_RANGE'
-				};
-				const seenByCase = new Map();
-				for (const row of auditCases(cases.items, dbc)) {
-					const code = codeMap[row.status];
-					if (!code) continue;
-					if (!seenByCase.has(row.case_id)) seenByCase.set(row.case_id, new Set());
-					const dedupeKey = `${row.status}|${row.signal || row.message_token || row.detail}`;
-					if (seenByCase.get(row.case_id).has(dedupeKey)) continue;
-					seenByCase.get(row.case_id).add(dedupeKey);
-					const cands = row.status === 'unknown_signal' && !row.available ? suggestSignals(dbc, row.signal, 3).join('、') : row.available;
-					if (!dbcFindingsByCase.has(row.case_id)) dbcFindingsByCase.set(row.case_id, []);
-					dbcFindingsByCase.get(row.case_id).push({
-						code,
-						field: row.field || 'signal',
-						message: `${row.detail}${cands ? `（DBC候选：${cands}）` : '（PRD 提及但当前 DBC 未定义，需与通信确认）'}`
-					});
-				}
-			}
-		}
+		const proto = loadProtocolContext(projectId);
+		const quality = evaluateCaseQuality(cases.items, {
+			allCases: cases.items,
+			points: points.items,
+			pointById,
+			factIds,
+			reviews,
+			casesDoc: cases,
+			...proto
+		});
 		const stale = [];
 		const unexpanded = [];
 		const decisions = {};
 		cases.items.forEach((item, index) => {
-			const gate = approvalGate(item, { reviews, errors: byIndex.get(index) || [], point: pointById.get(item.point_id), points, cases });
-			if (item.review_status === 'approved' && !gate.ok) stale.push({ case_id: item.case_id, reasons: gate.reasons });
+			const res = quality.results[index];
+			const gate = res.gate;
+			if (item.review_status === 'approved' && !res.approvalEligible) stale.push({ case_id: item.case_id, reasons: gate.reasons });
 			if (isPointCopy(item, pointById.get(item.point_id))) unexpanded.push(item.case_id);
 			const rec = reviews.items.find((entry) => entry.case_id === item.case_id && entry.case_digest === gate.case_digest);
+			const dbcFindings = res.defects
+				.filter((d) => String(d.code || '').startsWith('DBC_'))
+				.map((d) => ({ code: d.code, field: d.field || 'signal', message: d.message }));
 			decisions[item.case_id] = {
 				rejected: Boolean(rec) && !PASS.has(rec.conclusion),
-				conclusion: rec ? rec.conclusion : (item.review_status === 'approved' ? '记录失效' : '待评审'),
+				conclusion: rec ? rec.conclusion : (item.review_status === 'approved' ? '记录失效' : ((item.needs_clarification || item.review_status === '待确认') ? '待确认' : '待评审')),
 				comment: gate.ok ? (rec?.basis || '') : gate.reasons.join('；'),
-				findings: [...(rec?.findings || []), ...(dbcFindingsByCase.get(item.case_id) || [])],
+				findings: [...(rec?.findings || []), ...dbcFindings],
 				reviewer: rec?.reviewer || ''
 			};
 		});
-		return { stale, unexpanded, reviewed: reviews.items.length, decisions };
+		return { stale, unexpanded, reviewed: reviews.items.length, decisions, quality };
 	};
 
 	const branchOutlineStale = async (projectId, outline) => outline?.source_kind === 'branches' &&
@@ -2320,7 +2408,15 @@ export function apply(ctx, config) {
 			return { step: 'outline', message: '请确认本轮范围并批准当前测试大纲。' };
 		}
 		if (outline && points.source_outline_digest !== design.digest) return { step: 'outline', message: '请从当前大纲生成测试点。' };
-		if (accounting.some((row) => row.required && row.state === 'missing')) return { step: 'outline', message: '本轮还有必测场景缺少测试点，请查看覆盖缺口。' };
+		if (accounting.some((row) => row.required && row.state === 'deferral_expired')) {
+			return { step: 'outline', message: '存在已失效的延期申请，请重新评估或补齐测试点与用例。' };
+		}
+		if (accounting.some((row) => row.required && row.state === 'budget_exceeded')) {
+			return { step: 'outline', message: '存在超预算未能生成的必测场景，请扩大预算或完成延期审批后再冻结。' };
+		}
+		if (accounting.some((row) => row.required && row.state === 'needs_evidence')) {
+			return { step: 'outline', message: '存在证据不足的必测场景，请补充材料或完成延期审批。' };
+		}
 		const allDeferred = accounting.length > 0 && accounting.every((row) => row.state === 'deferred');
 		if (status.pointsStale) return { step: 'points', message: '请按当前冻结模型生成测试点。' };
 		if (status.pointsPending) return { step: 'points', message: '请先完成测试点评审。' };
@@ -2328,8 +2424,8 @@ export function apply(ctx, config) {
 		if (allDeferred) return null;
 		if (!cases.items.length || status.casesStale) return { step: 'cases', message: '请按本轮已批准的测试点生成用例。' };
 		if (cases.items.some((item) => item.review_status !== 'approved')) return { step: 'cases', message: '请先完成用例评审。' };
-		const missingCaseRows = accounting.filter((row) => row.required && row.state === 'case_missing');
-		const incompleteCaseRows = accounting.filter((row) => row.required && row.state === 'case_incomplete');
+		const missingCaseRows = accounting.filter((row) => row.required && (row.state === 'uncovered' || row.state === 'missing' || row.state === 'case_missing'));
+		const incompleteCaseRows = accounting.filter((row) => row.required && (row.state === 'partial' || row.state === 'case_incomplete' || row.state === 'unassessed'));
 		const needsFigures = designEvidenceApplicable();
 		const gapCount = cases.items.filter((item) => status.gaps?.[item.case_id]).length;
 		const blockedByCases = (!outline && status.missingCases) || missingCaseRows.length || incompleteCaseRows.length
@@ -2338,9 +2434,9 @@ export function apply(ctx, config) {
 			const details = [];
 			if (missingCaseRows.length) {
 				const ids = missingCaseRows.map((row) => row.point_id || row.scenario_id || row.requirement).filter(Boolean);
-				details.push(`缺少用例的测试点 ${missingCaseRows.length} 个${ids.length ? `（${ids.slice(0, 5).join('、')}${ids.length > 5 ? ' 等' : ''}）` : ''}`);
+				details.push(`未覆盖的必测场景/测试点 ${missingCaseRows.length} 个${ids.length ? `（${ids.slice(0, 5).join('、')}${ids.length > 5 ? ' 等' : ''}）` : ''}`);
 			}
-			if (incompleteCaseRows.length) details.push(`判据不完整的用例 ${incompleteCaseRows.length} 条`);
+			if (incompleteCaseRows.length) details.push(`判据未全或未评估的用例 ${incompleteCaseRows.length} 条`);
 			if (needsFigures && gapCount) details.push(`缺界面图 ${gapCount} 条`);
 			const failures = (status.failedPoints || []).filter((entry) => missingCaseRows.some((row) => row.point_id === entry.point_id));
 			const reason = failures.slice(0, 3).map((entry) => `${entry.point_id}（${String(entry.error || '').slice(0, 80)}）`).join('；');
@@ -2352,8 +2448,11 @@ export function apply(ctx, config) {
 		if (status.approvals.unexpanded.length) {
 			return { step: 'cases', message: `有 ${status.approvals.unexpanded.length} 条用例只是复制测试点，请展开执行步骤。` };
 		}
-		const caseIssues = lint(cases.items, new Set(points.items.map((item) => item.point_id)), new Set(model.inputs.facts.items.map((item) => item.fact_id)));
-		if (caseIssues.some((issue) => issue.severity === 'error')) return { step: 'issues', message: '用例仍有校验错误，请处理问题清单。' };
+		const qStats = status.approvals?.quality?.stats;
+		const sysDefects = status.approvals?.quality?.systemDefects || [];
+		if (sysDefects.length > 0 || (qStats && qStats.error_count > 0)) {
+			return { step: 'issues', message: '用例仍有校验错误或系统级阻断缺陷，请处理问题清单。' };
+		}
 		return null;
 	};
 
@@ -2442,9 +2541,9 @@ export function apply(ctx, config) {
 			const uploadModule = moduleHeader || (info ? resolveModule(info) : '');
 			activityFor(projectId, '上传资料', 'platform', '', undefined, uploadModule)('completed', `${bucket}/${name}`);
 		}
-		if (scope === 'project' && info) await registerProjectAsset(info, path.join(bucket, name), []).catch(() => {});
+		if (scope === 'project' && info) await registerProjectAsset(info, `${bucket}/${name}`, []).catch(() => {});
 		if (isPix) startPreviews(info, projectId, name);
-		sendJson(res, 200, { ok: true, state: { added: path.join(bucket, name), bytes, readonly: false, scope } });
+		sendJson(res, 200, { ok: true, state: { added: `${bucket}/${name}`, bytes, readonly: false, scope } });
 	};
 
 	const runChat = async (req, res) => {
@@ -2605,6 +2704,9 @@ export function apply(ctx, config) {
 			if (uiCtx.tab) uiSummaryParts.push(`当前标签=${uiCtx.tab}`);
 			if (uiCtx.selected?.id) uiSummaryParts.push(`当前选中=${uiCtx.selected.kind || ''}:${uiCtx.selected.id}`);
 			if (Array.isArray(uiCtx.checkedIds) && uiCtx.checkedIds.length) uiSummaryParts.push(`已勾选 ${uiCtx.checkedIds.length} 项：${uiCtx.checkedIds.slice(0, 12).join(', ')}`);
+			if (uiCtx.active_run?.label) {
+				uiSummaryParts.push(`正在运行任务=${uiCtx.active_run.label}${uiCtx.active_run.run_id ? ` (run_id=${uiCtx.active_run.run_id})` : ''}`);
+			}
 
 			const messages = [
 				message('system', `${SYSTEM}\n\n${COPILOT_TOOL_HELP}`),
@@ -2841,8 +2943,8 @@ export function apply(ctx, config) {
 	}
 
 	const activeGenRuns = new Map();
-	const runGenerate = async (req, res) => {
-		const rejection = ctx.connection?.requestRejection?.(req);
+	const runGenerate = async (req, res, persistedJob = false) => {
+		const rejection = persistedJob ? undefined : ctx.connection?.requestRejection?.(req);
 		if (rejection !== undefined) {
 			res.statusCode = rejection;
 			res.end();
@@ -2938,13 +3040,34 @@ export function apply(ctx, config) {
 					loadArtifact(root, projectId, 'contracts'), scopedEvidence(projectId)
 				]);
 				const bindings = loadBindings(root, projectId);
+				const statesDoc = loadStates(root, projectId);
+				const machineByFeature = new Map((statesDoc.items || []).map((m) => [m.feature_id, m]));
+				const validTransitionsByFeature = new Map((statesDoc.items || []).map((m) => [
+					m.feature_id,
+					new Set((m.transitions || []).map((t) => t?.transition_id).filter(Boolean))
+				]));
+				const sanitizeTransitionRef = (featureId, ref) => {
+					const r = typeof ref === 'string' ? ref.trim() : '';
+					return (r && validTransitionsByFeature.get(featureId)?.has(r)) ? r : '';
+				};
 				const ids = new Set(Array.isArray(body.feature_ids) ? body.feature_ids : []);
 				const selected = features.items.filter((item) => ids.has(item.feature_id));
 				if (!selected.length || selected.length !== ids.size) throw new Error('请选择要整理的功能');
 				const active = new Set(evidence.items.map((item) => item.id));
 				const factById = new Map(facts.items.filter((item) => item.evidence_refs?.length && item.evidence_refs.every((id) => active.has(id)))
 					.map((item) => [item.fact_id, item]));
-				const signalIndex = buildSignalIndex(projectInfo.dir).index;
+				const signalBundle = buildSignalIndex(projectInfo.dir, { enabledSources: enabledProtocolSources() });
+				const signalIndex = signalBundle.index;
+				const lookupBoundMeta = (name, target) => {
+					const exact = signalBundle.byExact?.get(String(name || '')) || [];
+					if (exact.length === 1) return exact[0];
+					if (exact.length > 1 && target?.message_id) {
+						const byMsg = exact.find((e) => e.message_id === target.message_id || e.message === target.message);
+						if (byMsg) return byMsg;
+					}
+					const normHit = signalIndex.get(String(name || '').replace(/[\s_\-]/g, '').toLowerCase());
+					return normHit && !normHit.ambiguous ? normHit : null;
+				};
 				const bindingsFor = (factList) => {
 					const factSet = new Set(factList.map((item) => item.fact_id));
 					const controls = [];
@@ -2954,7 +3077,7 @@ export function apply(ctx, config) {
 						if (!(b.subject?.fact_ids || []).some((id) => factSet.has(id))) continue;
 						if (b.kind === 'control') controls.push({ name: b.subject.name, page: b.target.page || b.subject.page || '' });
 						if (b.kind === 'signal') {
-							const meta = signalIndex.get(String(b.subject.name || '').replace(/[\s_\-]/g, '').toLowerCase());
+							const meta = lookupBoundMeta(b.subject.name, b.target);
 							signals.push({
 								name: b.subject.name, message: b.target.message, message_id: b.target.message_id,
 								direction: meta?.transmitter ? directionOf(meta.transmitter) : '',
@@ -2964,51 +3087,424 @@ export function apply(ctx, config) {
 					}
 					return { controls, signals };
 				};
-				const items = [...doc.items];
+				const selectedIds = new Set(selected.map((item) => item.feature_id));
+				const isProtectedContract = (prior) => prior.status === 'approved' || Boolean(prior.edited_at) || Boolean(prior.human_edited);
+				const fullModuleReplace = body.replace === true && body.replace_scope === 'module' && body.force_overwrite_approved === true;
+				// 局部重跑保护：默认仅替换选中功能的机器草稿，保护未选中功能及选中功能内的已批准/人工编辑合同。
+				const items = fullModuleReplace
+					? []
+					: doc.items.filter((prior) => !selectedIds.has(prior.feature_id) || isProtectedContract(prior));
+				let newlyAcceptedCount = 0;
+				const seenFull = new Map();
+				const seenTitle = new Set();
+				const duplicateTitleHints = [];
+				const dedupeConflicts = [];
+				for (const prior of items) {
+					const { fullKey, titleKey } = contractDedupeKey(prior);
+					seenFull.set(fullKey, {
+						contract: prior,
+						obKey: contractObligationSetKey(prior, { facts: facts.items, evidence: evidence.items })
+					});
+					if (titleKey) seenTitle.add(titleKey);
+				}
+				const CONTRACT_PROMPT_VERSION = 'r2-atomic-contract-v6';
+				const DOC_CONTRACT_RE = /原文文档|本版原文|章节.*不再出现|修订记录.*表述|功能清单.*支持标记|表格中.*支持标记|功能支持范围核验|枚举取值定义|有效范围定义|基线核对/;
+				const VAGUE_EXP_RE = /根据.{1,12}调节|相应(?:变化|调整|更新)|正常显示|正常播放|符合预期|无异常/;
+				const CONCRETE_VAL_RE = /\d|开启|关闭|白天|黑夜|选中|未选中|置灰|弹出|消失|不显示|不再出现|切换为|变为|暂停|恢复|失败|成功|Toast|提示|0x[0-9a-f]+/i;
+				let filteredContractCount = 0;
+				let retriedContractCount = 0;
+				let repairedContractCount = 0;
+				let transitionsExpandedCount = 0;
+				const evById = new Map(evidence.items.map((e) => [e.id, e]));
+				const evidenceForBatch = (subBatch) => {
+					const rows = [];
+					const seenEv = new Set();
+					for (const f of subBatch) {
+						for (const eid of f.evidence_refs || []) {
+							if (seenEv.has(eid)) continue;
+							seenEv.add(eid);
+							const ev = evById.get(eid);
+							if (!ev) continue;
+							rows.push({
+								id: ev.id,
+								source: ev.source,
+								location: ev.location,
+								version: ev.source_version || ev.sha256 || '',
+								text: ev.text || ''
+							});
+						}
+					}
+					return rows;
+				};
+				const normalizeContracts = (parsed) => {
+					if (Array.isArray(parsed)) return { contracts: parsed };
+					if (Array.isArray(parsed?.contracts)) return parsed;
+					if (Array.isArray(parsed?.items)) return { contracts: parsed.items };
+					return null;
+				};
+				// 通用设计展开线索（L2-1 状态转移 / L2-2 多入口 / L2-3 量化边界与异常恢复，0 业务硬编码）
+				const buildExpansionHints = (feature, subBatch) => {
+					const lines = [];
+					const boundaryFacts = subBatch.filter((f) => f.type === 'criterion'
+						|| /(?:\d+\s*[-~～至]\s*\d+|最大|最小|上限|下限|步进|超过|不少于|不超过|为空|首|尾|超长|字节|字符|超时|\d+\s*(?:s|ms|秒|毫秒|%))/i.test(String(f.statement || '')));
+					if (boundaryFacts.length) {
+						lines.push('【边界与量化展开提示】以下事实包含数值区间/长度/时限或极值约束：'
+							+ boundaryFacts.map((f) => f.fact_id).join('、')
+							+ '。若原文明确给出了下界、上界、空态/首尾或超长时的预期表现，请拆分为独立需求合同（严禁编造原文未规定的越界预期）。');
+					}
+					const multiEntryFacts = subBatch.filter((f) => /(?:支持.{0,12}(?:或|及|、).{0,12}(?:触发|操作|方式|入口|控制)|方式一|方式二|快捷入口|物理按键|语音|方控|浮窗|下拉|手动.{0,6}(?:或|\/).{0,6}自动)/.test(String(f.statement || '')));
+					if (multiEntryFacts.length) {
+						lines.push('【多入口展开提示】以下事实包含多个独立触发入口或交互方式：'
+							+ multiEntryFacts.map((f) => f.fact_id).join('、')
+							+ '。请按原文明确列举的每个独立触发入口各自拆分为独立需求合同，并将对应入口名称显式写入各自的 trigger。');
+					}
+					const recoveryFacts = subBatch.filter((f) => /(?:异常|断开|拔出|超时|失败|中断|打断|恢复|重连|重新连接|重启|断电|记忆|复位|恢复出厂)/.test(String(f.statement || '')));
+					if (recoveryFacts.length) {
+						lines.push('【异常与恢复闭环展开提示】以下事实涉及异常中断、恢复或记忆行为：'
+							+ recoveryFacts.map((f) => f.fact_id).join('、')
+							+ '。若原文同时定义了异常进入表现与异常解除/恢复后的表现，请拆成成对的独立合同。');
+					}
+					const machine = machineByFeature.get(feature.feature_id);
+					if (machine?.transitions?.length) {
+						const stateNameById = new Map((machine.states || []).map((s) => [s.state_id, s.name || s.state_id]));
+						const tSummary = machine.transitions.slice(0, 12).map((t) =>
+							`${t.transition_id}: ${stateNameById.get(t.from) || t.from} --[${t.trigger || ''}]--> ${stateNameById.get(t.to) || t.to}`
+						).join('；');
+						lines.push(`【状态转移参考】本功能已推导状态转移：${tSummary}。对应合同请在 transition_ref 填入匹配的 transition_id。`);
+					}
+					return lines.join('\n');
+				};
+				// 共享的 1 次合同确定性预检与自动语义回炉（供主合同批次与状态转移补全批次共用）
+				const repairContractEntries = async (feature, batch, rawContracts, contextLines) => {
+					if (!Array.isArray(rawContracts) || rawContracts.length === 0) return rawContracts;
+					const valid = new Set(batch.map((item) => item.fact_id));
+					const inspectEntry = (entry) => {
+						if (!entry?.title || !entry.fact_refs?.length || !Array.isArray(entry.fact_refs) || !entry.fact_refs.every((id) => valid.has(id))) return null;
+						const hasBehavioralFact = entry.fact_refs.some((id) => {
+							const ft = factById.get(id)?.type;
+							return ft && ft !== 'signal' && ft !== 'scope';
+						});
+						if (!hasBehavioralFact || DOC_CONTRACT_RE.test(`${entry.title}\n${entry.trigger || ''}\n${entry.expected || ''}`)) return null;
+						const sanitized = { ...entry, transition_ref: sanitizeTransitionRef(feature.feature_id, entry.transition_ref) };
+						const prepared = prepareGeneratedContract(sanitized, facts.items, evidence.items, { validFactIds: valid });
+						const checked = editContract(null, { ...prepared, feature_id: feature.feature_id }, selected, facts.items, evidence.items, false, statesDoc.items || []);
+						const reasons = [
+							...(Array.isArray(checked.blocking_reasons) ? checked.blocking_reasons : []),
+							...(Array.isArray(checked.missing_fields) ? checked.missing_fields.map((f) => `缺少${f}`) : [])
+						];
+						return { prepared, checked, reasons, defectCount: reasons.length };
+					};
+					const normScenarioPart = (s) => String(s || '').normalize('NFKC').replace(/[\s，,。；;：:、()（）【】[\]「」“”"'！!？?]/g, '').toLowerCase();
+					const scenarioSlotKey = (entry) => {
+						const c = normScenarioPart(entry?.condition);
+						const t = normScenarioPart(entry?.trigger);
+						if (!c || !t) return '';
+						return JSON.stringify([feature.feature_id, c, t, sanitizeTransitionRef(feature.feature_id, entry?.transition_ref)]);
+					};
+					const seenScenarioSlots = new Map();
+					const defectiveEntries = [];
+					rawContracts.forEach((entry, idx) => {
+						const diag = inspectEntry(entry);
+						if (!diag) return;
+						const reasons = [...diag.reasons];
+						const slotKey = scenarioSlotKey(entry);
+						if (slotKey) {
+							const prevSlot = seenScenarioSlots.get(slotKey);
+							if (prevSlot) {
+								reasons.push(`与同功能合同[${prevSlot.index}]「${prevSlot.title}」的 condition 和 trigger 完全相同，若属同一触发下的多个同时结果请合并进[${prevSlot.index}]的 expected_items，若属不同参数/档位/分支请将差异条件显式补进各自的 condition 或 trigger`);
+							} else {
+								seenScenarioSlots.set(slotKey, { index: idx, title: entry.title });
+							}
+						}
+						if (diag.checked.blocking || reasons.length > 0) {
+							defectiveEntries.push({ index: idx, contract: entry, errors: reasons, defectCount: reasons.length });
+						}
+					});
+					if (defectiveEntries.length === 0) return rawContracts;
+					retriedContractCount += defectiveEntries.length;
+					const evRows = evidenceForBatch(batch);
+					const repairOut = await author(model,
+						'【合同质量门禁回炉】下面功能「' + feature.name + '」有 ' + defectiveEntries.length + ' 条需求合同未通过确定性质量门禁。请严格按每条给出的报错原因逐条修正：\n'
+						+ '1) 若报错为复合对象（含 /、与、和、或顿号）：请拆成多条单一具体可观察对象的 expected_items，并各自填写对应逐字 quote；若原本误把页面名称填入 object，请改为真正被观察的提示/控件/列表名。\n'
+						+ '2) 若报错为引文未逐字命中或缺 quote：必须直接从下方关联证据原文中一字不改地复制连续短句。\n'
+						+ '3) 若报错为缺少前置条件（condition）：优先继承关联原文章节公共前置条件或对应事实中的初始状态填入。\n'
+						+ '4) 若报错为 kind 标为 can_* 但缺少协议信号标识符：纯界面或本地状态请改标 ui_immediate 或 ui_feedback。\n'
+						+ '5) 若报错为与同批合同的 condition 和 trigger 完全相同：若属同一触发下的多对象同时结果，请把其 expected_items 合并到原合同中（返回 {"index":原序号,"action":"merge_into","target_index":被并入序号,"contract":合并后完整合同}）；若属不同参数/档位/分支，请把具体差异条件显式补进各自的 condition 或 trigger。\n'
+						+ '6) 若报错为证据引用「E-xxx」不属于所关联事实「F-xxx」的真实证据：请在下方关联事实列表中查找 evidence_refs 实际包含该 E-xxx 的正确 fact_id，同步补充或替换进合同顶层及该 expected_items 的 fact_refs（保留已命中的真实 evidence_refs 与逐字 quote）。\n'
+						+ '7) 若原文确实不足以确认或无法安全拆分，请保留 unresolved 说明具体缺口，严禁编造。\n'
+						+ '只返回修复后的条目 JSON：{"repairs":[{"index":原序号,"contract":{...}}]}\n'
+						+ (contextLines ? contextLines + '\n' : '')
+						+ (evRows.length ? '关联证据原文：' + JSON.stringify(evRows) + '\n' : '')
+						+ '关联事实：' + JSON.stringify(batch) + '\n'
+						+ '待修复条目与报错原因：' + JSON.stringify(defectiveEntries.map(({ index: idx, contract, errors }) => ({ index: idx, errors, contract }))), 8000);
+					const repairParsed = parseJson(repairOut);
+					const repairList = Array.isArray(repairParsed?.repairs) ? repairParsed.repairs : (Array.isArray(repairParsed) ? repairParsed : []);
+					const mergedOutIndices = new Set();
+					for (const rep of repairList) {
+						const targetIdx = rep?.index;
+						const fixed = rep?.contract;
+						if (!Number.isInteger(targetIdx) || !fixed || targetIdx < 0 || targetIdx >= rawContracts.length) continue;
+						const prevDefect = defectiveEntries.find((d) => d.index === targetIdx);
+						if (!prevDefect) continue;
+						if (rep?.action === 'merge_into' && Number.isInteger(rep?.target_index) && rep.target_index >= 0 && rep.target_index < rawContracts.length && rep.target_index !== targetIdx) {
+							const nextDiag = inspectEntry(fixed);
+							if (nextDiag && !nextDiag.checked.blocking && nextDiag.defectCount === 0) {
+								rawContracts[rep.target_index] = fixed;
+								mergedOutIndices.add(targetIdx);
+								repairedContractCount += 1;
+							}
+							continue;
+						}
+						const nextDiag = inspectEntry(fixed);
+						if (!nextDiag) continue;
+						const newSlotKey = scenarioSlotKey(fixed);
+						const priorOther = rawContracts.find((c, ci) => ci < targetIdx && !mergedOutIndices.has(ci) && scenarioSlotKey(c) === newSlotKey);
+						const nextDefectCount = nextDiag.defectCount + (newSlotKey && priorOther ? 1 : 0);
+						if (nextDefectCount < prevDefect.defectCount || (!nextDiag.checked.blocking && nextDefectCount === 0)) {
+							rawContracts[targetIdx] = fixed;
+							repairedContractCount += 1;
+						}
+					}
+					return mergedOutIndices.size > 0 ? rawContracts.filter((_, idx) => !mergedOutIndices.has(idx)) : rawContracts;
+				};
+				// 共享的合同核验、部分阻塞隔离拆分与去重入库逻辑
+				const acceptGeneratedContracts = (feature, batch, raw, isTransitionPass = false) => {
+					const valid = new Set(batch.map((item) => item.fact_id));
+					let addedInCall = 0;
+					for (const rawEntry of raw?.contracts || []) {
+						if (!rawEntry?.title || !rawEntry.fact_refs?.length || !Array.isArray(rawEntry.fact_refs) || !rawEntry.fact_refs.every((id) => valid.has(id))) continue;
+						const hasBehavioralFact = rawEntry.fact_refs.some((id) => {
+							const ft = factById.get(id)?.type;
+							return ft && ft !== 'signal' && ft !== 'scope';
+						});
+						if (!hasBehavioralFact || DOC_CONTRACT_RE.test(`${rawEntry.title}\n${rawEntry.trigger || ''}\n${rawEntry.expected || ''}`)) {
+							filteredContractCount++;
+							continue;
+						}
+						const entry = { ...rawEntry, transition_ref: sanitizeTransitionRef(feature.feature_id, rawEntry.transition_ref) };
+						const prepared = prepareGeneratedContract(entry, facts.items, evidence.items, { validFactIds: valid });
+						const item = editContract(null, { ...prepared, feature_id: feature.feature_id }, selected, facts.items, evidence.items, false, statesDoc.items || []);
+						const candidateItems = [];
+						if (item.blocking && !item.dedupe_conflict && (!item.missing_fields || item.missing_fields.length === 0)
+							&& item.obligation_contract === 'v2' && Array.isArray(item.expected_items) && item.expected_items.length > 1) {
+							const cleanObs = item.expected_items.filter((e) => e && !e.blocking && e.source_verified !== false);
+							const blockedObs = item.expected_items.filter((e) => e && (e.blocking || e.source_verified === false));
+							if (cleanObs.length > 0 && blockedObs.length > 0) {
+								const cleanEntry = {
+									...entry,
+									expected: '',
+									expected_items: cleanObs.map(({ id: _i, obligation_id: _o, semantic_digest: _s, ...rest }) => rest)
+								};
+								const blockedEntry = {
+									...entry,
+									title: `${entry.title}（待确认项拆分）`,
+									expected: '',
+									expected_items: blockedObs.map(({ id: _i, obligation_id: _o, semantic_digest: _s, ...rest }) => rest)
+								};
+								const cleanPrep = prepareGeneratedContract(cleanEntry, facts.items, evidence.items, { validFactIds: valid });
+								const blockedPrep = prepareGeneratedContract(blockedEntry, facts.items, evidence.items, { validFactIds: valid });
+								candidateItems.push(
+									editContract(null, { ...cleanPrep, feature_id: feature.feature_id }, selected, facts.items, evidence.items, false, statesDoc.items || []),
+									editContract(null, { ...blockedPrep, feature_id: feature.feature_id }, selected, facts.items, evidence.items, false, statesDoc.items || [])
+								);
+							}
+						}
+						if (candidateItems.length === 0) candidateItems.push(item);
+						for (const curItem of candidateItems) {
+							const isVague = VAGUE_EXP_RE.test(curItem.expected) && !CONCRETE_VAL_RE.test(curItem.expected.replace(VAGUE_EXP_RE, ''));
+							if (!curItem.blocking && isVague && items.some((prior) => prior.feature_id === curItem.feature_id
+								&& prior.trigger.replace(/\s+/g, '') === curItem.trigger.replace(/\s+/g, '')
+								&& !VAGUE_EXP_RE.test(prior.expected))) {
+								filteredContractCount++;
+								continue;
+							}
+							const { fullKey, titleKey } = contractDedupeKey(curItem);
+							const curObKey = contractObligationSetKey(curItem, { facts: facts.items, evidence: evidence.items });
+							const prev = seenFull.get(fullKey);
+							if (prev) {
+								if (prev.obKey === curObKey) continue;
+								if (isTransitionPass) continue; // 状态转移补全遇到已存在同键合同时不制造冲突副本
+								markContractDedupeConflict(curItem, prev.contract);
+								dedupeConflicts.push({
+									feature_id: curItem.feature_id,
+									contract_id: curItem.contract_id,
+									conflicting_contract_id: prev.contract?.contract_id || '',
+									title: curItem.title,
+									message: curItem.dedupe_conflict?.message || ''
+								});
+							} else {
+								seenFull.set(fullKey, { contract: curItem, obKey: curObKey });
+							}
+							if (titleKey) {
+								if (seenTitle.has(titleKey)) duplicateTitleHints.push({ feature_id: curItem.feature_id, title: curItem.title });
+								seenTitle.add(titleKey);
+							}
+							items.push(curItem);
+							newlyAcceptedCount += 1;
+							addedInCall += 1;
+						}
+					}
+					if (isTransitionPass) transitionsExpandedCount += addedInCall;
+					send('artifact.updated', { kind: 'contracts', count: items.length });
+				};
 				const evidenceDigest = digestOf(evidence.items);
-				const inputDigest = digestOf([evidenceDigest, facts.digest, features.digest, doc.version,
+				const inputDigest = digestOf([CONTRACT_PROMPT_VERSION, evidenceDigest, facts.digest, features.digest, statesDoc.digest || '', doc.version,
 					model.provider, model.model, instructions, skillDigests()[STAGE_SKILLS[kind]], selected.map((item) => item.feature_id)]);
 				const cacheDir = path.join(root, 'artifacts', projectId, currentModule(), 'contract-drafts', inputDigest);
 				await fs.mkdir(cacheDir, { recursive: true });
 				const contractTasks = [];
 				for (const feature of selected) {
 					const source = feature.fact_refs.map((id) => factById.get(id)).filter(Boolean);
-					if (!source.length) continue;
-					for (const batch of chunk(source, 25)) contractTasks.push({ feature, batch });
+					// 纯 signal/scope 事实不单独生成需求合同，仅作其他功能的上下文参考。
+					if (!source.some((f) => f.type !== 'signal' && f.type !== 'scope')) continue;
+					for (const batch of chunk(source, 8)) contractTasks.push({ feature, batch });
 				}
-				const genConcurrency = Math.max(1, Math.min(6, Math.round(Number(body.concurrency) || 4)));
+				const genConcurrency = Math.max(1, Math.min(24, Math.round(Number(body.concurrency) || 4)));
 				await runPool(contractTasks, genConcurrency, async ({ feature, batch }, index) => {
 					send('phase', { step: index + 1, total: contractTasks.length, label: '整理需求 · ' + feature.name });
 					const cache = path.join(cacheDir, digestOf([feature.feature_id, batch]) + '.json');
 					let raw = await fs.readFile(cache, 'utf8').then(JSON.parse).catch(() => null);
+					const fromCache = Boolean(raw);
 					const boundCtx = bindingsFor(batch);
+					const sharedPrecondLines = [];
+					const seenEvPre = new Set();
+					for (const f of batch) {
+						for (const eid of f.evidence_refs || []) {
+							if (seenEvPre.has(eid)) continue;
+							seenEvPre.add(eid);
+							const evText = String(evById.get(eid)?.text || '');
+							for (const m of evText.matchAll(/^[^\n]*(?:前置条件|前提条件|前提|使用条件|适用条件)[:：\s]+[^\n]+$/gm)) {
+								const clean = m[0].trim();
+								if (clean && !sharedPrecondLines.includes(clean)) sharedPrecondLines.push(clean);
+							}
+						}
+					}
+					const precondHint = sharedPrecondLines.join('；').slice(0, 300);
+					const expansionHint = buildExpansionHints(feature, batch);
 					const contextLines = [
+						precondHint ? `关联原文章节公共前置条件参考（若适用于本功能请继承填入 condition，不要留空）：${precondHint}` : '',
+						expansionHint,
 						boundCtx.controls.length ? '已确认控件参考：' + JSON.stringify(boundCtx.controls) : '',
 						boundCtx.signals.length ? '已确认信号参考（含方向与枚举，不得把反馈当请求）：' + JSON.stringify(boundCtx.signals) : ''
 					].filter(Boolean).join('\n');
-					if (!raw) raw = parseJson(await author(model,
-						'将下面功能「' + feature.name + '」的事实拆成独立、可观察的需求合同（一条合同对应一个独立的前置条件+触发/事件+可观察预期分支；相反初态、不同入口、不同反馈/异常分支拆开，同一触发下的多个同时结果保留在同一合同）。\n'
-						+ '逐一保留来源 fact_refs；条件、预期无法确定时留空，不编造。只用给出的事实与已确认参考。\n'
-						+ '输出 JSON：{"contracts":[{"title":"","trigger":"","condition":"","expected":"","fact_refs":[],"rule_ids":[]}]}。可用测试方法编号：'
-						+ JSON.stringify(methods) + (contextLines ? '\n' + contextLines : '') + '\n' + JSON.stringify(batch), 6000));
+					const runContractBatch = async (subBatch) => {
+						const evRows = evidenceForBatch(subBatch);
+						const rawOut = await author(model,
+							'将下面功能「' + feature.name + '」的事实拆成独立、可观察的需求合同并充分展开（一条合同对应一个独立的前置条件+触发/事件+可观察预期分支）。\n'
+							+ '按通用测试设计维度有据展开：只要下方事实或原文中明确存在不同初始状态、不同触发入口、具体边界值（最小/最大/空/首尾/超长/越界/格式限制）、异常分支、中断与恢复闭环、联动互斥、状态迁移或断电记忆规则，请各自展开为独立需求合同（严禁把多个独立子规则、不同边界场景或不同异常分支压缩合并成一条笼统合同，也严禁编造原文未写的产品行为）。同一触发下的多个同时观察结果合并保留在同一合同的多个 expected_items 中；不同档位/阈值/参数分支必须把差异条件显式写进各自的 condition 或 trigger，禁止共用泛泛的“达到对应阈值”。\n'
+							+ '在同一触发下分别列出每个单一可观察对象及其结果；expected_items[].object 严禁包含 /、与、和、或顿号连接多个对象（例如原文出现形如「A/B载体」或「A与B字段」时，必须拆成两条独立 expected_items，分别写「A载体」和「B载体」或各自具体字段名，并各自填写对应的逐字 quote）；且 object 必须是实际被观察的界面载体或字段名，不要用动作按钮名代替另一显示区域变化。同一对象既有普通结果又有附加条件结果时，必须分别列出并同时保留在 expected_items（用项级 condition 区分，严禁按对象去重）。若原文不足以确认拆分为多个对象，保留原对象并填写 unresolved 待人工核定，禁止截短或猜测。\n'
+							+ '仅当原文明确涉及总线报文/信号交互时才标 can_request 或 can_feedback，纯界面控件/提示/本地状态必须标 ui_immediate 或 ui_feedback。\n'
+							+ '禁止生成“读取原文文档/核对功能清单/核对信号枚举定义”类合同；每条 expected_items 的 fact_refs 必须填写下方事实列表中实际包含对应 evidence_refs 的那个 fact_id（同时同步包含进合同顶层 fact_refs），避免证据与事实归属错配；每条合同的 condition（前置条件）必须明确填写（优先继承关联原文章节公共前置条件或对应事实中的初始状态，不要轻易留空导致下游阻塞）；quote 必须直接从关联证据原文原样复制连续短句（不要改写文字）。预期无法确定时留空，不编造。只用给出的事实、关联证据原文与已确认参考。\n'
+							+ '输出 JSON：{"contracts":[{"title":"","transition_ref":"可选：匹配的state转移ID","trigger":"","condition":"","expected":"","expected_items":[{"object":"单一具体可观察对象（控件/提示/列表/信号名，严禁写整条场景标题或用与/和/、/斜杠合并多个对象）","target":"明确可判定结果","condition":"可选：仅在附加条件成立时才适用的分支条件","kind":"ui_immediate|ui_feedback|can_request|can_feedback","fact_refs":["实际包含该evidence_refs的事实ID"],"evidence_refs":["关联证据ID"],"quote":"对应证据原文中的非空逐字片段","unresolved":"仅当来源不足以拆分或确认时写明具体缺口"}],"priority":"P0|P1|P2","fact_refs":[],"rule_ids":[]}]}（priority: P0=核心主流程/强约束/基础闭环，P1=分支/多入口/联动互斥，P2=边界/异常恢复/低频）。可用测试方法编号：'
+							+ JSON.stringify(methods) + (contextLines ? '\n' + contextLines : '')
+							+ (evRows.length ? '\n关联证据原文（逐字核对来源，严禁编造或改写引文）：' + JSON.stringify(evRows) : '')
+							+ '\n' + JSON.stringify(subBatch), 8000);
+						return normalizeContracts(parseJson(rawOut));
+					};
+					if (!raw) {
+						raw = await runContractBatch(batch);
+						if (!raw && batch.length > 6) {
+							const mid = Math.ceil(batch.length / 2);
+							const [left, right] = await Promise.all([runContractBatch(batch.slice(0, mid)), runContractBatch(batch.slice(mid))]);
+							if (left && right) raw = { contracts: [...left.contracts, ...right.contracts] };
+						} else if (!raw) {
+							raw = await runContractBatch(batch);
+						}
+					} else {
+						raw = normalizeContracts(raw);
+					}
 					if (!Array.isArray(raw?.contracts)) throw new Error('未得到有效的合同草稿，重试时会复用已完成批次');
+					if (!fromCache && raw.contracts.length > 0) {
+						raw.contracts = await repairContractEntries(feature, batch, raw.contracts, contextLines);
+					}
 					const staged = cache + '.' + crypto.randomUUID();
 					await fs.writeFile(staged, JSON.stringify(raw));
 					await fs.rename(staged, cache);
 					return { feature, batch, raw };
 				}, {
 					shouldStop: () => aborted || isRunPaused(),
-					onResult: ({ feature, batch, raw }) => {
-						const valid = new Set(batch.map((item) => item.fact_id));
-						for (const entry of raw.contracts) {
-							if (!entry?.title || !entry.fact_refs?.length || !Array.isArray(entry.fact_refs) || !entry.fact_refs.every((id) => valid.has(id))) continue;
-							const item = editContract(null, { ...entry, feature_id: feature.feature_id }, selected, facts.items, evidence.items, false, []);
-							const duplicate = items.some((prior) => ['feature_id', 'title', 'trigger', 'condition', 'expected'].every((key) => prior[key] === item[key]));
-							if (!duplicate) items.push(item);
-						}
-						send('artifact.updated', { kind: 'contracts', count: items.length - doc.items.length });
-					}
+					onResult: ({ feature, batch, raw }) => acceptGeneratedContracts(feature, batch, raw, false)
 				});
+				// L2-1：受控状态转移补全合同（仅对具备真实行为事实 evidence_refs 且尚未被已有合同引用的状态转移补全，全流程同口径走 v2 逐字引文门禁与 1 次回炉）
+				if (!aborted && !isRunPaused()) {
+					const coveredTransitionIds = new Set(items.map((c) => c.transition_ref).filter(Boolean));
+					const transitionTasks = [];
+					for (const feature of selected) {
+						const machine = machineByFeature.get(feature.feature_id);
+						if (!machine?.transitions?.length) continue;
+						const stateNameById = new Map((machine.states || []).map((s) => [s.state_id, s.name || s.state_id]));
+						const uncovered = machine.transitions.filter((t) => {
+							if (!t?.transition_id || !t.trigger || coveredTransitionIds.has(t.transition_id)) return false;
+							const tFacts = (Array.isArray(t.evidence_refs) ? t.evidence_refs : []).map((fid) => factById.get(fid)).filter(Boolean);
+							return tFacts.some((f) => f.type !== 'signal' && f.type !== 'scope');
+						});
+						if (!uncovered.length) continue;
+						for (const tBatch of chunk(uncovered, 6)) {
+							const factSet = new Set();
+							for (const t of tBatch) {
+								for (const fid of t.evidence_refs || []) if (factById.has(fid)) factSet.add(fid);
+							}
+							const tFacts = [...factSet].map((fid) => factById.get(fid)).filter(Boolean);
+							if (!tFacts.length) continue;
+							transitionTasks.push({ feature, stateNameById, tBatch, tFacts });
+						}
+					}
+					if (transitionTasks.length > 0) {
+						await runPool(transitionTasks, genConcurrency, async ({ feature, stateNameById, tBatch, tFacts }, tIdx) => {
+							send('phase', { step: tIdx + 1, total: transitionTasks.length, label: '补全状态转移合同 · ' + feature.name });
+							const tCache = path.join(cacheDir, 'tr-' + digestOf([feature.feature_id, tBatch.map((t) => t.transition_id)]) + '.json');
+							let tRaw = await fs.readFile(tCache, 'utf8').then(JSON.parse).catch(() => null);
+							const tFromCache = Boolean(tRaw);
+							const boundCtx = bindingsFor(tFacts);
+							const evRows = evidenceForBatch(tFacts);
+							const tContext = [
+								boundCtx.controls.length ? '已确认控件参考：' + JSON.stringify(boundCtx.controls) : '',
+								boundCtx.signals.length ? '已确认信号参考：' + JSON.stringify(boundCtx.signals) : ''
+							].filter(Boolean).join('\n');
+							if (!tRaw) {
+								const tSpec = tBatch.map((t) => ({
+									transition_id: t.transition_id,
+									from: stateNameById.get(t.from) || t.from,
+									to: stateNameById.get(t.to) || t.to,
+									trigger: t.trigger,
+									conditions: t.conditions || [],
+									actions: t.actions || [],
+									fact_refs: (t.evidence_refs || []).filter((fid) => factById.has(fid))
+								}));
+								const out = await author(model,
+									'【状态转移合同补全】下面功能「' + feature.name + '」存在尚未被需求合同覆盖的状态转移。请仅依据下方关联事实与关联证据原文，为每条有充分原文支撑的状态转移补全 1 条独立、可观察的需求合同（填写对应的 transition_ref）；若某条转移在原文中已与已有行为完全重复或原文未给出可观察预期，请跳过或填写 unresolved，严禁编造。\n'
+									+ '必须遵守全部 v2 契约：单一具体可观察对象 object（严禁含 /、与、和、或顿号）、明确非空 condition 与 trigger、正确匹配 fact_refs 与 evidence_refs、从关联证据原文一字不改复制逐字 quote；纯界面对象标 ui_immediate/ui_feedback。\n'
+									+ '输出 JSON：{"contracts":[{"title":"","transition_ref":"对应transition_id","trigger":"","condition":"","expected":"","expected_items":[{"object":"","target":"","kind":"ui_immediate|ui_feedback|can_request|can_feedback","fact_refs":[],"evidence_refs":[],"quote":"","unresolved":""}],"priority":"P0|P1|P2","fact_refs":[],"rule_ids":["transition"]}]}\n'
+									+ (tContext ? tContext + '\n' : '')
+									+ '待补全状态转移：' + JSON.stringify(tSpec) + '\n'
+									+ '关联事实：' + JSON.stringify(tFacts) + '\n'
+									+ '关联证据原文：' + JSON.stringify(evRows), 8000);
+								tRaw = normalizeContracts(parseJson(out)) || { contracts: [] };
+							} else {
+								tRaw = normalizeContracts(tRaw) || { contracts: [] };
+							}
+							if (!tFromCache && tRaw.contracts.length > 0) {
+								tRaw.contracts = await repairContractEntries(feature, tFacts, tRaw.contracts, tContext);
+							}
+							const staged = tCache + '.' + crypto.randomUUID();
+							await fs.writeFile(staged, JSON.stringify(tRaw));
+							await fs.rename(staged, tCache);
+							return { feature, batch: tFacts, raw: tRaw };
+						}, {
+							shouldStop: () => aborted || isRunPaused(),
+							onResult: ({ feature, batch, raw }) => acceptGeneratedContracts(feature, batch, raw, true)
+						});
+					}
+				}
+				if (filteredContractCount > 0) send('contracts.filtered', { count: filteredContractCount });
+				if (retriedContractCount > 0) send('contracts.repaired', { retried: retriedContractCount, repaired: repairedContractCount });
+				if (transitionsExpandedCount > 0) send('contracts.transitions_expanded', { count: transitionsExpandedCount });
+				if (duplicateTitleHints.length > 0) send('contracts.duplicate_titles', { count: duplicateTitleHints.length, items: duplicateTitleHints.slice(0, 20) });
+				if (dedupeConflicts.length > 0) send('contracts.dedupe_conflicts', { count: dedupeConflicts.length, items: dedupeConflicts.slice(0, 20) });
+				const countByFeat = new Map();
+				for (const item of items) countByFeat.set(item.feature_id, (countByFeat.get(item.feature_id) || 0) + 1);
+				const denseFeatures = [...countByFeat.entries()].filter(([, n]) => n > 15).map(([id, count]) => ({ feature_id: id, count }));
+				if (denseFeatures.length) send('contracts.dense', { features: denseFeatures });
 				const unlock = await acquireLock(root, moduleLockKey(projectId));
 				try {
 					assertWritable(projectId);
@@ -3016,7 +3512,11 @@ export function apply(ctx, config) {
 						if ((await loadArtifact(root, projectId, kind)).version !== prior.version) throw new Error('需求资料或评审已更新，请重试');
 					}
 					if (digestOf((await scopedEvidence(projectId)).items) !== evidenceDigest) throw new Error('证据已更新，请重试');
-					if (items.length > doc.items.length) await saveArtifact(root, projectId, 'contracts', { ...doc, items });
+					// 生成期间取消、暂停或模型返回空结果时，不提交破坏性替换，保留原有合同。
+					if (!aborted && !isRunPaused() && !(contractTasks.length > 0 && newlyAcceptedCount === 0)) {
+						if (fullModuleReplace) await archiveArtifact(root, projectId, 'contracts');
+						await saveArtifact(root, projectId, 'contracts', { ...doc, items });
+					}
 					await fs.rm(cacheDir, { recursive: true, force: true });
 				} finally { await unlock(); }
 				// 草稿缺 trigger/condition/expected 是确认阶段的真实阻塞，生成时就要点名。
@@ -3026,8 +3526,9 @@ export function apply(ctx, config) {
 					.map((item) => ({ contract_id: item.contract_id, title: item.title,
 						missing_fields: item.missing_fields?.length ? item.missing_fields
 							: [!item.trigger && '触发动作', !item.condition && '前置条件', !item.expected && '可观察预期'].filter(Boolean) }));
+				const blockedCount = items.filter((item) => item.status !== 'approved' && item.blocking).length;
 				if (incomplete.length) send('contracts.incomplete', { count: incomplete.length, contracts: incomplete.slice(0, 20) });
-				send('run.end', { kind, count: items.length - doc.items.length, incomplete: incomplete.length, incomplete_contracts: incomplete.slice(0, 20) });
+				send('run.end', { kind, count: items.length - doc.items.length, incomplete: incomplete.length, incomplete_contracts: incomplete.slice(0, 20), blocked: blockedCount, dedupe_conflicts: dedupeConflicts.length, retried_contracts: retriedContractCount, repaired_contracts: repairedContractCount, transitions_expanded: transitionsExpandedCount });
 				return;
 			}
 
@@ -3079,7 +3580,7 @@ export function apply(ctx, config) {
 					const canId = (value) => '0x' + (parseInt(value.replace(/^0x/i, ''), 16) & 0x1FFFFFFF).toString(16).toUpperCase();
 					const prdCorpus = nonSignalItems.map((item) => `${item.location || ''}\n${item.text || ''}`).join('\n');
 					const knownNames = new Set();
-					for (const entry of buildSignalIndex(projectInfo.dir).index.values()) {
+					for (const entry of buildSignalIndex(projectInfo.dir, { enabledSources: enabledProtocolSources() }).index.values()) {
 						if (entry.name) knownNames.add(String(entry.name).toLowerCase());
 						if (entry.message) knownNames.add(String(entry.message).toLowerCase());
 					}
@@ -3105,38 +3606,39 @@ export function apply(ctx, config) {
 				const replaceFacts = body.replace === true;
 				if (replaceFacts) await archiveArtifact(root, projectId, 'facts');
 				let items = replaceFacts ? [] : current.items.slice();
-				const coveredEv = (!replaceFacts && items.length > 0) ? new Set(items.flatMap((fact) => fact.evidence_refs || [])) : null;
+				const savedExtState = replaceFacts ? { version: 0, items: [] } : await loadArtifact(root, projectId, 'extraction-state').catch(() => ({ version: 0, items: [] }));
+				const mergedExtRecords = [...(savedExtState.items || []), ...(body.extraction_records || [])];
+				const evStates = (!replaceFacts && items.length > 0)
+					? evaluateEvidenceExtractionState(evidence.items, items, mergedExtRecords)
+					: null;
 				// 目录只是编号索引、不是需求正文：进事实批次会让模型把章节名当成要求。
-				const pendingEv = evidence.items.filter((item) => item.kind !== 'toc'
-					&& (!coveredEv || !coveredEv.has(item.id))
-					&& matchesSection(`${item.location || ''} ${item.text || ''}`));
-				const allBatches = chunk(pendingEv, FACT_BATCH).slice(0, FACT_MAX_BATCHES);
+				// 证据已被引用过但状态为 partial / failed / needs_clarification 时，仍允许补全抽取而不整块跳过。
+				const pendingEv = evidence.items.filter((item) => {
+					if (item.kind === 'toc') return false;
+					if (!matchesSection(`${item.location || ''} ${item.text || ''}`)) return false;
+					if (!evStates) return true;
+					const st = evStates.get(item.id)?.status || 'pending';
+					return st !== 'completed';
+				});
+				// PRD/UI 行为证据与协议矩阵分轨成批，PRD 每批 4 块以防复杂条款/表格被压缩漏抽，协议矩阵维持 FACT_BATCH
+				const nonSignalPending = pendingEv.filter((item) => !/^signals\//i.test(String(item.source || '')));
+				const signalPending = pendingEv.filter((item) => /^signals\//i.test(String(item.source || '')));
+				const allBatches = [
+					...chunk(nonSignalPending, Math.min(4, FACT_BATCH)),
+					...chunk(signalPending, FACT_BATCH)
+				].slice(0, FACT_MAX_BATCHES);
 				const batches = maxBatchesOpt > 0 ? allBatches.slice(0, maxBatchesOpt) : allBatches;
 				if (batches.length === 0) {
 					send('run.end', { kind, count: items.length, version: current.version, pilot: Boolean(maxBatchesOpt), remaining_batches: 0, skipped_completed: true });
 					return;
 				}
-				const { index: signalIndex } = buildSignalIndex(projectInfo.dir);
-				const lookupFactSignal = (key) => {
-					if (signalIndex.has(key)) return signalIndex.get(key);
-					const prefixHits = [];
-					const suffixHits = [];
-					const multisetHits = [];
-					const charsetHits = [];
-					const keyMs = key.length >= 9 ? key.split('').sort().join('') : '';
-					for (const [k, v] of signalIndex.entries()) {
-						if (k.length >= 8 && key.startsWith(k) && key.length - k.length <= 6) prefixHits.push(v);
-						if (key.length >= 8 && k.endsWith(key) && k.length - key.length <= 6) suffixHits.push(v);
-						if (keyMs && k.length === key.length && k.split('').sort().join('') === keyMs) multisetHits.push(v);
-						if (k.length >= 10 && key.length >= 10 && Math.abs(k.length - key.length) <= 2
-							&& [...key].every((ch) => k.includes(ch)) && [...k].every((ch) => key.includes(ch))) {
-							charsetHits.push(v);
-						}
-					}
-					if (prefixHits.length === 1) return prefixHits[0];
-					if (suffixHits.length === 1) return suffixHits[0];
-					if (multisetHits.length === 1) return multisetHits[0];
-					if (charsetHits.length === 1) return charsetHits[0];
+				const factSignalBundle = buildSignalIndex(projectInfo.dir, { enabledSources: enabledProtocolSources() });
+				const signalIndex = factSignalBundle.index;
+				const lookupFactSignal = (rawName, key) => {
+					const exact = factSignalBundle.byExact?.get(rawName) || [];
+					if (exact.length === 1 && !factSignalBundle.collisions?.has(key)) return exact[0];
+					const hit = signalIndex.get(key);
+					if (hit && !hit.ambiguous) return hit;
 					return null;
 				};
 				const designPagesSummary = buildDesignPageSemanticSummaries(evidence.items, designMeta);
@@ -3148,7 +3650,7 @@ export function apply(ctx, config) {
 						for (const match of joined.matchAll(/[A-Za-z][A-Za-z0-9_]{3,40}/g)) {
 							const key = match[0].replace(/[\s_-]/g, '').toLowerCase();
 							if (key.length < 5) continue;
-							const sig = lookupFactSignal(key);
+							const sig = lookupFactSignal(match[0], key);
 							if (!sig || seenSig.has(sig.name)) continue;
 							seenSig.add(sig.name);
 							matchedSignals.push({
@@ -3183,7 +3685,8 @@ export function apply(ctx, config) {
 					}
 					return [...picked.values()].slice(0, 4);
 				};
-				const genConcurrency = Math.max(1, Math.min(6, Math.round(Number(body.concurrency) || 4)));
+				const genConcurrency = Math.max(1, Math.min(24, Math.round(Number(body.concurrency) || 4)));
+				const factDiagnostics = [];
 				await runPool(batches, genConcurrency, async (batch, index) => {
 					send('phase', { step: index + 1, total: batches.length, label: `抽取产品事实 ${index + 1}/${batches.length}` });
 					const history = historyFor(batch);
@@ -3215,18 +3718,53 @@ export function apply(ctx, config) {
 				}, {
 					shouldStop: () => aborted || isRunPaused(),
 					onResult: (parsedFacts) => {
-						const added = mergeFacts(items, parsedFacts, ids, { designEvidenceIds: rawDesignEvidenceIds });
-						const base = items.length;
-						items = items.concat(added.map((fact, offset) => ({ ...fact, fact_id: `F-${String(base + offset + 1).padStart(4, '0')}` })));
+						const added = mergeFacts(items, parsedFacts, ids, { designEvidenceIds: rawDesignEvidenceIds, diagnostics: factDiagnostics });
+						let maxFactNum = items.reduce((max, f) => Math.max(max, Number(String(f.fact_id || '').replace(/^F-/, '')) || 0), 0);
+						items = items.concat(added.map((fact) => ({ ...fact, fact_id: `F-${String(++maxFactNum).padStart(4, '0')}` })));
 						send('artifact.updated', { kind: 'facts', count: items.length });
 					}
 				});
+				if (factDiagnostics.length > 0) send('facts.diagnostics', { rejected_unknown_types: factDiagnostics.length, items: factDiagnostics.slice(0, 20) });
+				const collapsedTables = findCollapsedTableFacts(items, evidence.items);
+				if (collapsedTables.evidenceItems.length > 0 && !aborted && !isRunPaused()) {
+					const expandedByEvId = new Map();
+					for (const evItem of collapsedTables.evidenceItems) {
+						try {
+							const tablePrompt = [
+								'下面这段证据包含结构化参数/门限/档位表格，之前被概括成了一句话。',
+								'请严格按表格的每一行拆成独立的 criterion 事实（每行一条，原样保留档位名、门限、增益值与适用条件，不得合并概括）。',
+								`只允许引用 evidence_refs: ["${evItem.id}"]，输出合法 JSON：{"facts":[{"type":"criterion","statement":"…","evidence_refs":["${evItem.id}"]}]}。`,
+								'',
+								`[${evItem.id}] ${evItem.location || ''}\n${evItem.text || ''}`
+							].join('\n');
+							const rawTable = await author(model, compose('cts-facts', tablePrompt));
+							const parsedTable = parseJson(rawTable);
+							const addedRows = mergeFacts([], parsedTable, new Set([evItem.id]), { designEvidenceIds: rawDesignEvidenceIds });
+							expandedByEvId.set(evItem.id, addedRows);
+						} catch {
+							expandedByEvId.set(evItem.id, []);
+						}
+					}
+					const tableResult = applyTableExpansions(items, evidence.items, expandedByEvId);
+					items = tableResult.items;
+					send('facts.table_expanded', tableResult.diagnostics);
+				}
 				const unlock = await acquireLock(root, moduleLockKey(projectId));
 				let saved;
 				try {
 					assertWritable(projectId);
 					if ((await loadArtifact(root, projectId, 'facts')).version !== current.version) throw new Error('生成期间有修改，请重试');
 					saved = await saveArtifact(root, projectId, 'facts', { version: current.version, items });
+					// 按证据版本持久化抽取状态，重启或补抽时无需依赖客户端传参
+					const nextEvStates = evaluateEvidenceExtractionState(evidence.items, items, mergedExtRecords);
+					const persistedExt = [...nextEvStates.entries()].map(([evidence_id, info]) => ({
+						evidence_id,
+						status: info.status,
+						factCount: info.factCount,
+						reason: info.reason,
+						evidence_version: info.evidence_version || evidence.items.find((e) => e.id === evidence_id)?.sha256 || digestOf(evidence.items.find((e) => e.id === evidence_id)?.text || '')
+					}));
+					await saveArtifact(root, projectId, 'extraction-state', { version: savedExtState.version || 0, items: persistedExt });
 				} finally { await unlock(); }
 				await refreshUiLinks(projectId).catch(() => null);
 				send('run.end', { kind, count: items.length, version: saved.version, pilot: Boolean(maxBatchesOpt), remaining_batches: Math.max(0, allBatches.length - batches.length) });
@@ -3242,9 +3780,11 @@ export function apply(ctx, config) {
 				if (replaceFeatures) await archiveArtifact(root, projectId, 'features');
 				let items = replaceFeatures ? [] : current.items.slice();
 				const coveredFacts = (!replaceFeatures && items.length > 0) ? new Set(items.flatMap((feature) => feature.fact_refs || [])) : null;
-				const pendingFacts = facts.items.filter((fact) => (!coveredFacts || !coveredFacts.has(fact.fact_id))
-					&& matchesSection(`${fact.location || ''} ${fact.statement || ''}`));
-				const allBatches = chunk(pendingFacts, 25).slice(0, MAX_BATCHES);
+				const pendingFacts = facts.items
+					.filter((fact) => (!coveredFacts || !coveredFacts.has(fact.fact_id))
+						&& matchesSection(`${fact.location || ''} ${fact.statement || ''}`))
+					.sort((a, b) => String(a.location || '').localeCompare(String(b.location || ''), 'zh-Hans-CN'));
+				const allBatches = chunk(pendingFacts, 45).slice(0, MAX_BATCHES);
 				const batches = maxBatchesOpt > 0 ? allBatches.slice(0, maxBatchesOpt) : allBatches;
 				if (batches.length === 0) {
 					send('run.end', { kind: 'features', count: items.length, version: current.version, pilot: Boolean(maxBatchesOpt), remaining_batches: 0, skipped_completed: true });
@@ -3254,10 +3794,12 @@ export function apply(ctx, config) {
 				const priorIds = new Map(current.items.map((item) => [item.name, item.feature_id]));
 				const allocated = new Set(current.items.map((item) => item.feature_id));
 				let serial = Math.max(0, ...current.items.map((item) => Number(/^FTR_(\d+)$/.exec(item.feature_id)?.[1] || 0))) + 1;
-				const genConcurrency = Math.max(1, Math.min(6, Math.round(Number(body.concurrency) || 4)));
+				const genConcurrency = batches.length > 1 ? 1 : Math.max(1, Math.min(24, Math.round(Number(body.concurrency) || 4)));
+				const factDiagnostics = [];
 				await runPool(batches, genConcurrency, async (batch, index) => {
 					send('phase', { step: index + 1, total: batches.length, label: `归并功能点 ${index + 1}/${batches.length}` });
-					const rawText = await author(model, featurePrompt(batch, projectInfo.name));
+					const existingNames = items.map((f) => f.name).filter(Boolean);
+					const rawText = await author(model, featurePrompt(batch, projectInfo.name, existingNames));
 					return parseJson(rawText);
 				}, {
 					shouldStop: () => aborted || isRunPaused(),
@@ -3291,8 +3833,18 @@ export function apply(ctx, config) {
 				if (features.items.length === 0) throw new Error('还没有功能点：先生成功能点');
 				const facts = await loadArtifact(root, projectId, 'facts');
 				const bindings = loadBindings(root, projectId);
+				const statesDoc = loadStates(root, projectId);
+				const machineByFeature = new Map((statesDoc.items || []).map((m) => [m.feature_id, m]));
+				const validTransitionsByFeature = new Map((statesDoc.items || []).map((m) => [
+					m.feature_id,
+					new Set((m.transitions || []).map((t) => t?.transition_id).filter(Boolean))
+				]));
+				const sanitizeTransitionRef = (featureId, ref) => {
+					const r = typeof ref === 'string' ? ref.trim() : '';
+					return (r && validTransitionsByFeature.get(featureId)?.has(r)) ? r : '';
+				};
 				const current = loadStates(root, projectId);
-				const decisions = new Map(loadQuestions(root, projectId).items
+				const decisions = new Map(loadQuestions(root, projectId, currentModule()).items
 					.filter((item) => item.kind === 'state' && item.status === 'answered' && item.answer && !item.options?.includes(item.answer))
 					.map((item) => [item.ref, item.answer]));
 				const replaceStates = body.replace !== false;
@@ -3317,7 +3869,7 @@ export function apply(ctx, config) {
 				const batches = chunk(eligibleFeatures, 6).slice(0, MAX_BATCHES);
 				const stateFeatures = batches.flat();
 				let items = replaceStates && !redo.size ? [] : current.items.filter((item) => !redo.has(item.feature_id));
-				const genConcurrency = Math.max(1, Math.min(6, Math.round(Number(body.concurrency) || 4)));
+				const genConcurrency = Math.max(1, Math.min(24, Math.round(Number(body.concurrency) || 4)));
 				await runPool(stateFeatures, genConcurrency, async (feature, index) => {
 					send('phase', { step: index + 1, total: stateFeatures.length, label: `推导状态机 ${index + 1}/${stateFeatures.length}` });
 					const decision = decisions.get(feature.feature_id);
@@ -3346,7 +3898,7 @@ export function apply(ctx, config) {
 					source_facts_digest: digestOf(facts.items),
 					source_bindings_digest: digestOf(bindings.items),
 					diagnostics
-				});
+				}, { expectedVersion: current?.version ?? 0 });
 				const open = await refreshQuestions(projectId).then((document) => document.items.filter((item) => item.status === 'open').length).catch(() => 0);
 				send('questions.updated', { open });
 				const issueCount = items.reduce((sum, item) => sum + (item.issues || []).length, 0);
@@ -3409,7 +3961,8 @@ export function apply(ctx, config) {
 					...item, point_id: 'T-' + String(index + 1).padStart(4, '0'), scenario_refs: [item.scenario_id], review_status: 'candidate'
 				})) : fromContracts ? contractPoints(approved) : replace ? [] : current.items.slice();
 				const pointBindings = frozen?.inputs.bindings || loadBindings(root, projectId);
-				const pointSignalIndex = buildSignalIndex(projectInfo.dir).index;
+				const pointSignalBundle = buildSignalIndex(projectInfo.dir, { enabledSources: enabledProtocolSources() });
+				const pointSignalIndex = pointSignalBundle.index;
 				const resolvedCoverageMode = body.coverage_mode === 'exhaustive' || (!body.coverage_mode && coverageMode() === 'exhaustive') ? 'exhaustive' : 'standard';
 				const resolvedIncludeSingleEntries = body.include_single_entries !== undefined
 					? body.include_single_entries === true
@@ -3449,7 +4002,13 @@ export function apply(ctx, config) {
 						}
 						if (b.kind === 'signal' && !seenS.has(b.subject.name)) {
 							seenS.add(b.subject.name);
-							const meta = pointSignalIndex.get(String(b.subject.name || '').replace(/[\s_-]/g, '').toLowerCase());
+							const exactList = pointSignalBundle.byExact?.get(b.subject.name) || [];
+							const meta = (exactList.length > 1 && b.target?.message_id)
+								? exactList.find((e) => e.message_id === b.target.message_id || e.message === b.target.message)
+								: (exactList.length === 1 ? exactList[0] : (() => {
+									const h = pointSignalIndex.get(String(b.subject.name || '').replace(/[\s_-]/g, '').toLowerCase());
+									return h && !h.ambiguous ? h : null;
+								})());
 							signals.push({
 								name: b.subject.name, message: b.target.message, message_id: b.target.message_id,
 								direction: meta?.transmitter ? directionOf(meta.transmitter) : '',
@@ -3470,7 +4029,7 @@ export function apply(ctx, config) {
 						standardSpec: standardSpecText
 					};
 				};
-				const genConcurrency = Math.max(1, Math.min(6, Math.round(Number(body.concurrency) || 4)));
+				const genConcurrency = Math.max(1, Math.min(24, Math.round(Number(body.concurrency) || 4)));
 				if (!fromContracts && !fromBranches) await runPool(batches, genConcurrency, async (rawBatch, index) => {
 					send('phase', { step: index + 1, total: batches.length, label: `设计测试点 ${index + 1}/${batches.length}` });
 					const batchCl = closedLoopForBatch(rawBatch, closedLoopPlan, facts.items);
@@ -3601,33 +4160,19 @@ export function apply(ctx, config) {
 			if (frozen && points.source_ecsm_digest !== frozen.digest) {
 				throw new Error('请先按当前冻结模型生成并批准测试点');
 			}
-			if (body.auto_approve_selected === true && Array.isArray(body.point_ids) && body.point_ids.length) {
-				let touched = false;
-				const nextPts = points.items.map((pt) => {
-					if (scopedIds?.has(pt.point_id) && pt.review_status !== 'approved') {
-						touched = true;
-						return { ...pt, review_status: 'approved' };
-					}
-					return pt;
-				});
-				if (touched) {
-					const { items: _oldPts, version: ptsVer, updatedAt: _ptsUpd, digest: _ptsDig, ...ptsMeta } = points;
-					const savedPts = await saveArtifact(root, projectId, 'points', { version: ptsVer, items: nextPts, meta: ptsMeta });
-					points.items = savedPts.items;
-					points.version = savedPts.version;
-					points.digest = savedPts.digest;
-					const updatedById = new Map(savedPts.items.map((pt) => [pt.point_id, pt]));
-					inScope = inScope.map((item) => updatedById.get(item.point_id) || item);
-				}
-			}
-			if (frozen && inScope.some((item) => item.review_status !== 'approved')) {
+			// 试跑绝不自动批准或改写正式测试点，也不覆盖正式用例（写入独立候选工件 pilot-cases）。
+			// 无论选中点是否已全部批准，只要请求明确 pilot: true 或旧客户端传 auto_approve_selected: true，一律走隔离试跑。
+			const hasUnapprovedInScope = inScope.some((item) => item.review_status !== 'approved');
+			const isPilotRun = body.pilot === true || body.auto_approve_selected === true;
+			if (frozen && !isPilotRun && hasUnapprovedInScope) {
 				throw new Error('请先按当前冻结模型生成并批准测试点');
 			}
+			const targetCasesKind = isPilotRun ? 'pilot-cases' : 'cases';
 			const facts = frozen?.inputs.facts || await loadArtifact(root, projectId, 'facts');
 			const factIds = new Set(facts.items.map((fact) => fact.fact_id));
 			const pointIds = new Set(points.items.map((point) => point.point_id));
 			const pointMap = new Map(points.items.map((point) => [point.point_id, point]));
-			const current = await loadArtifact(root, projectId, 'cases');
+			const current = await loadArtifact(root, projectId, targetCasesKind);
 			const repair = body.review_repair ? await reviewRepairInput(projectId, 'cases', body.review_repair.object_id, body.review_repair.finding_indexes) : null;
 			if (repair && (body.retry_defective !== true || body.replace === true || body.review_repair.basis !== repair.basis ||
 				!Array.isArray(body.case_ids) || body.case_ids.length !== 1 || body.case_ids[0] !== repair.item.case_id ||
@@ -3635,7 +4180,9 @@ export function apply(ctx, config) {
 				throw new Error('修改范围或基线已变化，请重新预览');
 			}
 			// 重跑默认只补缺口：整轮重生成必须显式要求，only_failed 模式强制不覆盖已完成批次。
-			const replaceCases = body.replace === true && body.only_failed !== true;
+			const onCurrentPoints = current.source_points_digest === digestOf(points.items);
+			const replaceCases = body.replace === true && body.only_failed !== true &&
+				!(persistedJob && body._resume_job && onCurrentPoints);
 			if (!replaceCases && current.items.length && current.source_points_digest && current.source_points_digest !== digestOf(points.items)) {
 				throw new Error('测试点已更新，追加/补跑用例须基于同一版测试点，请先整轮重新生成用例（replace: true）');
 			}
@@ -3658,26 +4205,20 @@ export function apply(ctx, config) {
 					const arr = defectNotes.get(caseId);
 					if (arr.length < 8 && !arr.includes(msg)) arr.push(msg);
 				};
-				for (const item of retained) {
-					const errs = lint([item], ids, fids, pmap).filter((error) => error.severity !== 'warning');
-					if (errs.length) {
+				const retryQuality = evaluateCaseQuality(retained, {
+					allCases: retained,
+					points: points.items,
+					pointById: pmap,
+					factIds: fids,
+					...loadProtocolContext(projectId)
+				});
+				retained.forEach((item, idx) => {
+					const qRes = retryQuality.results[idx];
+					if (qRes.hardDefects.length) {
 						defective.add(item.case_id);
-						for (const e of errs) pushDefectNote(item.case_id, `[${e.code}] ${e.message}`);
+						for (const d of qRes.hardDefects) pushDefectNote(item.case_id, `[${d.code}] ${d.message}`);
 					}
-				}
-				// 报文/字段/方向对不上本版 DBC 也是不合格，不能靠人工事后发现。
-				// 只查项目声明的那份 DBC；没声明协议来源的项目跳过本项，不猜文件。
-				const dbcRelative = declaredSource('dbc');
-				if (hasCapability('protocol') && dbcRelative) {
-					const dbc = parseDbc(path.join(root, 'projects', projectId, dbcRelative));
-					const hard = new Set(['unknown_signal', 'unknown_message', 'ambiguous_message', 'value_out_of_range']);
-					for (const row of auditCases(retained, dbc)) {
-						if (row.field === 'deferred' || !hard.has(row.status)) continue;
-						defective.add(row.case_id);
-						const cands = row.status === 'unknown_signal' && !row.available ? suggestSignals(dbc, row.signal, 3).join('、') : row.available;
-						pushDefectNote(row.case_id, `[DBC:${row.status}] ${row.detail}${cands ? `（合法候选：${cands.slice(0, 120)}）` : '（当前 DBC 确无此信号，请移入 deferred_items 标待通信确认）'}`);
-					}
-				}
+				});
 				// 内容评审退回也是不合格：只看结构错误会把语义退回当成已有产物跳过。
 				const reviews = loadReviews(root, projectId);
 				const reviewByCase = new Map(reviews.items.map((entry) => [entry.case_id, entry]));
@@ -3734,11 +4275,14 @@ export function apply(ctx, config) {
 				if (redo.size) await archiveArtifact(root, projectId, 'cases');
 			}
 			// 旧用例先留着：新候选校验并保存成功后才按点撤下，生成失败时原用例仍可读。
-			const done = new Set(retained.map((item) => item.point_id));
-			for (const pointId of redoPoints) done.delete(pointId);
-			if (variant && !retained.some((item) => caseVariant(item) === caseVariant(variant))) done.delete(variant.point_id);
 			const delayed = outline?.items.length ? new Set((await loadArtifact(root, projectId, 'deferrals')).items
 				.filter((item) => item.outline_digest === outline.digest && item.points_digest === digestOf(points.items)).map((item) => item.point_id)) : new Set();
+			// 按变体级识别未完成测试点（P0-05）：任一变体缺失即纳入 pending，仅重跑缺失变体
+			const pendingVarsBefore = pendingVariants(points, { source_points_digest: digestOf(points.items), items: retained }, digestOf(points.items), delayed);
+			const pendingVarPointIds = new Set(pendingVarsBefore.map((v) => v.point_id));
+			const done = new Set(retained.map((item) => item.point_id).filter((pid) => !pendingVarPointIds.has(pid)));
+			for (const pointId of redoPoints) done.delete(pointId);
+			if (variant && !retained.some((item) => caseVariant(item) === caseVariant(variant))) done.delete(variant.point_id);
 			const pending = points.items.filter((point) => !done.has(point.point_id) && !delayed.has(point.point_id)
 				&& (!scopedIds || scopedIds.has(point.point_id))
 				&& matchesSection(`${point.requirement || ''} ${point.module || ''} ${point.action || ''}`));
@@ -3763,7 +4307,8 @@ export function apply(ctx, config) {
 				return previous && (!role || role === (previous.case_role || 'primary')) ? (previous.image_refs || []).filter((figure) => figure.manual) : [];
 			};
 			let imageWarning = '';
-			const { index: caseSignalIndex } = buildSignalIndex(projectInfo.dir);
+			const caseSignalBundle = buildSignalIndex(projectInfo.dir, { enabledSources: enabledProtocolSources() });
+			const caseSignalIndex = caseSignalBundle.index;
 			const caseFeaturesDoc = frozen?.inputs.features || await loadArtifact(root, projectId, 'features');
 			const uiIndex = loadUiIndex(root, projectId);
 			const uiStatesByNode = new Map();
@@ -3876,6 +4421,17 @@ export function apply(ctx, config) {
 						invalid: signal.invalid || ''
 					});
 				}
+				const aligned = alignObligationsWithSources([point], bindingDoc, caseSignalBundle, {
+					enabledSources: enabledProtocolSources(),
+					sourceVersions: caseSignalBundle.sourceVersions
+				});
+				if (aligned[0] && aligned[0].mode !== 'pure_ui' && Array.isArray(aligned[0].signals)) {
+					for (const sig of aligned[0].signals) {
+						if (sig?.name && !merged.signals.some((s) => s.name === sig.name)) {
+							merged.signals.push(signalDetails(sig.name, { message: sig.message, message_id: sig.message_id, direction: sig.direction }));
+						}
+					}
+				}
 				const dedupe = (list) => [...new Map(list.map((item) => [item.name, item])).values()];
 				return {
 					controls: dedupe(merged.controls),
@@ -3901,7 +4457,7 @@ export function apply(ctx, config) {
 				const release = await acquireLock(root, moduleLockKey(projectId));
 				try {
 					assertWritable(projectId);
-					const latest = await loadArtifact(root, projectId, 'cases');
+					const latest = await loadArtifact(root, projectId, targetCasesKind);
 					if (latest.version !== tracked.version || latest.digest !== tracked.digest) throw new Error('生成期间用例已被修改，请重新生成');
 					if (repair && latest.version === current.version
 						&& (await reviewRepairInput(projectId, 'cases', body.review_repair.object_id, body.review_repair.finding_indexes)).basis !== repair.basis) {
@@ -3911,17 +4467,25 @@ export function apply(ctx, config) {
 					if (outline?.items.length && (await loadArtifact(root, projectId, 'outline')).digest !== outline.digest) throw new Error('测试大纲已变化，请重试');
 					if (await branchOutlineStale(projectId, outline?.items[0])) throw new Error(staleBranchOutlineMessage);
 					if (digestOf((await loadArtifact(root, projectId, 'points')).items) !== digestOf(points.items)) throw new Error('生成期间测试点已变化，请重试');
-					const saved = await saveArtifact(root, projectId, 'cases', { version: tracked.version, items: nextItems, meta: {
-						source_points_digest: digestOf(points.items), source_points_version: points.version, source_ecsm_digest: frozen?.digest || null
-					} });
+					const saved = await commitWithLockGuard({
+						dataRoot: root,
+						lockKey: moduleLockKey(projectId),
+						ownerId: release.ownerId,
+						commit: (lockCheck) => saveArtifact(root, projectId, targetCasesKind, {
+							version: tracked.version,
+							items: nextItems,
+							meta: { source_points_digest: digestOf(points.items), source_points_version: points.version, source_ecsm_digest: frozen?.digest || null, pilot_mode: isPilotRun },
+						}, { lockCheck }),
+					});
 					tracked = saved;
 					return saved;
 				} finally {
 					await release();
 				}
 			};
-			const genConcurrency = Math.max(1, Math.min(6, Math.round(Number(body.concurrency) || 4)));
-			const hardDbcStatuses = new Set(['unknown_message', 'unknown_signal', 'value_out_of_range']);
+			const genConcurrency = Math.max(1, Math.min(24, Math.round(Number(body.concurrency) || 4)));
+			const hardDbcStatuses = HARD_DBC_STATUSES;
+			const batchProtoCtx = hintDbc ? { protocolRequired: true, dbc: hintDbc, dbcError: '' } : { protocolRequired: false, dbc: null, dbcError: '' };
 			const initialUntouched = items.filter((item) => !redo.has(caseVariant(item)));
 			await runPool(batches, genConcurrency, async (batch, index) => {
 				send('phase', { step: index + 1, total: batches.length, label: `展开用例 ${index + 1}/${batches.length}` });
@@ -3980,69 +4544,98 @@ export function apply(ctx, config) {
 					if (parsed && merged.added.length === 0 && merged.dropped.length === 0) {
 						sliceDiags.push({ stage: 'empty_output', point_ids: sliceIds, raw_chars: String(rawText || '').length, parsed_ok: true, keys: Object.keys(parsed || {}).slice(0, 8) });
 					}
-					// Step 3: 批内接入 DBC 硬缺陷即时回炉（unknown_message / unknown_signal / value_out_of_range，跳过 deferred）
-					const dbcRejectsByPoint = new Map();
-					if (hintDbc && merged.added.length > 0) {
-						const tempTagged = merged.added.map((c, idx) => ({ ...c, case_id: c.case_id || `TMP-${idx}` }));
-						const tempToPoint = new Map(tempTagged.map((c) => [c.case_id, c.point_id]));
-						for (const row of auditCases(tempTagged, hintDbc)) {
-							if (row.field === 'deferred' || !hardDbcStatuses.has(row.status)) continue;
-							const pid = tempToPoint.get(row.case_id);
-							if (!pid) continue;
-							if (!dbcRejectsByPoint.has(pid)) dbcRejectsByPoint.set(pid, []);
-							const cands = row.status === 'unknown_signal' && !row.available ? suggestSignals(hintDbc, row.signal, 3).join('、') : row.available;
-							dbcRejectsByPoint.get(pid).push({
-								message: `${row.status}: ${row.detail}${cands ? `（合法候选：${cands.slice(0, 120)}）` : '（当前 DBC 确无此信号，禁止写入 precondition/prepare/steps/expected，请移入 deferred_items 标待通信确认）'}`
-							});
-						}
-						if (dbcRejectsByPoint.size > 0) {
-							merged.added = merged.added.filter((c) => !dbcRejectsByPoint.has(c.point_id));
-							for (const [pid, issues] of dbcRejectsByPoint) {
-								merged.dropped.push({ point_id: pid, reason: 'DBC_HARD_DEFECT', assertion_refs: [], issues });
+					// 共享批内确定性校验（统一质量计算入口 evaluateCaseQuality：DBC 硬缺陷 + lint 硬错误），首次候选与回炉候选复用同一逻辑，按变体隔离归属。
+					const evaluateBatchCandidates = (resultSet, tagPrefix) => {
+						if (!resultSet?.added?.length) return;
+						const tagged = resultSet.added.map((c, idx) => ({
+							...c,
+							candidate_id: c.candidate_id || c.case_id || `${tagPrefix}-B${index + 1}-${idx + 1}`
+						}));
+						const batchQuality = evaluateCaseQuality(tagged, {
+							allCases: [...sliceUntouched, ...tagged],
+							points: writingPoints,
+							pointById: writingPointMap,
+							pointIds: new Set(sliceIds),
+							factIds,
+							...batchProtoCtx
+						});
+						const rejectedVariants = new Set();
+						const rejectReasons = new Map();
+						const recordReject = (cand, reason, msg) => {
+							const vKey = caseVariant(cand);
+							rejectedVariants.add(vKey);
+							if (!rejectReasons.has(vKey)) {
+								rejectReasons.set(vKey, {
+									point_id: cand.point_id,
+									variant_id: cand.case_role || 'primary',
+									variant_key: vKey,
+									candidate_id: cand.candidate_id,
+									reason,
+									issues: []
+								});
 							}
-						}
-					}
-					// Step 3.5: 批内接入 lint 硬错误（severity !== 'warning'）即时回炉
-					if (merged.added.length > 0) {
-						const tempTagged2 = merged.added.map((c, idx) => ({ ...c, case_id: c.case_id || `TMP2-${idx}` }));
-						const tempToPoint2 = new Map(tempTagged2.map((c) => [c.case_id, c.point_id]));
-						const lintRejectsByPoint = new Map();
-						for (const err of lint(tempTagged2, new Set(sliceIds), factIds, writingPointMap)) {
-							if (err.severity === 'warning') continue;
-							const pid = tempToPoint2.get(err.case_id);
-							if (!pid) continue;
-							if (!lintRejectsByPoint.has(pid)) lintRejectsByPoint.set(pid, []);
-							lintRejectsByPoint.get(pid).push({ message: `[${err.code}] ${err.message}` });
-						}
-						if (lintRejectsByPoint.size > 0) {
-							merged.added = merged.added.filter((c) => !lintRejectsByPoint.has(c.point_id));
-							for (const [pid, issues] of lintRejectsByPoint) {
-								merged.dropped.push({ point_id: pid, reason: 'LINT_HARD_DEFECT', assertion_refs: [], issues });
+							rejectReasons.get(vKey).issues.push({ message: msg });
+						};
+						tagged.forEach((cand, idx) => {
+							const qRes = batchQuality.results[idx];
+							for (const defect of qRes.hardDefects) {
+								if (defect.disposition === 'clarify_requirement' || defect.code === 'ALL_ASSERTIONS_DEFERRED') continue;
+								const isDbc = String(defect.code || '').startsWith('DBC_');
+								const existing = rejectReasons.get(caseVariant(cand));
+								const nextReason = isDbc || existing?.reason === 'DBC_HARD_DEFECT' ? 'DBC_HARD_DEFECT' : 'LINT_HARD_DEFECT';
+								recordReject(cand, nextReason, `[${defect.code}] ${defect.message}`);
 							}
+						});
+						if (rejectedVariants.size > 0) {
+							resultSet.added = tagged.filter((c) => !rejectedVariants.has(caseVariant(c)));
+							for (const [, entry] of rejectReasons) {
+								resultSet.dropped.push({
+									point_id: entry.point_id,
+									variant_id: entry.variant_id,
+									variant_key: entry.variant_key,
+									candidate_id: entry.candidate_id,
+									reason: entry.reason,
+									assertion_refs: [],
+									issues: entry.issues
+								});
+							}
+						} else {
+							resultSet.added = tagged;
 						}
-					}
+					};
+					evaluateBatchCandidates(merged, 'TMP');
 					const repairable = new Set(['CAPTURE_NOT_RECORDING', 'TRIGGER_MISSING', 'OBSERVATION_MISSING',
 						'OBSERVATION_OBJECT_MISMATCH', 'OBSERVATION_WRONG_SURFACE', 'EXPECTED_EMPTY',
+						'STEP_NO_PLACE', 'STEP_PLACE_AMBIGUOUS', 'TIMING_NO_ORIGIN', 'ASSERTION_WINDOW_MISMATCH',
+						'NO_OBSERVATION_STEP', 'NO_EXECUTABLE_ASSERTIONS', 'SIGNAL_BINDING_UNRESOLVED',
 						'ASSERTION_COVERAGE_MISSING', 'ASSERTION_FRAME_COUNT_MISMATCH', 'ASSERTION_REF_MISMATCH', 'DBC_HARD_DEFECT', 'LINT_HARD_DEFECT']);
+					const addedVariants = new Set(merged.added.map((item) => caseVariant(item)));
+					const dropVariantKey = (drop) => drop.variant_key || caseVariant({ point_id: drop.point_id, case_role: drop.variant_id || 'primary' });
 					const returned = merged.dropped.filter((drop) => (repairable.has(drop.reason) || drop.issues?.length)
-						&& !merged.added.some((item) => item.point_id === drop.point_id));
+						&& !addedVariants.has(dropVariantKey(drop)));
 					if (returned.length) {
 						const retryIds = new Set(returned.map((drop) => drop.point_id));
+						const retryVariantKeys = new Set(returned.map(dropVariantKey));
 						send('batch.candidate_rejected', { batch: index + 1, attempt: 1, candidates: returned });
 						const retryPoints = writingPoints.filter((point) => retryIds.has(point.point_id));
 						const feedback = returned.map((drop) =>
-							`${drop.point_id} ${drop.reason} ${(drop.assertion_refs || []).join('、')} ${(drop.issues || []).map((issue) => issue.message).join('；')}`);
+							`${drop.point_id}(变体 ${drop.variant_id || 'primary'}) ${drop.reason} ${(drop.assertion_refs || []).join('、')} ${(drop.issues || []).map((issue) => issue.message).join('；')}`);
 						try {
 							const retryInput = casePrompt(retryPoints, projectInfo.name, hints)
-								+ '\n只重新提交本次校验未通过的测试点。修正下列问题：\n' + feedback.join('\n')
-								+ '\n修正提示：若为 OBSERVATION_OBJECT_MISMATCH，请将对应 expected_items[].object 名称一字不差写入其锚定的 observe 步骤的【】内（且每个 observe 步骤仅保留一对【】）；若为 STEP_MULTIPLE_OBJECTS，请拆成多个独立 observe 步骤；若为 EXPECTED_EMPTY，请补全非空的 expected_items（含 object/target/kind/observe），若确有阻断缺口则写入 deferred_items 并写明 unresolved；若为 DBC 硬缺陷（unknown_signal / unknown_message / value_out_of_range），请优先替换为提示中给出的 DBC 合法报文/信号并确保赋值不超位宽，若 DBC 确无对应信号请勿写入可执行字段，改移入 deferred_items 标待确认；若为 LINT_HARD_DEFECT，请按错误码修正（STEP_NO_PLACE 补齐执行/观察位置；BASELINE_NO_MESSAGE 补齐报文或移入 deferred_items；STEP_UNNAMED_SIGNAL 点名具体信号或报文；ASSERTION_COMPOUND_OBJECT 拆成独立判据；PASSIVE_READBACK_AS_TRIGGER 改关联真实触发步骤；STEP_NOT_OBSERVATION 将纯等待/操作改为 role: action）。'
+								+ '\n只重新提交本次校验未通过的测试点及对应变体。修正下列问题：\n' + feedback.join('\n')
+								+ '\n修正提示：若为 ASSERTION_TARGET_CONFLICT，请将 expected_items[].target 严格改为与测试点来源义务一字不差的原目标文本（删除擅自添加的“显示为”前缀或末尾括号补充说明）；若为 ASSERTION_WINDOW_MISMATCH，请将 delay_s / 时间窗口严格改为与测试点来源义务一致的数值与单位；若为 STEP_NO_PLACE 或 STEP_PLACE_AMBIGUOUS，请在每条（含跳转/切换后）步骤开头明确写出具体页面、界面、窗口、物理接口或设备名称；若为 TRIGGER_MISSING，请先补写一条 role 为 action 的具体触发或进入界面步骤，并将该步骤的 key 填入对应 expected_items[].trigger（ui_immediate / ui_feedback / can_* 非只读类型严禁将 trigger 留空）；若为 TIMING_NO_ORIGIN，请补充原文规定的计时起点 since 或移除原文未要求的时限；若为 OBSERVATION_OBJECT_MISMATCH，请将对应 expected_items[].object 名称一字不差写入其锚定的 observe 步骤的【】内（且每个 observe 步骤仅保留一对【】）；若为 STEP_MULTIPLE_OBJECTS，请拆成多个独立 observe 步骤；若为 EXPECTED_EMPTY，请补全非空的 expected_items（含 object/target/kind/observe），若确有阻断缺口则写入 deferred_items 并写明 unresolved；若为 DBC 硬缺陷（unknown_signal / unknown_message / ambiguous_message / value_out_of_range），请优先替换为提示中给出的 DBC 合法报文/信号并确保赋值不超位宽，若 DBC 确无对应信号或存在歧义请勿写入可执行字段，改移入 deferred_items 标待确认；若为 LINT_HARD_DEFECT，请按错误码修正（STEP_NO_PLACE 补齐执行/观察位置；BASELINE_NO_MESSAGE 补齐报文或移入 deferred_items；STEP_UNNAMED_SIGNAL 点名具体信号或报文；ASSERTION_COMPOUND_OBJECT 拆成独立判据；ASSERTION_TARGET_CONFLICT 恢复原目标文本；PASSIVE_READBACK_AS_TRIGGER 改关联真实触发步骤；STEP_NOT_OBSERVATION 将纯等待/操作改为 role: action）。'
+								+ '；若为 DOC_REVIEW_CASE，请删除读取文档/功能清单/修订记录步骤，改为车机界面/总线的运行态验证；若为 EXPECTED_VAGUE，请把“根据…调节/正常显示”改写为原文明确的具体数值、百分比、报文取值或状态词。'
 								+ (environment ? '\n本轮环境可观察范围：' + environment : '');
 							const retryVisuals = Object.fromEntries([...retryIds].map((id) => [id, visualsByPoint[id]]));
 							const repair = parseJson(await collectCase(model, projectId, instructions + retryInput, retryVisuals, emitImageWarning));
 							const retried = mergeCasesDetailed([...sliceUntouched, ...merged.added], repair, retryIds, writingPointMap);
+							// 仅保留本次实际请求回炉的变体（含 redo 指定的变体），防止回炉意外引入未请求路径
+							const allowedRetryVariants = new Set([...retryVariantKeys, ...redo.keys()]);
+							retried.added = retried.added.filter((cand) => allowedRetryVariants.has(caseVariant(cand)));
+							evaluateBatchCandidates(retried, 'RETRY');
 							merged.added.push(...retried.added);
-							const recovered = new Set(retried.added.map((item) => item.point_id));
-							merged.dropped = merged.dropped.filter((drop) => !recovered.has(drop.point_id)).concat(retried.dropped);
+							const recoveredVariants = new Set(retried.added.map((item) => caseVariant(item)));
+							merged.dropped = merged.dropped.filter((drop) => !recoveredVariants.has(dropVariantKey(drop))).concat(retried.dropped);
 						} catch (error) {
 							send('batch.repair_failed', { batch: index + 1, point_ids: [...retryIds], error: error.message });
 						}
@@ -4095,6 +4688,7 @@ export function apply(ctx, config) {
 				}
 			}, {
 				shouldStop: () => aborted || Boolean(stopped) || isRunPaused(),
+				unordered: true,
 				onResult: async ({ batchPoints, rawAdded, rawDrops, hints, visualsByPoint, diagnostics = [], error }, index) => {
 					if (stopped) return;
 					if (isRunPaused()) {
@@ -4125,7 +4719,8 @@ export function apply(ctx, config) {
 						rawAdded
 							.map(normalizeCaseStructure)
 							.map((c) => enrichPrepareFeedbackReadback(c, pointMap.get(c.point_id), hints[c.point_id]?.feedbackAttribution, defaultSurface(), bindingDoc)),
-						bindingDoc
+						bindingDoc,
+						caseSignalBundle
 					);
 					for (const item of added) {
 						const point = pointMap.get(item.point_id);
@@ -4219,7 +4814,26 @@ export function apply(ctx, config) {
 				const refs = point?.fact_refs || [];
 				item.feature_id = refs.map((ref) => factFeatures.get(ref)).find(Boolean) || '';
 			}
-			if (fresh.size) decorateCases(items.filter((item) => fresh.has(item.case_id)), loadBindings(root, projectId));
+			if (fresh.size) decorateCases(items.filter((item) => fresh.has(item.case_id)), loadBindings(root, projectId), caseSignalBundle);
+			// 落盘前按测试点+角色+变体+归一化标题+步骤+预期去重，保留 lint 错误最少的一条，避免跨分支误合并。
+			const normCaseKey = (c) => JSON.stringify([
+				String(c.point_id || ''),
+				String(c.case_role || 'primary'),
+				String(c.variant_action || ''),
+				String(c.title || '').normalize('NFKC').replace(/\s+/g, '').toLowerCase(),
+				(c.steps || []).map((s) => String(s).normalize('NFKC').replace(/\s+/g, '').toLowerCase()),
+				String(c.expected || '').normalize('NFKC').replace(/\s+/g, '').toLowerCase()
+			]);
+			const dedupedCases = new Map();
+			for (const item of items) {
+				const k = normCaseKey(item);
+				const prev = dedupedCases.get(k);
+				if (!prev) { dedupedCases.set(k, item); continue; }
+				const prevErrs = lint([prev], pointIds, factIds, pointMap).filter((e) => e.severity !== 'warning').length;
+				const curErrs = lint([item], pointIds, factIds, pointMap).filter((e) => e.severity !== 'warning').length;
+				if (curErrs < prevErrs) dedupedCases.set(k, item);
+			}
+			items = [...dedupedCases.values()];
 			const errors = lint(items, pointIds, factIds, pointMap);
 			if (droppedTotal > 0) send('dropped', { total: droppedTotal, reasons: droppedReasons });
 			const serious = errors.filter((error) => error.severity !== 'warning');
@@ -4228,15 +4842,17 @@ export function apply(ctx, config) {
 			if (digestOf(items) !== digestOf(tracked.items)) saved = await persist(items);
 			const openQuestions = await refreshQuestions(projectId).then((document) => document.items.filter((item) => item.status === 'open').length).catch(() => 0);
 			send('questions.updated', { open: openQuestions });
-			const linked = await refreshUiLinks(projectId, { figures: true, caseIds: fresh }).catch(() => null);
+			const linked = isPilotRun ? null : await refreshUiLinks(projectId, { figures: true, caseIds: fresh }).catch(() => null);
 			const producedPointIds = new Set(items.map((item) => item.point_id));
 			const droppedDetails = [...droppedDetailsByPoint.values()].filter((entry) => !producedPointIds.has(entry.point_id));
-			const pendingIds = pendingPoints(points, saved, digestOf(points.items), delayed);
-			finishRun(root, projectId, run, { pendingIds, stopped, droppedDetails });
-			send('run.end', { kind: 'cases', count: items.length, version: linked?.casesVersion || saved.version, dropped: droppedTotal, dropped_details: droppedDetails, missing: pendingIds.length,
+			const pendingVars = pendingVariants(points, saved, digestOf(points.items), delayed);
+			const pendingIds = [...new Set(pendingVars.map((v) => v.point_id))];
+			const finishedRun = finishRun(root, projectId, run, { pendingIds, pendingVariants: pendingVars, stopped, droppedDetails });
+			send('run.end', { kind: 'cases', pilot_mode: isPilotRun, count: items.length, version: linked?.casesVersion || saved.version, dropped: droppedTotal, dropped_details: droppedDetails, missing: pendingVars.length,
+				status: finishedRun.status,
 				pilot: Boolean(maxBatchesOpt), remaining_batches: Math.max(0, allBatches.length - batches.length),
 				run_id: run.run_id, baseline_digest: run.baseline_digest,
-				completed_ids: [...new Set(run.completed_ids)], failed_ids: [...new Set([...run.failed_ids, ...failedPoints.map((entry) => entry.point_id)])], pending_ids: pendingIds,
+				completed_ids: [...new Set(run.completed_ids)], failed_ids: [...new Set([...run.failed_ids, ...failedPoints.map((entry) => entry.point_id)])], pending_ids: pendingIds, pending_variants: pendingVars,
 				failures: failedPoints, stopped,
 				missingImages: items.filter((item) => !item.image_refs?.length).length,
 				missingInterfaceImages: items.filter((item) => caseGaps(projectId, item).length).length, imageWarning });
@@ -4274,12 +4890,48 @@ export function apply(ctx, config) {
 			const parents = (item.contract_refs || point?.contract_refs || []).map((id) => contractsById.get(id)).filter(Boolean);
 			const facts = [...new Set([...(item.fact_refs || []), ...(point?.fact_refs || []), ...parents.flatMap((row) => row.fact_refs || [])])]
 				.map((id) => factsById.get(id)).filter(Boolean);
-			const refs = [...new Set(facts.flatMap((fact) => fact.evidence_refs || []))];
-			for (const ref of [item.source?.evidence_id, point?.source?.evidence_id, ...(item.evidence_refs || [])]) {
-				if (ref && !refs.includes(ref)) refs.push(ref);
+			// 优先保留直接引用的证据，再补充间接事实引用，避免长证据列表把直接证据挤出前 8 条。
+			const directRefs = [];
+			const addDirect = (ref) => { if (ref && !directRefs.includes(ref)) directRefs.push(ref); };
+			addDirect(item.source?.evidence_id);
+			addDirect(point?.source?.evidence_id);
+			for (const ref of item.evidence_refs || []) addDirect(ref);
+			for (const entry of item.expected_items || []) {
+				const m = /^(E-\d+)/.exec(String(entry.evidence_ref || '').trim());
+				if (m) addDirect(m[1]);
 			}
-			const sources = refs.map((id) => evidenceById.get(id)).filter(Boolean).slice(0, 8)
-				.map(({ id, source, location, text }) => ({ id, source, location, text: String(text || '').slice(0, 1200) }));
+			const indirectRefs = [...new Set(facts.flatMap((fact) => fact.evidence_refs || []))].filter((id) => !directRefs.includes(id));
+			const refs = [...directRefs, ...indirectRefs.slice(0, 8)].slice(0, 16);
+			// 对超长单条证据（>1200 字），优先围绕当前判据/标题关键词提取有界上下文窗口，而非盲目只截前 1200 字。
+			const anchorHints = [
+				item.source?.quote,
+				point?.source?.quote,
+				item.title,
+				...(item.expected_items || []).map((e) => e.object),
+				...(item.expected_items || []).map((e) => e.target)
+			].map((s) => String(s || '').trim()).filter((s) => s.length >= 2).slice(0, 8);
+			const buildBoundedText = (fullText) => {
+				const raw = String(fullText || '');
+				if (raw.length <= 1600) return { text: raw, excerpt: false, total_chars: raw.length };
+				let hitPos = -1;
+				for (const kw of anchorHints) {
+					const pos = raw.indexOf(kw.slice(0, 24));
+					if (pos >= 0) { hitPos = pos; break; }
+				}
+				if (hitPos < 0) return { text: raw.slice(0, 1600), excerpt: true, total_chars: raw.length };
+				const start = Math.max(0, hitPos - 600);
+				const end = Math.min(raw.length, hitPos + 1000);
+				return {
+					text: (start > 0 ? '…' : '') + raw.slice(start, end) + (end < raw.length ? '…' : ''),
+					excerpt: true,
+					total_chars: raw.length
+				};
+			};
+			const sources = refs.map((id) => evidenceById.get(id)).filter(Boolean)
+				.map(({ id, source, location, text, sha256 }) => {
+					const bounded = buildBoundedText(text);
+					return { id, source, location, sha256: sha256 || digestOf(text), text: bounded.text, excerpt: bounded.excerpt, total_chars: bounded.total_chars };
+				});
 			const figures = (item.image_refs || []).map(({ node_id, role, revision, step_id, expected_id, name, sha256, state }) =>
 				({ node_id, role, revision, step_id, expected_id, name, sha256, state }));
 			const itemText = JSON.stringify(item);
@@ -4297,11 +4949,11 @@ export function apply(ctx, config) {
 					valueDesc: b.target.valueDesc || ''
 				}));
 			return { point, requirements: parents, original: item.source || point?.source, sources, signal_bindings, deferred: item.deferred_items,
-				missing_sources: refs.filter((id) => !evidenceById.has(id)), figures };
+				missing_sources: refs.filter((id) => !evidenceById.has(id)), figures, allowed_refs: refs };
 		};
 		const sourceBasis = digestOf([evidence.items, facts.items, stage === 'contracts' ? [] : contracts.items,
 			stage === 'cases' ? points.items : [], stage === 'cases' ? objects.map((item) => contextFor(item).figures) : []]);
-		return { document, objects, key, contextFor, sourceBasis,
+		return { document, objects, key, contextFor, evidenceById, sourceBasis,
 			baseline: stage === 'cases' ? casesContentBaseline(document) : document.digest };
 	};
 
@@ -4369,7 +5021,7 @@ export function apply(ctx, config) {
 		});
 		try {
 			const inputs = await reviewInputs(body.project, stage);
-			const { document, objects, key, contextFor, sourceBasis, baseline } = inputs;
+			const { document, objects, key, contextFor, evidenceById, sourceBasis, baseline } = inputs;
 			const requested = body.object_ids ?? body.case_ids;
 			if (requested !== undefined && (!Array.isArray(requested) || !requested.length || requested.some((id) => typeof id !== 'string'))) {
 				throw new Error('请选择需要审查的条目');
@@ -4402,7 +5054,8 @@ export function apply(ctx, config) {
 			const skillVersion = skillDigests()[STAGE_SKILLS.review];
 			const reviewConfig = reviewConfigKey({
 				reviewer, pageSize, skill: skillVersion?.sha256,
-				provider: model.provider, model: model.model, prompt: skeleton, params: reviewParams, evidence: sourceBasis
+				provider: model.provider, model: model.model, prompt: skeleton, params: reviewParams, evidence: sourceBasis,
+				stage, qualityRuleVersion: QUALITY_RULE_VERSION
 			});
 			const cached = loadReviewPages(root, body.project, stage);
 			const reusable = cached.baseline === baseline && cached.config === reviewConfig ? cached.pages : {};
@@ -4427,11 +5080,16 @@ export function apply(ctx, config) {
 					: await collect(model, promptFor(page), reviewTokens);
 				const rows = validateReceipts(parseJson(rawText), ids);
 				for (const row of rows) {
-					const sources = contextFor(page.find((item) => item[key] === row.case_id)).sources;
+					const ctxItem = contextFor(page.find((item) => item[key] === row.case_id));
+					const allowedSet = new Set(ctxItem.allowed_refs || []);
+					const normWs = (s) => String(s || '').replace(/\s+/g, ' ').trim();
 					for (const finding of row.findings) {
 						if (!finding.evidence_ref && !finding.quote) continue;
-						const source = sources.find((entry) => entry.id === finding.evidence_ref);
-						if (!source || !finding.quote?.trim() || !source.text.includes(finding.quote)) {
+						// 逐字引文校验回读对应版本的完整原文（并支持空白规范化），同时严格校验 evidence_ref 属于该条目关联来源。
+						const fullSource = allowedSet.has(finding.evidence_ref) ? evidenceById.get(finding.evidence_ref) : null;
+						const quoteNorm = normWs(finding.quote);
+						const sourceNorm = fullSource ? normWs(fullSource.text) : '';
+						if (!fullSource || !quoteNorm || !sourceNorm.includes(quoteNorm)) {
 							delete finding.evidence_ref;
 							delete finding.quote;
 							finding.code = 'EVIDENCE_REQUIRED';
@@ -4606,7 +5264,7 @@ export function apply(ctx, config) {
 			res[activityResult] = record;
 		}
 		const PROJECT_WRITES = new Set(['evidence.build', 'sources.save', 'ui.build']);
-		const WRITES = new Set(['artifact.update', 'artifact.delete', 'artifact.clear', 'artifact.approve', 'artifact.reject', 'artifact.regenerate', 'review.humanSignoff', 'binding.suggest', 'binding.confirm', 'binding.manual', 'binding.reject', 'evidence.build', 'package.freeze', 'package.fork', 'features.attach', 'cases.decorate', 'cases.images', 'ecsm.freeze', 'ecsm.export', 'questions.answer', 'ecsm.repair', 'contracts.save', 'sources.save', 'outline.save', 'outline.approve', 'outline.apply', 'deferral.save', 'conflict.save', 'cases.reviewApply', 'cases.reviewImport', 'branches.save', 'tkr.select', 'ui.build', 'ui.links.derive', 'ui.link.save', 'ui.propagate', 'ui.figures']);
+		const WRITES = new Set(['artifact.update', 'artifact.delete', 'artifact.clear', 'artifact.approve', 'artifact.reject', 'artifact.regenerate', 'artifact.stamp', 'points.approveAll', 'contracts.approveAll', 'review.humanSignoff', 'review.equivalence', 'binding.suggest', 'binding.confirm', 'binding.manual', 'binding.reject', 'evidence.build', 'package.freeze', 'package.fork', 'features.attach', 'cases.decorate', 'cases.images', 'ecsm.freeze', 'ecsm.export', 'questions.answer', 'ecsm.repair', 'contracts.save', 'sources.save', 'outline.save', 'outline.approve', 'outline.apply', 'deferral.save', 'conflict.save', 'cases.reviewApply', 'cases.reviewImport', 'branches.save', 'tkr.select', 'ui.build', 'ui.links.derive', 'ui.link.save', 'ui.propagate', 'ui.figures']);
 		try {
 			if (WRITES.has(body.action) && typeof body.project === 'string') {
 				const lockKey = PROJECT_WRITES.has(body.action) ? body.project : moduleLockKey(body.project);
@@ -4732,6 +5390,7 @@ export function apply(ctx, config) {
 					const roots = sourceRoots(config).map((item) => ({ dir: item.dir, readonly: item.readonly }));
 					const oauthFile = path.join(root, 'pixso-oauth.json');
 					const resolvedModel = await resolveModel(ctx, config).catch(() => null);
+					const pixsoSetting = readPixsoMcpSetting();
 					sendJson(res, 200, { ok: true, state: {
 						dataDir: root,
 						provider: resolvedModel?.provider || config?.provider || '',
@@ -4739,11 +5398,34 @@ export function apply(ctx, config) {
 						sourceRoots: roots,
 						projects: projects.length,
 						pixso: {
-							mcpUrl: config?.pixsoMcpUrl || '',
+							mcpUrl: pixsoSetting.url,
+							mcpSource: pixsoSetting.source,
+							defaultMcpUrl: DEFAULT_URL,
 							hasToken: Boolean(config?.pixsoToken),
 							oauthStored: fsSync.existsSync(oauthFile)
 						}
 					} });
+					return;
+				}
+				case 'settings.pixsoMcp': {
+					const raw = typeof body.url === 'string' ? body.url.trim() : '';
+					if (!raw) {
+						await fs.rm(pixsoMcpFile, { force: true });
+					} else {
+						let parsed;
+						try {
+							parsed = new URL(raw);
+						} catch {
+							throw new Error('请输入合法的 Pixso MCP 地址，例如 http://127.0.0.1:3667/mcp');
+						}
+						if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+							throw new Error('Pixso MCP 地址仅支持 http:// 或 https://');
+						}
+						await fs.mkdir(path.dirname(pixsoMcpFile), { recursive: true });
+						await fs.writeFile(pixsoMcpFile, JSON.stringify({ url: raw, updatedAt: new Date().toISOString() }, null, 2), 'utf8');
+					}
+					const nextSetting = readPixsoMcpSetting();
+					sendJson(res, 200, { ok: true, state: { url: nextSetting.url, source: nextSetting.source, defaultUrl: DEFAULT_URL } });
 					return;
 				}
 				case 'state': {
@@ -5214,6 +5896,28 @@ export function apply(ctx, config) {
 					sendJson(res, 200, { ok: true, state: { version: saved.version, count: doc.items.length } });
 					return;
 				}
+				case 'points.approveAll': {
+					assertWritable(body.project);
+					const doc = await loadArtifact(root, body.project, 'points');
+					const now = new Date().toISOString();
+					let approved = 0;
+					let skipped = 0;
+					const nextItems = doc.items.map((item) => {
+						if (item.classification && item.classification !== 'required') {
+							skipped += 1;
+							return item;
+						}
+						if (item.review_status === 'approved') return item;
+						approved += 1;
+						return { ...item, review_status: 'approved', reviewed_at: now };
+					});
+					if (approved > 0) {
+						const { items: _oldItems, version, updatedAt: _oldUpd, digest: _oldDig, ...meta } = doc;
+						await saveArtifact(root, body.project, 'points', { version, items: nextItems, meta });
+					}
+					sendJson(res, 200, { ok: true, state: { approved, skipped, total: doc.items.length } });
+					return;
+				}
 				case 'artifact.approve':
 				case 'artifact.reject': {
 					assertWritable(body.project);
@@ -5237,29 +5941,51 @@ export function apply(ctx, config) {
 						const points = await loadArtifact(root, body.project, 'points');
 						const facts = await loadArtifact(root, body.project, 'facts');
 						const pointById = new Map(points.items.map((entry) => [entry.point_id, entry]));
-						const errors = lint([target], new Set(points.items.map((entry) => entry.point_id)), new Set(facts.items.map((entry) => entry.fact_id)), pointById)
-							.map((entry) => ({ ...entry, at: `cases[${id}]` }));
+						const factIds = new Set(facts.items.map((entry) => entry.fact_id));
+						const proto = loadProtocolContext(body.project);
 						let reviews = loadReviews(root, body.project);
+						const existingReviews = reviews;
+						let proposedEntry = null;
+						// 先在内存中构造拟签收回执，经统一质量门禁校验全部通过后再落盘，禁止失败后残留脏通过回执。
+						let effectiveReviews = reviews;
 						if (body.human_signoff === true) {
-							const blockingLint = errors.filter((e) => e.severity !== 'warning');
-							const pt = pointById.get(target.point_id);
-							if (blockingLint.length === 0 && pt && pt.review_status === 'approved') {
-								const reviewerName = String(body.reviewer || '测试工程师').trim() || '测试工程师';
-								reviews = recordReviews(root, body.project, [{
-									case_id: id,
-									variant_id: caseVariant(target),
-									case_digest: caseDigest(target),
-									review_kind: 'content',
-									conclusion: '通过',
-									reviewer: reviewerName,
-									basis: String(body.comment || '在线人工单条裁决通过').trim()
-								}]);
-							}
+							const reviewerName = String(body.reviewer || '测试工程师').trim() || '测试工程师';
+							proposedEntry = {
+								case_id: id,
+								variant_id: caseVariant(target),
+								case_digest: caseDigest(target),
+								review_kind: 'content',
+								conclusion: '通过',
+								reviewer: reviewerName,
+								basis: String(body.comment || '在线人工单条裁决通过').trim()
+							};
+							effectiveReviews = {
+								...existingReviews,
+								items: [...(existingReviews.items || []).filter((e) => e.case_id !== id), proposedEntry]
+							};
 						}
-						const gate = approvalGate(target, { reviews, errors, point: pointById.get(target.point_id), points, cases: doc });
-						if (!gate.ok) {
-							sendJson(res, 409, { ok: false, error: '用例不能批准：' + gate.reasons.join('；'), state: { case_id: id, reasons: gate.reasons, lint_passed: gate.lint_passed, case_digest: gate.case_digest } });
+						const q = evaluateCaseQuality([target], {
+							allCases: doc.items,
+							points: points.items,
+							pointById,
+							factIds,
+							reviews: effectiveReviews,
+							casesDoc: doc,
+							...proto
+						});
+						const qRes = q.results[0];
+						const gate = qRes.gate;
+						const reasons = [...gate.reasons];
+						if (q.systemDefects.length) reasons.push(...q.systemDefects.map((d) => d.message));
+						if (qRes.allDeferred) reasons.push('本例全部判据处于待确认/延期状态，不能正式批准');
+						if (qRes.hasHumanReview) reasons.push('存在需要人工复核的定位疑义，请先完成人工复核');
+						if (!qRes.approvalEligible || reasons.length) {
+							const uniqueReasons = [...new Set(reasons)];
+							sendJson(res, 409, { ok: false, error: '用例不能批准：' + uniqueReasons.join('；'), state: { case_id: id, reasons: uniqueReasons, lint_passed: gate.lint_passed, case_digest: gate.case_digest } });
 							return;
+						}
+						if (proposedEntry) {
+							reviews = recordReviews(root, body.project, [proposedEntry]);
 						}
 						target.review_digest = gate.case_digest;
 						target.review_kind = reviews.items.find((entry) => entry.case_id === id)?.review_kind || 'content';
@@ -5268,6 +5994,91 @@ export function apply(ctx, config) {
 					const { items, version, updatedAt, digest, ...meta } = doc;
 					const saved = await saveArtifact(root, body.project, kind, { version, items, meta });
 					sendJson(res, 200, { ok: true, state: { item, version: saved.version } });
+					return;
+				}
+				case 'review.equivalence': {
+					assertWritable(body.project);
+					const payload = body.decision && typeof body.decision === 'object' ? { ...body.decision } : { ...body };
+					if (payload.decided_by !== undefined && String(payload.decided_by).trim() !== '' && String(payload.decided_by).trim() !== 'human') {
+						throw new Error(`严禁非人工身份签发等价裁决：decided_by=${payload.decided_by}`);
+					}
+					const reqObligationId = String(payload.obligation_id || '').trim();
+					if (!reqObligationId) throw new Error('人工等价裁决缺少必填字段：obligation_id');
+					// 绑定服务端真实持久化的测试点义务与用例判据，禁止录入不存在于当前业务的虚假目标或版本
+					const [ptsDoc, olDoc, casesDoc] = await Promise.all([
+						loadArtifact(root, body.project, 'points'),
+						loadArtifact(root, body.project, 'outline'),
+						loadArtifact(root, body.project, 'cases')
+					]);
+					let srcOb = null;
+					let srcPoint = null;
+					for (const p of ptsDoc.items || []) {
+						for (const e of p.expected_items || []) {
+							if (e.obligation_id === reqObligationId || e.id === reqObligationId) {
+								srcOb = e;
+								srcPoint = p;
+								break;
+							}
+						}
+						if (srcOb) break;
+					}
+					if (!srcOb) {
+						for (const sc of olDoc.items?.[0]?.items || []) {
+							for (const e of sc.expected_items || []) {
+								if (e.obligation_id === reqObligationId || e.id === reqObligationId) {
+									srcOb = e;
+									break;
+								}
+							}
+							if (srcOb) break;
+						}
+					}
+					if (!srcOb) {
+						throw new Error(`义务ID不存在于当前测试点或大纲中：${reqObligationId}`);
+					}
+					const realExpectedTarget = String(srcOb.target || '').trim();
+					if (realExpectedTarget && String(payload.expected_target || '').trim() !== realExpectedTarget) {
+						throw new Error(`expected_target 与服务端真实来源义务不一致：期望「${realExpectedTarget}」，收到「${payload.expected_target || ''}」`);
+					}
+					const realEvidenceVersion = String(srcOb.evidence_version || srcPoint?.source?.version || '').trim();
+					if (realEvidenceVersion && String(payload.evidence_version || '').trim() !== realEvidenceVersion) {
+						throw new Error(`evidence_version 与服务端当前来源版本不一致：期望「${realEvidenceVersion}」，收到「${payload.evidence_version || ''}」`);
+					}
+					const reqActualTarget = String(payload.actual_target || '').trim();
+					const reqCaseId = String(payload.case_id || '').trim();
+					const candidateCases = reqCaseId
+						? (casesDoc.items || []).filter((c) => c.case_id === reqCaseId)
+						: (casesDoc.items || []);
+					const matchedCaseAssertion = candidateCases.flatMap((c) => c.expected_items || []).find((e) => {
+						const refMatch = e.obligation_id === reqObligationId
+							|| e.assertion_ref === reqObligationId
+							|| (srcOb.id && e.assertion_ref === srcOb.id)
+							|| (srcOb.obligation_id && e.obligation_id === srcOb.obligation_id);
+						return refMatch && String(e.target || '').trim() === reqActualTarget;
+					});
+					if (!matchedCaseAssertion) {
+						throw new Error(`actual_target「${reqActualTarget}」未匹配到当前项目用例中对应义务 ${reqObligationId} 的真实判据`);
+					}
+					const realObject = String(matchedCaseAssertion.object || srcOb.object || '').trim();
+					if (payload.object && String(payload.object).trim() !== realObject) {
+						throw new Error(`object 与服务端真实判据不一致：期望「${realObject}」，收到「${payload.object}」`);
+					}
+					const realKind = String(matchedCaseAssertion.kind || srcOb.kind || '').trim();
+					if (payload.kind && String(payload.kind).trim() !== realKind) {
+						throw new Error(`kind 与服务端真实判据不一致：期望「${realKind}」，收到「${payload.kind}」`);
+					}
+					payload.expected_target = realExpectedTarget || String(payload.expected_target || '').trim();
+					payload.actual_target = String(matchedCaseAssertion.target || reqActualTarget).trim();
+					payload.evidence_version = realEvidenceVersion || String(payload.evidence_version || '').trim();
+					payload.object = realObject;
+					payload.kind = realKind;
+					payload.delay_s = matchedCaseAssertion.delay_s ?? srcOb.delay_s ?? payload.delay_s ?? '';
+					payload.since = matchedCaseAssertion.since || srcOb.since || payload.since || '';
+					payload.signal = matchedCaseAssertion.signal || srcOb.signal || payload.signal || '';
+					payload.direction = matchedCaseAssertion.direction || srcOb.direction || payload.direction || '';
+					payload.decided_by = 'human';
+					const saved = recordEquivalenceDecision(root, body.project, payload);
+					sendJson(res, 200, { ok: true, state: { version: saved.version, count: saved.equivalence_decisions.length, equivalence_decisions: saved.equivalence_decisions } });
 					return;
 				}
 				case 'review.humanSignoff': {
@@ -5373,30 +6184,29 @@ export function apply(ctx, config) {
 						loadArtifact(root, body.project, 'facts'),
 						loadArtifact(root, body.project, 'agent-review-cases')
 					]);
-					const pointIds = new Set(points.items.map((p) => p.point_id));
 					const factIds = new Set(facts.items.map((f) => f.fact_id));
 					const pointById = new Map(points.items.map((p) => [p.point_id, p]));
-					const lintErrorsByCase = new Map();
-					for (const item of doc.items) {
-						const errs = lint([item], pointIds, factIds, pointById).filter((e) => e.severity !== 'warning');
-						if (errs.length) lintErrorsByCase.set(item.case_id, errs);
-					}
 					let reviews = loadReviews(root, body.project);
-					const bindings = loadBindings(root, body.project);
+					const proto = loadProtocolContext(body.project);
+					const quality = evaluateCaseQuality(doc.items, {
+						allCases: doc.items,
+						points: points.items,
+						pointById,
+						factIds,
+						reviews,
+						casesDoc: doc,
+						...proto
+					});
+					const lintErrorsByCase = new Map();
 					const dbcErrorsByCase = new Map();
-					const dbcRelTriage = declaredSource('dbc');
-					if (hasCapability('protocol') && dbcRelTriage) {
-						const dbcPathTriage = path.join(root, 'projects', body.project, dbcRelTriage);
-						if (fsSync.existsSync(dbcPathTriage)) {
-							const hardDbc = new Set(['unknown_signal', 'unknown_message', 'ambiguous_message', 'value_out_of_range']);
-							for (const row of auditCases(doc.items, parseDbc(dbcPathTriage))) {
-								if (row.field === 'deferred' || !hardDbc.has(row.status)) continue;
-								if (!dbcErrorsByCase.has(row.case_id)) dbcErrorsByCase.set(row.case_id, []);
-								const list = dbcErrorsByCase.get(row.case_id);
-								if (list.length < 4) list.push(`${row.status}: ${row.detail}`);
-							}
-						}
-					}
+					doc.items.forEach((item, idx) => {
+						const qRes = quality.results[idx];
+						const nonDbcHard = qRes.hardDefects.filter((d) => !String(d.code || '').startsWith('DBC_'));
+						const dbcHard = qRes.hardDefects.filter((d) => String(d.code || '').startsWith('DBC_'));
+						if (nonDbcHard.length) lintErrorsByCase.set(item.case_id, nonDbcHard);
+						if (dbcHard.length) dbcErrorsByCase.set(item.case_id, dbcHard);
+					});
+					const bindings = loadBindings(root, body.project);
 					const mutRes = auditMutationSensitivity(doc.items);
 					const mutationWarningsByCase = new Map(Object.entries(mutRes.byCase || {}).filter(([, v]) => v?.weak));
 					const triage = classifyApprovalBuckets('cases', doc.items, { reviews, agentReview, pointById, lintErrorsByCase, bindings, dbcErrorsByCase, mutationWarningsByCase });
@@ -5410,7 +6220,7 @@ export function apply(ctx, config) {
 						const t = triage.byId[id];
 						if (scope === 'green_only' && t?.bucket !== 'green') continue;
 						if (scope === 'green_and_p0_passed' && !(t?.bucket === 'green' || (t?.bucket === 'yellow' && t?.p0 && t?.modelPassed && !(item.deferred_items || []).length))) continue;
-						// 批量签收绝不放行红灯阻塞项（结构错误 / 来源点未批 / AI审查打回）
+						// 批量签收绝不放行红灯阻塞项（结构错误 / DBC 错误 / 来源点未批 / AI审查打回）
 						if (t?.bucket === 'red') {
 							blocked.push({ id, error: '红灯项禁止签收：' + t.reasons.join('；'), reasons: t.reasons });
 							continue;
@@ -5422,7 +6232,7 @@ export function apply(ctx, config) {
 							: scope === 'green_and_p0_passed' ? '绿灯池及已过审 P0 一键人工签收'
 							: scope === 'feature_group' ? '按功能组人工抽检签收'
 							: '在线人工裁决通过');
-						reviews = recordReviews(root, body.project, candidates.map((item) => ({
+						const proposedMap = new Map(candidates.map((item) => [item.case_id, {
 							case_id: item.case_id,
 							variant_id: caseVariant(item),
 							case_digest: caseDigest(item),
@@ -5430,19 +6240,46 @@ export function apply(ctx, config) {
 							conclusion: '通过',
 							reviewer: reviewerName,
 							basis: basisText
-						})));
-						for (const item of candidates) {
-							const errs = (lintErrorsByCase.get(item.case_id) || []).map((entry) => ({ ...entry, at: `cases[${item.case_id}]` }));
-							const gate = approvalGate(item, { reviews, errors: errs, point: pointById.get(item.point_id), points, cases: doc });
-							if (!gate.ok) {
-								blocked.push({ id: item.case_id, error: '用例不能批准：' + gate.reasons.join('；'), reasons: gate.reasons });
-								continue;
+						}]));
+						const simulatedReviews = {
+							...reviews,
+							items: [...(reviews.items || []).filter((r) => !proposedMap.has(r.case_id)), ...proposedMap.values()]
+						};
+						// 先在内存中做全门禁验证，仅对通过项持久化回执与批准状态，绝不留下脏通过回执。
+						const candQuality = evaluateCaseQuality(candidates, {
+							allCases: doc.items,
+							points: points.items,
+							pointById,
+							factIds,
+							reviews: simulatedReviews,
+							casesDoc: doc,
+							...proto
+						});
+						const verifiedEntries = [];
+						const verifiedItems = [];
+						candidates.forEach((item, idx) => {
+							const qRes = candQuality.results[idx];
+							const gate = qRes.gate;
+							const reasons = [...gate.reasons];
+							if (candQuality.systemDefects.length) reasons.push(...candQuality.systemDefects.map((d) => d.message));
+							if (qRes.allDeferred) reasons.push('全延期草稿不能正式批准');
+							if (qRes.hasHumanReview) reasons.push('定位存在疑义，须先完成人工复核');
+							if (!qRes.approvalEligible || reasons.length) {
+								blocked.push({ id: item.case_id, error: '用例不能批准：' + [...new Set(reasons)].join('；'), reasons: [...new Set(reasons)] });
+								return;
 							}
-							item.review_digest = gate.case_digest;
-							item.review_kind = 'content';
-							item.reviewer = reviewerName;
-							markReview(doc, item.case_id, 'approved', 'cases');
-							approved.push(item.case_id);
+							verifiedEntries.push(proposedMap.get(item.case_id));
+							verifiedItems.push({ item, gate });
+						});
+						if (verifiedEntries.length) {
+							reviews = recordReviews(root, body.project, verifiedEntries);
+							for (const { item, gate } of verifiedItems) {
+								item.review_digest = gate.case_digest;
+								item.review_kind = 'content';
+								item.reviewer = reviewerName;
+								markReview(doc, item.case_id, 'approved', 'cases');
+								approved.push(item.case_id);
+							}
 						}
 					}
 					let version = doc.version;
@@ -5475,10 +6312,19 @@ export function apply(ctx, config) {
 							const points = needCaseCtx ? await loadArtifact(root, body.project, 'points') : null;
 							const facts = needCaseCtx ? await loadArtifact(root, body.project, 'facts') : null;
 							const reviews = needCaseCtx ? loadReviews(root, body.project) : null;
-							const pointIds = points ? new Set(points.items.map((entry) => entry.point_id)) : null;
 							const factIds = facts ? new Set(facts.items.map((entry) => entry.fact_id)) : null;
 							const pointById = points ? new Map(points.items.map((entry) => [entry.point_id, entry])) : null;
 							const reviewKindByCase = reviews ? new Map(reviews.items.map((entry) => [entry.case_id, entry.review_kind])) : null;
+							const batchQuality = needCaseCtx ? evaluateCaseQuality(doc.items, {
+								allCases: doc.items,
+								points: points.items,
+								pointById,
+								factIds,
+								reviews,
+								casesDoc: doc,
+								...loadProtocolContext(body.project)
+							}) : null;
+							const qualityByIdx = new Map(doc.items.map((entry, idx) => [entry, batchQuality?.results[idx]]));
 							for (const id of requestedIds) {
 								const target = itemMap.get(id);
 								if (!target) {
@@ -5491,11 +6337,15 @@ export function apply(ctx, config) {
 									continue;
 								}
 								if (needCaseCtx) {
-									const errors = lint([target], pointIds, factIds, pointById)
-										.map((entry) => ({ ...entry, at: `cases[${id}]` }));
-									const gate = approvalGate(target, { reviews, errors, point: pointById.get(target.point_id), points, cases: doc });
-									if (!gate.ok) {
-										blocked.push({ id, error: '用例不能批准：' + gate.reasons.join('；'), reasons: gate.reasons });
+									const qRes = qualityByIdx.get(target);
+									const gate = qRes.gate;
+									const reasons = [...gate.reasons];
+									if (batchQuality.systemDefects.length) reasons.push(...batchQuality.systemDefects.map((d) => d.message));
+									if (qRes.allDeferred) reasons.push('全延期草稿不能正式批准');
+									if (qRes.hasHumanReview) reasons.push('存在定位疑义，须先完成人工复核');
+									if (!qRes.approvalEligible || reasons.length) {
+										const uniqueReasons = [...new Set(reasons)];
+										blocked.push({ id, error: '用例不能批准：' + uniqueReasons.join('；'), reasons: uniqueReasons });
 										continue;
 									}
 									target.review_digest = gate.case_digest;
@@ -5511,7 +6361,15 @@ export function apply(ctx, config) {
 							const saved = await saveArtifact(root, body.project, kind, { version: curVer, items, meta });
 							version = saved.version;
 						}
-						sendJson(res, 200, { ok: true, state: { approved, blocked, version } });
+						sendJson(res, 200, {
+							ok: true,
+							state: {
+								approved: status === 'approved' ? approved : [],
+								rejected: status === 'rejected' ? approved : [],
+								blocked,
+								version
+							}
+						});
 					} finally {
 						await release();
 					}
@@ -5546,7 +6404,7 @@ export function apply(ctx, config) {
 						const facts = frozen?.inputs.facts || await loadArtifact(root, body.project, 'facts');
 						const featureDoc = frozen?.inputs.features || await loadArtifact(root, body.project, 'features');
 						const pointBindings = frozen?.inputs.bindings || loadBindings(root, body.project);
-						const pointSigIdx = buildSignalIndex(projectInfo.dir).index;
+						const pointSigIdx = buildSignalIndex(projectInfo.dir, { enabledSources: enabledProtocolSources() }).index;
 						const resolvedCoverageMode = coverageMode();
 						const resolvedIncludeSingleEntries = includeSingleEntries() || resolvedCoverageMode === 'exhaustive';
 						const standardSpecText = await loadStandardSpecText(projectInfo.dir);
@@ -5595,7 +6453,8 @@ export function apply(ctx, config) {
 						const facts = frozen?.inputs.facts || await loadArtifact(root, body.project, 'facts');
 						const featureDoc = frozen?.inputs.features || await loadArtifact(root, body.project, 'features');
 						const bindings = frozen?.inputs.bindings || loadBindings(root, body.project);
-						const { index: regenSigIdx } = buildSignalIndex(projectInfo.dir);
+						const regenSigBundle = buildSignalIndex(projectInfo.dir, { enabledSources: enabledProtocolSources() });
+						const { index: regenSigIdx } = regenSigBundle;
 						const feedbackAttribution = resolvePointFeedbackAttribution(point, {
 							facts: facts.items,
 							features: featureDoc.items,
@@ -5618,7 +6477,7 @@ export function apply(ctx, config) {
 								normalizeCaseStructure(item);
 								structureCase(item);
 								enrichPrepareFeedbackReadback(item, point, feedbackAttribution, defaultSurface(), bindings);
-								decorateCases([item], bindings);
+								decorateCases([item], bindings, regenSigBundle);
 								// 人工图优先按稳定步骤 ID 保留；旧图没有 ID 时才比对步骤文本。
 								const retained = manual.filter((figure) => figure.step_id
 									? item.step_items.some((step) => step.id === figure.step_id)
@@ -5660,19 +6519,21 @@ export function apply(ctx, config) {
 					return;
 				}
 				case 'questions.list': {
-					const document = loadQuestions(root, body.project);
+					const modId = currentModule();
+					const document = loadQuestions(root, body.project, modId);
 					const scope = typeof body.scope === 'string' && body.scope !== '' ? body.scope : '';
 					const items = scope === '' ? document.items : document.items.filter((item) => (item.scope || 'design') === scope);
 					sendJson(res, 200, { ok: true, state: { document: { ...document, items }, open: items.filter((item) => item.status === 'open').length } });
 					return;
 				}
 				case 'questions.build': {
-					const document = await refreshQuestions(body.project);
+					const document = await refreshQuestions(body.project, currentModule());
 					sendJson(res, 200, { ok: true, state: { document, open: document.items.filter((item) => item.status === 'open').length } });
 					return;
 				}
 				case 'questions.dismiss': {
-					const document = loadQuestions(root, body.project);
+					const modId = currentModule();
+					const document = loadQuestions(root, body.project, modId);
 					const ids = body.all === true
 						? document.items.filter((item) => item.status === 'open').map((item) => item.id)
 						: Array.isArray(body.ids) ? body.ids : [body.id];
@@ -5684,12 +6545,13 @@ export function apply(ctx, config) {
 						item.dismissedAt = new Date().toISOString();
 						changed += 1;
 					}
-					saveQuestions(root, body.project, document.items);
+					saveQuestions(root, body.project, document.items, modId);
 					sendJson(res, 200, { ok: true, state: { dismissed: changed } });
 					return;
 				}
 				case 'questions.answer': {
-					const document = loadQuestions(root, body.project);
+					const modId = currentModule();
+					const document = loadQuestions(root, body.project, modId);
 					const item = document.items.find((entry) => entry.id === body.id);
 					if (!item) throw new Error('问题不存在');
 					const answer = String(body.answer || '').trim();
@@ -5706,7 +6568,7 @@ export function apply(ctx, config) {
 					item.answer = answer;
 					item.applied = body.apply === true;
 					item.answeredAt = new Date().toISOString();
-					saveQuestions(root, body.project, document.items);
+					saveQuestions(root, body.project, document.items, modId);
 					// A binding question doubles as the binding action when the answer names a candidate.
 					if (item.kind === 'binding' && item.ref && answer !== '' && answer !== '跳过') {
 						const bindings = loadBindings(root, body.project);
@@ -5838,7 +6700,8 @@ export function apply(ctx, config) {
 					await saveArtifact(root, body.project, 'cases', { version: cases.version, items: cases.items, meta: { source_points_digest: digestOf(points.items) } });
 					const bindings = loadBindings(root, body.project);
 					saveBindings(root, body.project, bindings.items, { source_facts_digest: digestOf(facts.items) });
-					saveStates(root, body.project, loadStates(root, body.project).items, { source_features_digest: digestOf(features.items) });
+					const currentStates = loadStates(root, body.project);
+					saveStates(root, body.project, currentStates.items, { source_features_digest: digestOf(features.items) }, { expectedVersion: currentStates.version });
 					sendJson(res, 200, { ok: true, state: { stamped: true } });
 					return;
 				}
@@ -5966,8 +6829,9 @@ export function apply(ctx, config) {
 						if (quality.include_single_entries !== undefined && typeof quality.include_single_entries !== 'boolean') {
 							throw new Error('include_single_entries 必须是布尔值');
 						}
-						if (quality.export_template !== undefined && quality.export_template !== '' && !['standard', 'zentao', 'jira', 'custom'].includes(quality.export_template)) {
-							throw new Error('export_template 必须是 standard / zentao / jira / custom');
+						const validTemplates = [...Object.keys(EXPORT_TEMPLATES), 'custom'];
+						if (quality.export_template !== undefined && quality.export_template !== '' && !validTemplates.includes(quality.export_template)) {
+							throw new Error(`export_template 必须是 ${validTemplates.join(' / ')}`);
 						}
 						if (quality.export_columns !== undefined && !Array.isArray(quality.export_columns)) {
 							throw new Error('export_columns 必须是数组');
@@ -6408,21 +7272,17 @@ export function apply(ctx, config) {
 					const scope = String(body.scope || 'project');
 					const relative = String(body.path || '');
 					if (!relative || relative.includes('..')) throw new Error('非法路径');
-					let base;
 					let info = null;
-					if (scope === 'global') base = path.join(root, 'assets', 'global');
-					else {
+					let moduleId = '';
+					if (scope !== 'global' && scope !== 'inbox') {
 						info = await findProject(config, body.project);
 						if (!info) throw new Error(`项目不存在：${body.project}`);
 						if (info.readonly) throw new Error('只读项目不能删除资产');
-						if (scope === 'module') {
-							const moduleId = resolveModule(info, body.module);
-							base = path.join(info.dir, 'modules', moduleId, 'assets');
-						} else base = info.dir;
+						moduleId = scope === 'module' ? resolveModule(info, body.module) : '';
 					}
+					const base = assetBase(scope, info, moduleId);
 					const file = path.join(base, relative);
 					if (!fsSync.existsSync(file)) throw new Error('资产不存在');
-					const moduleId = scope === 'module' ? resolveModule(info, body.module) : '';
 					const trashRoot = assetTrashRoot(scope, info, moduleId);
 					const stamp = new Date().toISOString().replace(/[:.]/g, '-');
 					const trash = path.join(trashRoot, stamp, relative);
@@ -6432,19 +7292,20 @@ export function apply(ctx, config) {
 						const doc = await readAssetTags();
 						const entry = doc.projects?.[info.id]?.[relative] || null;
 						const metaRoot = path.join(trashRoot, '.meta');
-						const metaFile = path.join(metaRoot, path.relative(trashRoot, trash) + '.json');
+						const relTrash = toPosix(path.relative(trashRoot, trash));
+						const metaFile = path.join(metaRoot, relTrash + '.json');
 						await fs.mkdir(path.dirname(metaFile), { recursive: true });
 						await fs.writeFile(metaFile, JSON.stringify({ original: relative, entry }, null, 1), 'utf8');
 						if (doc.projects?.[info.id]) { delete doc.projects[info.id][relative]; await writeAssetTags(doc); }
 					}
-					sendJson(res, 200, { ok: true, state: { removed: relative, trash: path.relative(trashRoot, trash), scope } });
+					sendJson(res, 200, { ok: true, state: { removed: relative, trash: toPosix(path.relative(trashRoot, trash)), scope } });
 					return;
 				}
 				case 'assets.trashList': {
 					const scope = String(body.scope || 'project');
 					let info = null;
 					let moduleId = '';
-					if (scope !== 'global') {
+					if (scope !== 'global' && scope !== 'inbox') {
 						info = await findProject(config, body.project);
 						if (!info) throw new Error(`项目不存在：${body.project}`);
 						moduleId = scope === 'module' ? resolveModule(info, body.module) : '';
@@ -6456,10 +7317,10 @@ export function apply(ctx, config) {
 						const file = path.join(trashRoot, relative);
 						const stat = await fs.stat(file).catch(() => null);
 						if (!stat || !stat.isFile()) continue;
-						const parts = relative.split(path.sep);
+						const parts = toPosix(relative).split('/');
 						items.push({
-							trash: relative, name: path.basename(relative),
-							original_path: parts.slice(1).join(path.sep),
+							trash: toPosix(relative), name: path.posix.basename(toPosix(relative)),
+							original_path: parts.slice(1).join('/'),
 							trashed_at: parts[0], bytes: stat.size,
 							scope, project_id: info?.id || '', module_id: moduleId
 						});
@@ -6475,7 +7336,7 @@ export function apply(ctx, config) {
 					if (!relative || relative.includes('..')) throw new Error('非法回收站路径');
 					let info = null;
 					let moduleId = '';
-					if (scope !== 'global') {
+					if (scope !== 'global' && scope !== 'inbox') {
 						info = await findProject(config, body.project);
 						if (!info) throw new Error(`项目不存在：${body.project}`);
 						if (info.readonly) throw new Error('只读项目不能恢复资产');
@@ -6484,8 +7345,8 @@ export function apply(ctx, config) {
 					const trashRoot = assetTrashRoot(scope, info, moduleId);
 					const source = path.join(trashRoot, relative);
 					if (!fsSync.existsSync(source)) throw new Error('回收站条目不存在');
-					const parts = relative.split(path.sep);
-					const original = parts.slice(1).join(path.sep);
+					const parts = toPosix(relative).split('/');
+					const original = parts.slice(1).join('/');
 					if (!original || original.includes('..')) throw new Error('回收站条目缺少原路径');
 					const target = path.join(assetBase(scope, info, moduleId), original);
 					if (fsSync.existsSync(target)) throw new Error('原位置已有同名资产，请先处理');
@@ -6716,7 +7577,7 @@ export function apply(ctx, config) {
 							if (!stat || !stat.isFile()) continue;
 							assets.push({
 								name: entry,
-								path: path.join(bucket.dir, entry),
+								path: `${bucket.dir}/${entry}`,
 								kind: bucket.kind,
 								dir: bucket.dir,
 								bytes: stat.size,
@@ -6732,7 +7593,7 @@ export function apply(ctx, config) {
 					if (!info) throw new Error(`项目不存在：${body.project}`);
 					let source = String(body.path || '').trim().replace(/^file:\/\//, '');
 					if (/^['"].*['"]$/.test(source)) source = source.slice(1, -1).trim();
-					if (source.startsWith('~/')) source = path.join(process.env.HOME || '', source.slice(2));
+					if (source.startsWith('~/')) source = path.join(os.homedir(), source.slice(2));
 					if (source === '') throw new Error('路径为空');
 					if (!fsSync.existsSync(source)) throw new Error(`源文件不存在：${source}`);
 					if (fsSync.statSync(source).isDirectory()) throw new Error(`这是一个文件夹，请选择具体文件：${source}`);
@@ -6742,8 +7603,8 @@ export function apply(ctx, config) {
 					const name = path.basename(source);
 					const target = path.join(dir, name);
 					await fs.copyFile(source, target);
-					await registerProjectAsset(info, path.join(bucket, name), []).catch(() => {});
-					sendJson(res, 200, { ok: true, state: { added: path.join(bucket, name) } });
+					await registerProjectAsset(info, `${bucket}/${name}`, []).catch(() => {});
+					sendJson(res, 200, { ok: true, state: { added: `${bucket}/${name}` } });
 					return;
 				}
 				case 'assets.remove': {
@@ -7025,7 +7886,8 @@ export function apply(ctx, config) {
 						else unknown.push(token);
 					}
 					// Signals that really are absent from the DBC become human questions.
-					const document = loadQuestions(root, body.project);
+					const modId = currentModule();
+					const document = loadQuestions(root, body.project, modId);
 					const existing = new Set(document.items.map((item) => `${item.kind}:${item.subject}`));
 					let created = 0;
 					for (const token of unknown) {
@@ -7051,7 +7913,7 @@ export function apply(ctx, config) {
 					// Drop stale signal questions that are now resolved (message names or known signals).
 					document.items = document.items.filter((item) => !(item.kind === 'signal' && (known.has(item.subject) || messageNames.has(item.subject))));
 					document.items.forEach((item, index) => { item.id = `Q-${String(index + 1).padStart(3, '0')}`; });
-					saveQuestions(root, body.project, document.items);
+					saveQuestions(root, body.project, document.items, modId);
 					sendJson(res, 200, {
 						ok: true,
 						state: { seen: tokens.size, known: known.size, unknown: unknown.length, remappable: remapped.length, created, samples: unknown.slice(0, 12) }
@@ -7327,11 +8189,17 @@ export function apply(ctx, config) {
 					const branchesStale = await branchOutlineStale(projectId, outline);
 					const stale = Boolean(outline && (outline.source_ecsm_digest !== model.digest || branchesStale));
 					const tkrPack = branchesStale && outline.tkr ? (await loadArtifact(root, projectId, 'tkr-selection')).pack : null;
-					const rows = outline ? outlineCoverage({ ...outline, digest: state.digest }, points, cases, deferrals.items) : [];
+					const factsForCov = await loadArtifact(root, projectId, 'facts');
+					const covApprovals = outline ? approvalAudit(projectId, { points, cases }, new Set(factsForCov.items.map((f) => f.fact_id))) : null;
+					const rows = outline ? outlineCoverage({ ...outline, digest: state.digest }, points, cases, deferrals.items, {
+						quality: covApprovals?.quality,
+						equivalenceDecisions: loadReviews(root, body.project).equivalence_decisions
+					}) : [];
+					const coverageSummary = outline ? summarizeCoverage(rows, model) : null;
 					sendJson(res, 200, { ok: true, state: {
 						version: state.version, digest: state.digest, model_digest: model.digest,
 						features: outlineFeatures(model).map(({ feature_id, name }) => ({ id: feature_id, name })),
-						stale, branchesStale, tkrPack, outline, rows,
+						stale, branchesStale, tkrPack, outline, rows, coverageSummary,
 						outlineStatus: summarizeOutline(outline, stale),
 						generatable: outline?.items.filter(generatableScenario).length || 0,
 						points_current: !stale && points.source_outline_digest === state.digest && !!state.digest,
@@ -7462,7 +8330,7 @@ export function apply(ctx, config) {
 						}
 						return [...findings.values()];
 					});
-					const factQuestions = loadQuestions(root, projectId).items.filter((item) =>
+					const factQuestions = loadQuestions(root, projectId, currentModule()).items.filter((item) =>
 						item.scope === 'ecsm' && item.status === 'open' && factsById.has(item.ref))
 						.map((item) => ({ id: item.id, question: item.question, fact_id: item.ref,
 							evidence_refs: (factsById.get(item.ref).evidence_refs || []).filter((id) => evidenceIds.has(id)) }));
@@ -7508,7 +8376,7 @@ export function apply(ctx, config) {
 						if (item.status === 'approved') continue;
 						const conflict = conflicts.items.find((entry) => entry.status === 'open' && entry.contract_id === item.contract_id);
 						if (conflict) { blocked.push({ id: item.contract_id, title: item.title, error: '存在未处理的冲突：' + (conflict.message || conflict.conflict_id || '') }); continue; }
-						const missing = [!item.trigger && '触发动作', !item.condition && '前置条件', !item.expected && '可观察预期'].filter(Boolean);
+						const missing = [!item.expected && '可观察预期'].filter(Boolean);
 						if (missing.length) { blocked.push({ id: item.contract_id, title: item.title, error: '缺字段：' + missing.join('、') }); continue; }
 						try {
 							doc.items[index] = editContract(item, { ...item }, features.items, facts.items, evidence?.items || [], true, states.items);
@@ -7622,7 +8490,7 @@ export function apply(ctx, config) {
 						}
 						machine.issues = validateState(machine);
 						const { items, version, updatedAt, ...meta } = doc;
-						saveStates(root, body.project, items, meta);
+						saveStates(root, body.project, items, meta, { expectedVersion: version });
 					} else throw new Error('未知修正类型');
 					sendJson(res, 200, { ok: true, state: {} });
 					return;
@@ -7792,10 +8660,17 @@ export function apply(ctx, config) {
 					if (outline?.tkr?.selection_digest && outline.tkr.selection_digest !== digestOf(tkrSelection.items)) {
 						throw new Error('大纲引用的 TKR 选规版本已变化，请用本轮选规重新确认大纲');
 					}
-					const accounting = outline ? outlineCoverage({ ...outline, digest: design.digest }, points, cases, delay.items) : [];
+					const factIdsForFreeze = new Set(model.inputs.facts.items.map((item) => item.fact_id));
+					const allApprovals = approvalAudit(body.project, { points, cases }, factIdsForFreeze);
+					const accounting = outline ? outlineCoverage({ ...outline, digest: design.digest }, points, cases, delay.items, {
+						quality: allApprovals.quality,
+						equivalenceDecisions: loadReviews(root, body.project).equivalence_decisions
+					}) : [];
 					status.deferralsPending = outline ? waitingDeferrals(delay.items).length : 0;
 					const signedCases = deliveryCases(cases, accounting);
-					status.approvals = approvalAudit(body.project, { points, cases: signedCases }, new Set(model.inputs.facts.items.map((item) => item.fact_id)));
+					status.approvals = signedCases.items.length === cases.items.length
+						? allApprovals
+						: approvalAudit(body.project, { points, cases: signedCases }, factIdsForFreeze);
 					const blocker = deliveryBlocker({ points, cases: signedCases }, model, design, accounting, status);
 					if (blocker) throw new Error(blocker.message);
 					const info = await findProject(config, body.project);
@@ -7875,7 +8750,7 @@ export function apply(ctx, config) {
 					const info = await findProject(config, body.project);
 					const facts = await loadArtifact(root, body.project, 'facts');
 					if (facts.items.length === 0) throw new Error('先生成产品事实');
-					const document = suggestBindings(info.dir, body.project, root, facts, { source_facts_digest: digestOf(facts.items) });
+					const document = suggestBindings(info.dir, body.project, root, facts, { source_facts_digest: digestOf(facts.items), enabledSources: enabledProtocolSources() });
 					await refreshQuestions(body.project).catch(() => null);
 					sendJson(res, 200, { ok: true, state: { stats: bindingStats(document), version: document.version } });
 					return;
@@ -8205,11 +9080,12 @@ export function apply(ctx, config) {
 				case 'design.mcp': {
 					const resolved = await pixsoToken(config);
 					const wantLocal = body.mode === 'local';
+					const customSetting = readPixsoMcpSetting();
 					const url = wantLocal
-						? (isRemote(config?.pixsoMcpUrl) ? DEFAULT_URL : (config?.pixsoMcpUrl || DEFAULT_URL))
-						: (typeof config?.pixsoMcpUrl === 'string' && config.pixsoMcpUrl
-							? config.pixsoMcpUrl
-							: (resolved.token ? REMOTE_URL : 'http://127.0.0.1:3667/mcp'));
+						? (isRemote(customSetting.url) ? DEFAULT_URL : customSetting.url)
+						: (customSetting.source !== 'default'
+							? customSetting.url
+							: (resolved.token ? REMOTE_URL : DEFAULT_URL));
 					const token = wantLocal ? '' : resolved.token;
 					const client = new PixsoMcp(url, 10000, token);
 					const importedSources = layerSources(root, body.project ? String(body.project) : POOL_DESIGN_KEY).map((source) => ({
@@ -8279,9 +9155,10 @@ export function apply(ctx, config) {
 					const guid = String(body.guid || body.node_id || (itemMatch ? decodeURIComponent(itemMatch[1]) : ''));
 					if (guid === '' && fileKey === '') throw new Error('需要节点 guid 或 Pixso 图层链接');
 					const resolved = await pixsoToken(config);
-					const url = typeof config?.pixsoMcpUrl === 'string' && config.pixsoMcpUrl
-						? config.pixsoMcpUrl
-						: (resolved.token ? REMOTE_URL : 'http://127.0.0.1:3667/mcp');
+					const customSetting = readPixsoMcpSetting();
+					const url = customSetting.source !== 'default'
+						? customSetting.url
+						: (resolved.token ? REMOTE_URL : DEFAULT_URL);
 					const token = resolved.token;
 					const client = new PixsoMcp(url, 120000, token);
 					await client.connect();
@@ -8359,7 +9236,7 @@ export function apply(ctx, config) {
 					// that later becomes design evidence.
 					const info = await findProject(config, body.project);
 					if (!info) throw new Error(`项目不存在：${body.project}`);
-					const url = typeof config?.pixsoMcpUrl === 'string' && config.pixsoMcpUrl ? config.pixsoMcpUrl : 'http://127.0.0.1:3667/mcp';
+					const url = configuredPixsoMcpUrl();
 					const client = new PixsoMcp(url, 120000);
 					await client.connect();
 					const tools = await client.listTools();
@@ -8416,7 +9293,7 @@ export function apply(ctx, config) {
 						const file = path.join(rootDir, `${safeName}__${nodeId.replace(/[^0-9A-Za-z_-]/g, '_')}.png`);
 						if (fsSync.existsSync(file)) {
 							skipped.push(nodeId);
-							index.components[nodeId] = { ...(index.components[nodeId] || {}), name: item.name, page: item.containing_frame?.pageName || '', file: path.relative(info.dir, file), width: item.min_node_width, height: item.min_node_height, componentKey: item.component_key };
+							index.components[nodeId] = { ...(index.components[nodeId] || {}), name: item.name, page: item.containing_frame?.pageName || '', file: toPosix(path.relative(info.dir, file)), width: item.min_node_width, height: item.min_node_height, componentKey: item.component_key };
 							continue;
 						}
 						try {
@@ -8432,7 +9309,7 @@ export function apply(ctx, config) {
 							const buffer = Buffer.from(await response.arrayBuffer());
 							await fs.mkdir(path.dirname(file), { recursive: true });
 							await fs.writeFile(file, buffer);
-							index.components[nodeId] = { name: item.name, page: item.containing_frame?.pageName || '', file: path.relative(info.dir, file), width: item.min_node_width, height: item.min_node_height, componentKey: item.component_key, bytes: buffer.length };
+							index.components[nodeId] = { name: item.name, page: item.containing_frame?.pageName || '', file: toPosix(path.relative(info.dir, file)), width: item.min_node_width, height: item.min_node_height, componentKey: item.component_key, bytes: buffer.length };
 							rendered.push({ nodeId, name: item.name, page: item.containing_frame?.pageName || '', bytes: buffer.length });
 						} catch (error) {
 							failed.push({ nodeId, name: item.name, error: error instanceof Error ? error.message : String(error) });
@@ -8444,7 +9321,7 @@ export function apply(ctx, config) {
 					await fs.writeFile(path.join(rootDir, 'index.json'), JSON.stringify(index, null, 1), 'utf8');
 					const md = ['# 组件库索引', '', `文件：${fileKey}`, `组件数：${Object.keys(index.components).length}`, '', '| 页面 | 组件 | 尺寸 | 文件 |', '| --- | --- | --- | --- |', ...Object.values(index.components).map((entry) => `| ${entry.page} | ${entry.name} | ${Math.round(entry.width || 0)}×${Math.round(entry.height || 0)} | ${entry.file} |`)].join('\n');
 					await fs.writeFile(path.join(rootDir, 'components.md'), md, 'utf8');
-					sendJson(res, 200, { ok: true, state: { total: components.length, pool: pool.length, rendered: rendered.length, skipped: skipped.length, failed: failed.length, dir: path.relative(info.dir, rootDir), samples: rendered.slice(0, 3), errors: failed.slice(0, 3) } });
+					sendJson(res, 200, { ok: true, state: { total: components.length, pool: pool.length, rendered: rendered.length, skipped: skipped.length, failed: failed.length, dir: toPosix(path.relative(info.dir, rootDir)), samples: rendered.slice(0, 3), errors: failed.slice(0, 3) } });
 					return;
 				}
 				case 'design.componentDetail': {
@@ -8472,7 +9349,7 @@ export function apply(ctx, config) {
 							return;
 						}
 					}
-					const url = typeof config?.pixsoMcpUrl === 'string' && config.pixsoMcpUrl ? config.pixsoMcpUrl : 'http://127.0.0.1:3667/mcp';
+					const url = configuredPixsoMcpUrl();
 					const client = new PixsoMcp(url, 120000);
 					await client.connect();
 					const result = await client.callTool('get_node_dsl', { guid: nodeId, simplify: false });
@@ -8590,7 +9467,7 @@ export function apply(ctx, config) {
 						for (const id of ids) {
 							const cached = previewFile(info.dir, source, id, !source.historical && sources.filter((entry) => previewNode(entry, id)).length === 1);
 							if (cached.cached) {
-								rendered[id] = path.relative(info.dir, cached.file);
+								rendered[id] = toPosix(path.relative(info.dir, cached.file));
 								continue;
 							}
 							if (source.historical) {
@@ -8622,7 +9499,8 @@ export function apply(ctx, config) {
 									const cleanPng = normalizeJsDesignPng(Buffer.from(String(result.png), 'base64'), targetNode?.width, targetNode?.height);
 									await fs.mkdir(path.dirname(cached.file), { recursive: true });
 									await fs.writeFile(cached.file, cleanPng);
-									rendered[id] = path.relative(info.dir, cached.file);
+								mirrorPreview(targetKey, info.dir, source, cached.file);
+									rendered[id] = toPosix(path.relative(info.dir, cached.file));
 								} catch (error) {
 									failed[id] = error.message;
 								}
@@ -8636,7 +9514,7 @@ export function apply(ctx, config) {
 								};
 								await verify();
 								const file = await cachePreview(client, body.project, info.dir, source, id, verify, previewNode(source, id)?.node);
-								rendered[id] = path.relative(info.dir, file);
+								rendered[id] = toPosix(path.relative(info.dir, file));
 							} catch (error) {
 								failed[id] = error.message;
 							}
@@ -8644,7 +9522,7 @@ export function apply(ctx, config) {
 						sendJson(res, 200, { ok: true, state: { rendered, failed, count: Object.keys(rendered).length } });
 						return;
 					}
-					const url = typeof config?.pixsoMcpUrl === 'string' && config.pixsoMcpUrl ? config.pixsoMcpUrl : 'http://127.0.0.1:3667/mcp';
+					const url = configuredPixsoMcpUrl();
 					const client = new PixsoMcp(url, 120000);
 					let connection;
 					const dir = path.join(info.dir, 'design', 'images');
@@ -8655,14 +9533,14 @@ export function apply(ctx, config) {
 						const safe = id.replace(/[^0-9A-Za-z_-]/g, '_');
 						const existing = path.join(dir, `${safe}.png`);
 						if (fsSync.existsSync(existing)) {
-							rendered[id] = path.relative(info.dir, existing);
+							rendered[id] = toPosix(path.relative(info.dir, existing));
 							continue;
 						}
 						try {
 							await (connection ||= client.connect());
 							const shot = await client.screenshot(id, { scale: Number(body.scale) || 1 });
 							await fs.writeFile(existing, shot.buffer);
-							rendered[id] = path.relative(info.dir, existing);
+							rendered[id] = toPosix(path.relative(info.dir, existing));
 						} catch (error) {
 							failed[id] = error instanceof Error ? error.message : String(error);
 						}
@@ -8675,7 +9553,7 @@ export function apply(ctx, config) {
 					// bridge; each frame becomes design/images/<nodeId>.png.
 					const info = await findProject(config, body.project);
 					if (!info) throw new Error(`项目不存在：${body.project}`);
-					const url = typeof config?.pixsoMcpUrl === 'string' && config.pixsoMcpUrl ? config.pixsoMcpUrl : 'http://127.0.0.1:3668/mcp';
+					const url = configuredPixsoMcpUrl();
 					const client = new PixsoMcp(url, 120000);
 					await client.connect();
 					const tools = await client.listTools();
@@ -8715,7 +9593,7 @@ export function apply(ctx, config) {
 							try {
 								const shot = await client.screenshot(nodeId, { scale });
 								const file = await savePng(dir, String(nodeId).replace(/[^0-9A-Za-z_-]/g, '_'), shot.buffer);
-								rendered.push({ nodeId, page: page.name || pageId, name: frame.name || '', file: path.relative(info.dir, file), bytes: shot.buffer.length });
+								rendered.push({ nodeId, page: page.name || pageId, name: frame.name || '', file: toPosix(path.relative(info.dir, file)), bytes: shot.buffer.length });
 							} catch (error) {
 								failed.push({ nodeId, name: frame.name || '', error: error instanceof Error ? error.message : String(error) });
 							}
@@ -8795,9 +9673,14 @@ export function apply(ctx, config) {
 				case 'design.search': {
 					if (body.module) {
 						const allowed = await moduleDesignRevisions(body.project);
-						const sources = layerSources(root, body.project, false, allowed).filter((source) => allowed.get(source.id) === source.revision);
-						sendJson(res, 200, { ok: true, state: queryLayers(sources, { action: 'search', source: body.source, text: String(body.query || ''), limit: body.limit }) });
-						return;
+						let sources = layerSources(root, body.project, false, allowed).filter((source) => allowed.get(source.id) === source.revision);
+						if (!sources.length) {
+							sources = layerSources(root, body.project).filter((source) => source.store);
+						}
+						if (sources.length) {
+							sendJson(res, 200, { ok: true, state: queryLayers(sources, { action: 'search', source: body.source, text: String(body.query || ''), limit: body.limit }) });
+							return;
+						}
 					}
 					const info = await findProject(config, body.project);
 					const current = designState(info.dir, body.project, root);
@@ -8883,7 +9766,19 @@ export function apply(ctx, config) {
 				case 'cases.decorate': {
 					const cases = await loadArtifact(root, body.project, 'cases');
 					const bindings = loadBindings(root, body.project);
-					decorateCases(cases.items, bindings);
+					const casesProj = await findProject(config, body.project);
+					const casesSigIdx = casesProj ? buildSignalIndex(casesProj.dir, { enabledSources: enabledProtocolSources() }) : null;
+					decorateCases(cases.items, bindings, casesSigIdx);
+					const alignedCases = alignObligationsWithSources(cases.items, bindings, casesSigIdx, {
+						enabledSources: enabledProtocolSources(),
+						sourceVersions: casesSigIdx?.sourceVersions
+					});
+					for (let ci = 0; ci < cases.items.length; ci += 1) {
+						const res = alignedCases[ci];
+						if (!res || res.mode === 'pure_ui' || !res.signals?.length) continue;
+						const curSigs = Array.isArray(cases.items[ci].signals) ? cases.items[ci].signals : [];
+						cases.items[ci].signals = [...new Set([...curSigs, ...res.signals.map((s) => s.name).filter(Boolean)])];
+					}
 					const facts = await loadArtifact(root, body.project, 'facts');
 					const points = await loadArtifact(root, body.project, 'points');
 					const errors = lint(cases.items, new Set(points.items.map((point) => point.point_id)), new Set(facts.items.map((fact) => fact.fact_id)));
@@ -8930,7 +9825,9 @@ export function apply(ctx, config) {
 						delivery.casesStale ||= delivery.pointsStale;
 						const deferred = await loadArtifact(root, body.project, 'deferrals');
 						delivery.deferralsPending = waitingDeferrals(deferred.items).length;
-						rows = outlineCoverage({ ...design, digest: outline.digest }, points, cases, deferred.items);
+						rows = outlineCoverage({ ...design, digest: outline.digest }, points, cases, deferred.items, {
+							equivalenceDecisions: loadReviews(root, body.project).equivalence_decisions
+						});
 						delivery.missingCases = rows.filter((row) => row.state === 'case_missing').length;
 						delivery.incompleteCases = rows.filter((row) => row.state === 'case_incomplete').length;
 						delivery.assertions = rows.reduce((sum, row) => ({ required: sum.required + (row.assertions_required || 0), covered: sum.covered + (row.assertions_covered || 0), deferred: sum.deferred + (row.assertions_deferred || 0) }), { required: 0, covered: 0, deferred: 0 });
@@ -9011,88 +9908,127 @@ export function apply(ctx, config) {
 					sendJson(res, 200, { ok: true, state: { run, runs: runs.map(({ run_id, started_at, finished_at, stopped }) => ({ run_id, started_at, finished_at, stopped })) } });
 					return;
 				}
-				case 'artifacts.export': {
-					const cases = await loadArtifact(root, body.project, 'cases');
-					if (cases.items.length === 0) throw new Error('还没有用例可导出');
-					const info = await findProject(config, body.project);
-					const moduleName = info?.modules?.[0]?.name || '';
-					// Last chance to fill 功能点ID: resolve through points when the case lacks it.
-					const [pointsDoc, featuresDoc, factsDoc] = await Promise.all([
+				case 'artifacts.export':
+				case 'artifacts.exportBundle': {
+					const resolveExportMode = (reqBody) => {
+						if (reqBody.mode !== undefined && reqBody.export_mode === undefined) {
+							throw new Error(`无效导出参数 mode="${reqBody.mode}"，请使用 export_mode（candidate / strict_gate / approved_execution）`);
+						}
+						if (reqBody.export_mode !== undefined && reqBody.export_mode !== '') {
+							const allowed = new Set(['candidate', 'strict_gate', 'approved_execution']);
+							if (!allowed.has(reqBody.export_mode)) {
+								throw new Error(`未知导出模式 export_mode="${reqBody.export_mode}"，仅支持 candidate / strict_gate / approved_execution`);
+							}
+							return reqBody.export_mode;
+						}
+						if (reqBody.approved_only === true) return 'approved_execution';
+						if (reqBody.strict_gate === true) return 'strict_gate';
+						return 'candidate';
+					};
+
+					const exportMode = resolveExportMode(body);
+					const approvedExecutionOnly = exportMode === 'approved_execution';
+					const isBundle = body.action === 'artifacts.exportBundle';
+
+					const [cases, pointsDoc, factsDoc, featuresDoc, review, outline, deferrals] = await Promise.all([
+						loadArtifact(root, body.project, 'cases'),
 						loadArtifact(root, body.project, 'points'),
+						loadArtifact(root, body.project, 'facts'),
 						loadArtifact(root, body.project, 'features'),
-						loadArtifact(root, body.project, 'facts')
+						loadArtifact(root, body.project, 'review'),
+						loadArtifact(root, body.project, 'outline'),
+						loadArtifact(root, body.project, 'deferrals')
 					]);
+					if (cases.items.length === 0) throw new Error('还没有用例可导出');
+					const selected = isBundle && Array.isArray(body.case_ids) && body.case_ids.length
+						? cases.items.filter((item) => body.case_ids.includes(item.case_id)) : cases.items;
+					if (!selected.length) throw new Error('筛选后没有可导出的用例');
+
+					// 严禁在 approvalAudit 之前原地修改用例字段（R01），确保单表与交付包共享同一份只读质量与摘要判定。
+					const docForAudit = { ...cases, items: selected };
+					const factIds = new Set(factsDoc.items.map((item) => item.fact_id));
+					const approvals = approvalAudit(body.project, { points: pointsDoc, cases: docForAudit }, factIds);
+					const quality = approvals.quality;
+					const lintHardIds = new Set(
+						quality.results.filter((r) => r.hardDefects.some((d) => !String(d.code || '').startsWith('DBC_')))
+							.map((r) => r.case_id || r.candidate_id).filter(Boolean)
+					);
+					const executableApprovedIds = new Set(
+						quality.results.filter((r) => r.executableReady).map((r) => r.case_id).filter(Boolean)
+					);
+
+					const { items: exportable, excluded } = applyReviewExport(
+						docForAudit.items,
+						approvals.decisions,
+						approvedExecutionOnly ? false : (isBundle ? !approvedExecutionOnly : Boolean(body.include_all))
+					);
+					const filteredRaw = approvedExecutionOnly
+						? exportable.filter((item) => executableApprovedIds.has(item.case_id))
+						: (exportMode === 'strict_gate' ? exportable.filter((item) => !lintHardIds.has(item.case_id)) : exportable);
+
+					// 对最终导出的克隆行补充展示用 feature_id 与结构化权威渲染（R01 + R02），绝不修改内存源数据
 					const factFeature = new Map();
 					for (const feature of featuresDoc.items) for (const ref of feature.fact_refs || []) factFeature.set(ref, feature.feature_id);
 					const pointMap = new Map(pointsDoc.items.map((point) => [point.point_id, point]));
-					for (const item of cases.items) {
-						if (item.feature_id) continue;
-						const point = pointMap.get(item.point_id);
-						item.feature_id = (point?.fact_refs || []).map((ref) => factFeature.get(ref)).find(Boolean) || point?.feature_id || '';
-					}
-					const stale = Boolean(cases.source_points_digest && cases.source_points_digest !== digestOf(pointsDoc.items));
-					const moduleLabel = info?.modules?.find((item) => item.id === currentModule())?.name || currentModule();
-					const expOpts = {
-						template: body.export_template || currentConfig().export_template || 'standard',
-						columns: Array.isArray(body.export_columns) && body.export_columns.length ? body.export_columns : currentConfig().export_columns
-					};
-					const factIds = new Set(factsDoc.items.map((item) => item.fact_id));
-					const pointIds = new Set(pointsDoc.items.map((point) => point.point_id));
-					const lintIssues = lint(cases.items, pointIds, factIds, pointMap);
-					const lintHardIds = new Set(lintIssues.filter((e) => e.severity === 'error').map((e) => e.case_id));
-					let quoteWarnCount = 0;
-					let dbcErrCount = 0;
-					const evScoped = await scopedEvidence(body.project).catch(() => null);
-					if (evScoped?.items?.length) quoteWarnCount = auditQuotes(cases.items, evScoped.items).length;
-					const dbcRel = declaredSource('dbc');
-					if (hasCapability('protocol') && dbcRel) {
-						const dbcFile = path.join(root, 'projects', body.project, dbcRel);
-						if (fsSync.existsSync(dbcFile)) {
-							const dbcRows = auditCases(cases.items, parseDbc(dbcFile));
-							const hardDbc = new Set(['unknown_signal', 'unknown_message', 'ambiguous_message', 'value_out_of_range']);
-							dbcErrCount = dbcRows.filter((r) => hardDbc.has(r.status)).length;
+					const filtered = filteredRaw.map((orig) => {
+						const item = structuredClone(orig);
+						if (!item.feature_id) {
+							const point = pointMap.get(item.point_id);
+							item.feature_id = (point?.fact_refs || []).map((ref) => factFeature.get(ref)).find(Boolean) || point?.feature_id || '';
 						}
-					}
-					const mutSummary = auditMutationSensitivity(cases.items).summary;
-					const { items: exportable, excluded } = applyReviewExport(cases.items, approvalAudit(body.project, { points: pointsDoc, cases }, factIds).decisions, Boolean(body.include_all));
-					const filtered = body.strict_gate === true ? exportable.filter((item) => !lintHardIds.has(item.case_id)) : exportable;
-					const file = await exportCases(root, body.project, filtered, moduleLabel || moduleName, `${moduleLabel}-${currentModule()}-draft`, '', cases.version, cases.digest, [], expOpts);
-					const download_url = exportDownloadUrl(file);
-					const selfCheckNotes = [
-						lintHardIds.size ? `结构硬错 ${lintHardIds.size} 条` : null,
-						dbcErrCount ? `DBC 硬缺陷 ${dbcErrCount} 项` : null,
-						quoteWarnCount ? `引号原文待核 ${quoteWarnCount} 条` : null,
-						mutSummary.weak_cases ? `变异敏感度偏弱 ${mutSummary.weak_cases} 条（平均杀伤率 ${mutSummary.avg_kill_rate}）` : null
-					].filter(Boolean);
-					sendJson(res, 200, { ok: true, state: { file, download_url, name: path.basename(file), count: filtered.length, stale, excluded, self_check: { lint_hard: lintHardIds.size, dbc_errors: dbcErrCount, quote_warnings: quoteWarnCount, mutation: mutSummary }, warning: [stale ? '用例基于旧版测试点，建议重跑用例后再导出' : null, excluded ? `已拦截 ${excluded} 条评审未通过的用例，请先在评审台处理` : null, selfCheckNotes.length ? `导出自检：${selfCheckNotes.join('，')}` : null].filter(Boolean).join('；') || null } });
-					return;
-				}
-				case 'artifacts.exportBundle': {
-					const [cases, points, review, outline, deferrals] = await Promise.all(['cases', 'points', 'review', 'outline', 'deferrals'].map((kind) => loadArtifact(root, body.project, kind)));
-					if (cases.items.length === 0) throw new Error('还没有用例可导出');
+						if (Array.isArray(item.expected_items) && item.expected_items.length) {
+							item.expected = renderAuthoritativeExpected(item);
+						}
+						if (Array.isArray(item.step_items) && item.step_items.length) {
+							item.steps = renderAuthoritativeSteps(item);
+						}
+						if (Array.isArray(item.restore_items) && item.restore_items.length) {
+							item.restore_steps = renderAuthoritativeRestore(item);
+						}
+						return item;
+					});
+
 					const info = await findProject(config, body.project);
+					const moduleName = info?.modules?.[0]?.name || '';
 					const moduleLabel = info?.modules?.find((item) => item.id === currentModule())?.name || currentModule();
-					const selected = Array.isArray(body.case_ids) && body.case_ids.length
-						? cases.items.filter((item) => body.case_ids.includes(item.case_id)) : cases.items;
-					if (!selected.length) throw new Error('筛选后没有可导出的用例');
-					const doc = { ...cases, items: selected };
-					for (const item of doc.items) structureCase(item);
-					const model = frozenModel(root, body.project);
-					const accounting = outline.items[0] ? outlineCoverage({ ...outline.items[0], digest: outline.digest }, points, doc, deferrals.items) : [];
-					const approvals = approvalAudit(body.project, { points, cases: doc });
 					const expOpts = {
 						template: body.export_template || currentConfig().export_template || 'standard',
 						columns: Array.isArray(body.export_columns) && body.export_columns.length ? body.export_columns : currentConfig().export_columns
 					};
-					// 候选包用于驱动评审，行集不裁；只把真实结论/发现写回，导出的文件必须看得见未通过项。
-					const file = await exportCases(root, body.project, applyReviewExport(doc.items, approvals.decisions, true).items, moduleLabel, `${moduleLabel}-${currentModule()}-${body.label || 'draft'}`, '', doc.version, doc.digest, [], expOpts);
+
+					if (!isBundle) {
+						const stale = Boolean(cases.source_points_digest && cases.source_points_digest !== digestOf(pointsDoc.items));
+						let quoteWarnCount = 0;
+						const evScoped = await scopedEvidence(body.project).catch(() => null);
+						if (evScoped?.items?.length) quoteWarnCount = auditQuotes(docForAudit.items, evScoped.items).length;
+						const dbcErrCount = quality.defects.filter((d) => d.severity === 'error' && String(d.code || '').startsWith('DBC_')).length;
+						const mutSummary = auditMutationSensitivity(docForAudit.items).summary;
+						const file = await exportCases(root, body.project, filtered, moduleLabel || moduleName, `${moduleLabel}-${currentModule()}-${approvedExecutionOnly ? 'approved' : 'draft'}`, '', cases.version, cases.digest, [], expOpts);
+						const download_url = exportDownloadUrl(file);
+						const selfCheckNotes = [
+							lintHardIds.size ? `结构硬错 ${lintHardIds.size} 条` : null,
+							dbcErrCount ? `DBC 硬缺陷 ${dbcErrCount} 项` : null,
+							quoteWarnCount ? `引号原文待核 ${quoteWarnCount} 条` : null,
+							mutSummary.weak_cases ? `变异敏感度偏弱 ${mutSummary.weak_cases} 条（平均杀伤率 ${mutSummary.avg_kill_rate}）` : null
+						].filter(Boolean);
+						sendJson(res, 200, { ok: true, state: { file, download_url, name: path.basename(file), count: filtered.length, export_mode: exportMode, stale, excluded, self_check: { lint_hard: lintHardIds.size, dbc_errors: dbcErrCount, quote_warnings: quoteWarnCount, mutation: mutSummary, quality_stats: quality.stats }, warning: [stale ? '用例基于旧版测试点，建议重跑用例后再导出' : null, excluded ? `已拦截 ${excluded} 条评审未通过的用例，请先在评审台处理` : null, selfCheckNotes.length ? `导出自检：${selfCheckNotes.join('，')}` : null].filter(Boolean).join('；') || null } });
+						return;
+					}
+
+					const bundleDoc = { ...docForAudit, items: filtered };
+					const model = frozenModel(root, body.project);
+					const accounting = outline.items[0] ? outlineCoverage({ ...outline.items[0], digest: outline.digest }, pointsDoc, bundleDoc, deferrals.items, {
+						quality,
+						equivalenceDecisions: loadReviews(root, body.project).equivalence_decisions
+					}) : [];
+					const file = await exportCases(root, body.project, filtered, moduleLabel, `${moduleLabel}-${currentModule()}-${body.label || (approvedExecutionOnly ? 'approved' : 'draft')}`, '', bundleDoc.version, bundleDoc.digest, [], expOpts);
 					const snapshot = {
 						project: body.project, module: currentModule(), moduleName: moduleLabel,
-						cases: doc, points, review, outline: outline.items[0] || null, accounting,
+						cases: bundleDoc, points: pointsDoc, review, outline: outline.items[0] || null, accounting,
 						run: listRuns(root, body.project).at(-1) || null,
 						approvals,
 						ecsm: model ? { version: model.version, digest: model.digest } : null,
-						status: 'candidate', bench_verified: false, design_evidence_applicable: designEvidenceApplicable(),
+						status: approvedExecutionOnly ? 'approved_execution' : 'candidate', bench_verified: false, design_evidence_applicable: designEvidenceApplicable(),
 						imagesDir: path.join(info.dir, 'design', 'case-images')
 					};
 					const bundle = await exportDelivery(root, body.project, snapshot, file);
@@ -9103,7 +10039,7 @@ export function apply(ctx, config) {
 						{ key: 'md', label: 'Markdown', name: path.basename(bundle.md), url: exportDownloadUrl(bundle.md) },
 						{ key: 'json', label: '结构化 JSON', name: path.basename(bundle.json), url: exportDownloadUrl(bundle.json) }
 					].filter((d) => d.url);
-					sendJson(res, 200, { ok: true, state: { ...bundle, download_url, downloads, count: selected.length, status: 'candidate', bench_verified: false } });
+					sendJson(res, 200, { ok: true, state: { ...bundle, download_url, downloads, count: filtered.length, export_mode: exportMode, status: snapshot.status, bench_verified: false } });
 					return;
 				}
 				case 'evidence.build': {
@@ -9204,24 +10140,8 @@ export function apply(ctx, config) {
 					return;
 				}
 				case 'jobs.enqueue': {
-					const makeJobExecutor = (modId) => async (currentJob, ctrl) => {
-						const payload = { project: body.project, module: modId, kind: currentJob.kind, draft: body.draft ?? false, replace: body.replace ?? false, _job_id: currentJob.job_id, ...(currentJob.params || {}) };
-						let prog = { label: '准备中…', batchDone: 0, batchTotal: 0, produced: 0, failedCount: 0 };
-						const events = await callInternalStream(runGenerate, payload, { ...req.headers }, (ev, d) => {
-							if (ev === 'phase' && d?.label) {
-								prog = { ...prog, label: d.label, batchDone: d.step || prog.batchDone, batchTotal: d.total || prog.batchTotal };
-								ctrl.updateProgress(prog);
-							} else if (ev === 'artifact.updated' && typeof d?.count === 'number') {
-								prog = { ...prog, produced: d.count };
-								ctrl.updateProgress(prog);
-							} else if (ev === 'batch.failed') {
-								prog = { ...prog, failedCount: prog.failedCount + (Array.isArray(d?.point_ids) ? d.point_ids.length : 1) };
-								ctrl.updateProgress(prog);
-							}
-						});
-						return events.findLast((e) => e.event === 'run.end')?.data || null;
-					};
-					const job = enqueueJob(root, body.project, { module: currentModule(), kind: body.kind || 'cases', params: body.params || {} }, makeJobExecutor(currentModule()));
+					const params = { draft: body.draft ?? false, replace: body.replace ?? false, ...(body.params || {}) };
+					const job = enqueueJob(root, body.project, { module: currentModule(), kind: body.kind || 'cases', params }, jobExecutor);
 					sendJson(res, 200, { ok: true, state: { job } });
 					return;
 				}
@@ -9250,26 +10170,11 @@ export function apply(ctx, config) {
 				case 'jobs.retryFailed': {
 					const orig = getJob(root, body.project, String(body.job_id || ''));
 					if (!orig) throw new Error('任务不存在');
-					const makeResumeExecutor = async (currentJob, ctrl) => {
-						const payload = { project: body.project, module: currentJob.module_id, kind: currentJob.kind, draft: false, replace: false, only_failed: true, _job_id: currentJob.job_id, ...(currentJob.params || {}) };
-						let prog = { label: '从断点续跑中…', batchDone: 0, batchTotal: 0, produced: 0, failedCount: 0 };
-						const events = await callInternalStream(runGenerate, payload, { ...req.headers }, (ev, d) => {
-							if (ev === 'phase' && d?.label) {
-								prog = { ...prog, label: d.label, batchDone: d.step || prog.batchDone, batchTotal: d.total || prog.batchTotal };
-								ctrl.updateProgress(prog);
-							} else if (ev === 'artifact.updated' && typeof d?.count === 'number') {
-								prog = { ...prog, produced: d.count };
-								ctrl.updateProgress(prog);
-							} else if (ev === 'batch.failed') {
-								prog = { ...prog, failedCount: prog.failedCount + (Array.isArray(d?.point_ids) ? d.point_ids.length : 1) };
-								ctrl.updateProgress(prog);
-							}
-						});
-						return events.findLast((e) => e.event === 'run.end')?.data || null;
-					};
+					const pending = [...new Set([...(orig.result?.failed_ids || []), ...(orig.result?.pending_ids || [])])];
 					const job = body.action === 'jobs.retryFailed' && orig.status === 'completed'
-						? enqueueJob(root, body.project, { module: orig.module_id, kind: orig.kind, params: { ...(orig.params || {}), only_failed: true } }, makeResumeExecutor)
-						: resumeJob(root, body.project, String(body.job_id || ''), makeResumeExecutor);
+						? enqueueJob(root, body.project, { module: orig.module_id, kind: orig.kind,
+							params: { ...(pending.length ? { point_ids: pending } : {}), ...(orig.params || {}), only_failed: true, replace: false } }, jobExecutor)
+						: resumeJob(root, body.project, orig.job_id, jobExecutor);
 					sendJson(res, 200, { ok: true, state: { job } });
 					return;
 				}
@@ -9283,6 +10188,35 @@ export function apply(ctx, config) {
 		}
 	};
 
+	// Jobs are created by the authenticated API. Replaying its persisted request does not need session headers.
+	const jobExecutor = async (job, ctrl) => {
+		const payload = {
+			draft: false, replace: false, ...job.params,
+			project: job.project_id, module: job.module_id, kind: job.kind, _job_id: job.job_id
+		};
+		if (job.resume_pending && job.kind === 'cases') {
+			payload._resume_job = true;
+			payload.only_failed = false;
+		}
+		let progress = { label: job.resume_pending ? '从断点续跑中…' : '准备中…', batchDone: 0, batchTotal: 0, produced: job.progress?.produced || 0, failedCount: 0 };
+		const events = await callInternalStream((req, res) => runGenerate(req, res, true), payload, {}, (ev, data) => {
+			if (ev === 'phase' && data?.label) {
+				progress = { ...progress, label: data.label, batchDone: data.step ?? progress.batchDone, batchTotal: data.total ?? progress.batchTotal };
+			} else if (ev === 'artifact.updated' && typeof data?.count === 'number') {
+				progress = { ...progress, produced: data.count };
+			} else if (ev === 'batch.failed') {
+				progress = { ...progress, failedCount: progress.failedCount + (data?.point_ids?.length || 1) };
+			} else return;
+			ctrl.updateProgress(progress);
+		});
+		const result = events.findLast((entry) => entry.event === 'run.end')?.data;
+		if (!result && !ctrl.isPaused()) throw new Error('后台生成缺少结束回执');
+		if (result?.stopped && !ctrl.isPaused()) throw new Error(String(result.stopped));
+		return result;
+	};
+
+	ctx.effect(() => recoverJobs(root, jobExecutor, (project, error) =>
+		console.warn(`cts-agent: 无法恢复 ${project} 的后台任务：${error.message}`)), 'cts-agent: recover jobs');
 	ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: API, handler: (req, res) => isolateScope(() => handle(req, res)) }), `cts-agent: POST ${API}`);
 	ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: CHAT, handler: (req, res) => isolateScope(() => runChat(req, res)) }), `cts-agent: POST ${CHAT}`);
 	ctx.effect(() => ctx.webServer.register({ kind: 'exact', path: GENERATE, handler: (req, res) => isolateScope(() => runGenerate(req, res)) }), `cts-agent: POST ${GENERATE}`);
@@ -9330,7 +10264,11 @@ export function apply(ctx, config) {
 				res.statusCode = 200;
 				res.setHeader('content-type', mime);
 				if (url.searchParams.get('inline') !== '1') {
-					res.setHeader('content-disposition', `attachment; filename*=UTF-8''${encodeURIComponent(filename)}`);
+					const extName = path.extname(filename);
+					const stem = extName ? filename.slice(0, -extName.length) : filename;
+					const asciiStem = stem.replace(/[^\x20-\x7E]+/g, '_').replace(/^_+|_+$/g, '') || 'cts-export';
+					const fallback = `${asciiStem}${extName}`;
+					res.setHeader('content-disposition', `attachment; filename="${fallback}"; filename*=UTF-8''${encodeURIComponent(filename)}`);
 				}
 				res.setHeader('cache-control', 'no-store');
 				res.end(buffer);
@@ -9474,6 +10412,7 @@ export function apply(ctx, config) {
 			});
 			oauthServer.on('error', () => { oauthServer = null; });
 			oauthServer.listen(OAUTH_PORT, '127.0.0.1');
+			oauthServer.unref?.();
 		} catch {
 			oauthServer = null;
 		}

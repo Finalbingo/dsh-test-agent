@@ -149,7 +149,7 @@ function createOpenAiCompatibleLlm() {
 		async resolveModelInfo() {
 			return { inputModalities: ['text', 'image'] };
 		},
-		async *stream({ model, messages, maxTokens = 6000 }) {
+		async *stream({ model, messages, maxTokens = 6000, reasoningEffort }) {
 			const cfg = loadLlmConfig();
 			if (!cfg.apiKey) {
 				yield {
@@ -159,57 +159,87 @@ function createOpenAiCompatibleLlm() {
 				return;
 			}
 			const endpoint = `${cfg.baseUrl}/chat/completions`;
-			const res = await fetch(endpoint, {
+			const IDLE_TIMEOUT_MS = 90_000;
+			const baseBody = {
+				model: model || cfg.model || DEFAULT_MODEL,
+				messages: toOpenAiMessages(messages),
+				max_tokens: maxTokens,
+				stream: true
+			};
+			const ctrl = new AbortController();
+			let timer = null;
+			const resetTimer = () => {
+				if (timer) clearTimeout(timer);
+				timer = setTimeout(() => ctrl.abort(new Error('LLM_TIMEOUT')), IDLE_TIMEOUT_MS);
+			};
+			const sendReq = (extra = {}) => fetch(endpoint, {
 				method: 'POST',
 				headers: {
 					'content-type': 'application/json',
 					authorization: `Bearer ${cfg.apiKey}`
 				},
-				body: JSON.stringify({
-					model: model || cfg.model || DEFAULT_MODEL,
-					messages: toOpenAiMessages(messages),
-					max_tokens: maxTokens,
-					stream: true
-				})
+				signal: ctrl.signal,
+				body: JSON.stringify({ ...baseBody, ...extra })
 			});
-			if (!res.ok || !res.body) {
-				const errBody = await res.text().catch(() => '');
-				yield {
-					type: 'finish',
-					reason: { kind: 'error', failure: { code: `HTTP_${res.status}`, message: `模型接口请求失败 (${res.status}): ${errBody.slice(0, 300)}` } }
-				};
-				return;
-			}
-			const reader = res.body.getReader();
-			const decoder = new TextDecoder();
-			let buf = '';
-			while (true) {
-				const { done, value } = await reader.read();
-				if (done) break;
-				buf += decoder.decode(value, { stream: true });
-				const lines = buf.split(/\r?\n/);
-				buf = lines.pop() || '';
-				for (const line of lines) {
-					const trimmed = line.trim();
-					if (!trimmed.startsWith('data:')) continue;
-					const dataStr = trimmed.slice(5).trim();
-					if (!dataStr) continue;
-					if (dataStr === '[DONE]') {
-						yield { type: 'finish', reason: { kind: 'stop' } };
-						return;
-					}
-					try {
-						const payload = JSON.parse(dataStr);
-						const delta = payload?.choices?.[0]?.delta?.content;
-						if (typeof delta === 'string' && delta.length > 0) {
-							yield { type: 'text-delta', text: delta };
+			try {
+				resetTimer();
+				let res = await sendReq(reasoningEffort === 'off' ? { thinking: { type: 'disabled' } } : {});
+				if (res.status === 400 && reasoningEffort === 'off') {
+					resetTimer();
+					res = await sendReq({});
+				}
+				resetTimer();
+				if (!res.ok || !res.body) {
+					const errBody = await res.text().catch(() => '');
+					yield {
+						type: 'finish',
+						reason: { kind: 'error', failure: { code: `HTTP_${res.status}`, message: `模型接口请求失败 (${res.status}): ${errBody.slice(0, 300)}` } }
+					};
+					return;
+				}
+				const reader = res.body.getReader();
+				const decoder = new TextDecoder();
+				let buf = '';
+				while (true) {
+					const { done, value } = await reader.read();
+					if (done) break;
+					resetTimer();
+					buf += decoder.decode(value, { stream: true });
+					const lines = buf.split(/\r?\n/);
+					buf = lines.pop() || '';
+					for (const line of lines) {
+						const trimmed = line.trim();
+						if (!trimmed.startsWith('data:')) continue;
+						const dataStr = trimmed.slice(5).trim();
+						if (!dataStr) continue;
+						if (dataStr === '[DONE]') {
+							yield { type: 'finish', reason: { kind: 'stop' } };
+							return;
 						}
-					} catch {
-						// 忽略不完整的 SSE 分片行
+						try {
+							const payload = JSON.parse(dataStr);
+							const delta = payload?.choices?.[0]?.delta?.content;
+							if (typeof delta === 'string' && delta.length > 0) {
+								yield { type: 'text-delta', text: delta };
+							}
+						} catch {
+							// 忽略不完整的 SSE 分片行
+						}
 					}
 				}
+				yield { type: 'finish', reason: { kind: 'stop' } };
+			} catch (err) {
+				if (ctrl.signal.aborted) {
+					yield {
+						type: 'finish',
+						reason: { kind: 'error', failure: { code: 'LLM_TIMEOUT', message: '模型响应超时（90s 无新数据）' } }
+					};
+					return;
+				}
+				throw err;
+			} finally {
+				if (timer) clearTimeout(timer);
 			}
-			yield { type: 'finish', reason: { kind: 'stop' } };
 		}
 	};
 }
@@ -253,20 +283,14 @@ function standaloneHtml() {
       load(mod) { window.__CTS_MODULE__ = mod; }
     };
   </script>
-  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
-  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
-  <script>
-    if (!window.React) {
-      document.write('<script crossorigin src="https://cdn.jsdelivr.net/npm/react@18/umd/react.production.min.js"><\\/script>');
-      document.write('<script crossorigin src="https://cdn.jsdelivr.net/npm/react-dom@18/umd/react-dom.production.min.js"><\\/script>');
-    }
-  </script>
+  <script src="/cts/react.production.min.js"></script>
+  <script src="/cts/react-dom.production.min.js"></script>
   <script src="/cts/client.js"></script>
   <script>
     (function boot() {
       var rootEl = document.getElementById('cts-standalone-root');
       if (!window.React || !window.ReactDOM) {
-        rootEl.innerHTML = '<div class="cts-boot-err">React 运行时加载失败，请检查网络连接。</div>';
+        rootEl.innerHTML = '<div class="cts-boot-err">React 运行时加载失败，请检查安装包静态资源。</div>';
         return;
       }
       if (!window.__CTS_MODULE__) {
@@ -336,10 +360,19 @@ const server = http.createServer(async (req, res) => {
 		res.end(standaloneHtml());
 		return;
 	}
-	if (req.method === 'GET' && pathname === '/cts/client.js') {
-		const js = await fs.readFile(path.join(ROOT_DIR, 'client.js'), 'utf8');
-		res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' });
-		res.end(js);
+	const javascript = {
+		'/cts/client.js': 'client.js',
+		'/cts/react.production.min.js': 'vendor/react/react.production.min.js',
+		'/cts/react-dom.production.min.js': 'vendor/react/react-dom.production.min.js'
+	};
+	if (req.method === 'GET' && Object.hasOwn(javascript, pathname)) {
+		try {
+			const js = await fs.readFile(path.join(ROOT_DIR, javascript[pathname]));
+			res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'cache-control': 'no-store' });
+			res.end(js);
+		} catch {
+			res.writeHead(500).end('安装包缺少静态资源');
+		}
 		return;
 	}
 	if (req.method === 'GET' && pathname === '/favicon.svg') {
@@ -402,6 +435,8 @@ const server = http.createServer(async (req, res) => {
 		if (!res.writableEnded) res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }));
 	}
 });
+
+server.requestTimeout = 0;
 
 server.listen(PORT, HOST, () => {
 	console.log(`CTS 测试工作台已启动: http://${HOST}:${PORT}`);

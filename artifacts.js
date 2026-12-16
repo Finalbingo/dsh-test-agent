@@ -5,6 +5,7 @@
  * the store stays testable without a provider.
  */
 import fs from 'node:fs/promises';
+import fsSync from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { currentModule, surfaces, defaultSurface, signalPrefixes, termsPattern, configTerms, dutNode } from './scope.js';
@@ -12,7 +13,8 @@ import { buildWorkbook, buildXlsx } from './xlsx.js';
 import { caseFigurePath, renderVisual } from './case-visuals.js';
 import { compose } from './skills.js';
 import { stepDigest, stepKey } from './steps.js';
-import { buildStructuredCase, validateAnchors, withSourceGaps, renderLegacyFields } from './case-structure.js';
+import { buildStructuredCase, validateAnchors, withSourceGaps, renderLegacyFields, auditStructuredDisplayDrift, renderAuthoritativeExpected, renderAuthoritativeSteps, renderAuthoritativeRestore } from './case-structure.js';
+import { auditCaseNumerics, targetsSemanticallyEquivalent } from './numeric-audit.js';
 import { formatSemanticDesignEvidence, stripDesignComponentPrefix, evidenceItems } from './evidence.js';
 
 const KINDS = ['facts', 'points', 'cases'];
@@ -21,12 +23,43 @@ export function artifactsDir(dataRoot, projectId) {
 	return path.join(dataRoot, 'artifacts', projectId, currentModule());
 }
 
-export async function load(dataRoot, projectId, kind) {
-	try {
-		return JSON.parse(await fs.readFile(path.join(artifactsDir(dataRoot, projectId), `${kind}.json`), 'utf8'));
-	} catch {
-		return { version: 0, updatedAt: null, items: [] };
+function makeReadError(err, filePath, meta = {}) {
+	const artifact = meta.artifact || path.basename(filePath);
+	if (err instanceof SyntaxError) {
+		const e = new Error(`产物文件损坏（JSON 解析失败）：${artifact}`);
+		e.code = 'ARTIFACT_CORRUPTED';
+		e.artifact = artifact;
+		e.file = filePath;
+		return e;
 	}
+	const e = new Error(`产物文件读取失败（${err?.code || 'IO'}）：${artifact}`);
+	e.code = 'ARTIFACT_READ_ERROR';
+	e.causeCode = err?.code || '';
+	e.artifact = artifact;
+	e.file = filePath;
+	return e;
+}
+
+export async function readJsonSafe(filePath, fallback, meta = {}) {
+	try {
+		return JSON.parse(await fs.readFile(filePath, 'utf8'));
+	} catch (err) {
+		if (err?.code === 'ENOENT') return typeof fallback === 'function' ? fallback() : fallback;
+		throw makeReadError(err, filePath, meta);
+	}
+}
+
+export function readJsonSafeSync(filePath, fallback, meta = {}) {
+	try {
+		return JSON.parse(fsSync.readFileSync(filePath, 'utf8'));
+	} catch (err) {
+		if (err?.code === 'ENOENT') return typeof fallback === 'function' ? fallback() : fallback;
+		throw makeReadError(err, filePath, meta);
+	}
+}
+
+export async function load(dataRoot, projectId, kind) {
+	return readJsonSafe(path.join(artifactsDir(dataRoot, projectId), `${kind}.json`), () => ({ version: 0, updatedAt: null, items: [] }), { artifact: kind });
 }
 
 /** Keep the previous revision on disk before an overwrite; cheap undo and audit trail. */
@@ -42,6 +75,12 @@ export async function archive(dataRoot, projectId, kind) {
 		for (const stale of entries.slice(0, Math.max(0, entries.length - 20))) {
 			await fs.unlink(path.join(dir, stale)).catch(() => {});
 		}
+		// 归档/重建时清理已失效的提交槽，避免旧槽阻碍重新初始化
+		const baseDir = artifactsDir(dataRoot, projectId);
+		const slots = (await fs.readdir(baseDir).catch(() => [])).filter((name) => name.startsWith(`.${kind}.v`) && name.endsWith('.commit'));
+		for (const slot of slots) {
+			await fs.unlink(path.join(baseDir, slot)).catch(() => {});
+		}
 		return true;
 	} catch {
 		return false;
@@ -53,32 +92,220 @@ export function digestOf(items) {
 	return crypto.createHash('sha256').update(JSON.stringify(items)).digest('hex').slice(0, 16);
 }
 
-export async function save(dataRoot, projectId, kind, document) {
+export async function save(dataRoot, projectId, kind, document, options = {}) {
 	const dir = artifactsDir(dataRoot, projectId);
 	await fs.mkdir(dir, { recursive: true });
-	const next = {
-		version: (document.version || 0) + 1,
-		updatedAt: new Date().toISOString(),
-		digest: digestOf(document.items),
-		...(document.meta || {}),
-		items: document.items
-	};
 	const target = path.join(dir, `${kind}.json`);
+	const pubLock = path.join(dir, `.${kind}.publish.lock`);
+	const pubOwnerId = crypto.randomUUID();
+	const started = Date.now();
+	const waitLimitMs = Number.isFinite(options.publishLockTimeoutMs) && options.publishLockTimeoutMs > 0 ? options.publishLockTimeoutMs : 15000;
+	for (;;) {
+		try {
+			await fs.writeFile(pubLock, JSON.stringify({ pid: process.pid, ownerId: pubOwnerId, at: Date.now() }), { flag: 'wx' });
+			break;
+		} catch (err) {
+			if (err.code !== 'EEXIST') throw err;
+			const st = await fs.stat(pubLock).catch(() => null);
+			let ownerExited = false;
+			if (st) {
+				try {
+					const lockInfo = JSON.parse(await fs.readFile(pubLock, 'utf8'));
+					if (Number.isInteger(lockInfo?.pid) && lockInfo.pid > 0) process.kill(lockInfo.pid, 0);
+				} catch (readErr) {
+					ownerExited = readErr.code === 'ESRCH';
+				}
+			}
+			// 仅当持锁进程已退出（ESRCH）或无心跳超过 60s 时才接管，绝不因 5000ms 无条件强删活跃发布者锁
+			if (st && (ownerExited || Date.now() - st.mtimeMs > 60000)) {
+				const latest = await fs.stat(pubLock).catch(() => null);
+				if (latest?.ino === st.ino && latest?.mtimeMs === st.mtimeMs) {
+					await fs.unlink(pubLock).catch(() => {});
+					continue;
+				}
+			}
+			if (Date.now() - started > waitLimitMs) throw new Error(`工件发布临界区繁忙：${kind}`);
+			await new Promise((r) => setTimeout(r, 20));
+		}
+	}
+	const heartbeatTimer = setInterval(async () => {
+		try {
+			const cur = JSON.parse(await fs.readFile(pubLock, 'utf8'));
+			if (cur?.ownerId !== pubOwnerId) return;
+			const now = new Date();
+			await fs.utimes(pubLock, now, now).catch(() => {});
+		} catch {
+			// 忽略
+		}
+	}, 1000);
+	if (typeof heartbeatTimer.unref === 'function') heartbeatTimer.unref();
+
 	const staging = target + '.' + crypto.randomUUID() + '.tmp';
 	try {
+		if (typeof options.lockCheck === 'function') {
+			await options.lockCheck();
+		}
+		let diskVersion = 0;
+		try {
+			const raw = await fs.readFile(target, 'utf8');
+			const parsed = JSON.parse(raw);
+			if (Number.isInteger(parsed?.version)) diskVersion = parsed.version;
+		} catch (readErr) {
+			if (readErr.code !== 'ENOENT') throw readErr;
+		}
+		if (options.expectedVersion !== undefined && diskVersion !== options.expectedVersion) {
+			const err = new Error(`工件 ${kind} 版本冲突：期望 ${options.expectedVersion}，磁盘实际 ${diskVersion}`);
+			err.code = 'VERSION_CONFLICT';
+			err.expectedVersion = options.expectedVersion;
+			err.actualVersion = diskVersion;
+			throw err;
+		}
+		if (document.version !== undefined && diskVersion > document.version) {
+			const err = new Error(`工件 ${kind} 已被更新版本覆盖：提交基于 v${document.version}，磁盘当前已为 v${diskVersion}`);
+			err.code = 'VERSION_CONFLICT';
+			err.expectedVersion = document.version;
+			err.actualVersion = diskVersion;
+			throw err;
+		}
+		const baseVer = document.version !== undefined ? document.version : diskVersion;
+		const nextVersion = baseVer + 1;
+		const next = {
+			version: nextVersion,
+			updatedAt: new Date().toISOString(),
+			digest: digestOf(document.items),
+			...(document.meta || {}),
+			items: document.items
+		};
 		await fs.writeFile(staging, JSON.stringify(next, null, 1), 'utf8');
-		await fs.rename(staging, target);
+
+		if (typeof options._testBeforeRename === 'function') {
+			await options._testBeforeRename({ dir, target, pubLock, nextVersion, pubOwnerId });
+		}
+		// 最终发布前原子门禁：复核外部主锁、发布锁所有权，并抢占不可覆盖的版本提交槽（wx）
+		if (typeof options.lockCheck === 'function') {
+			await options.lockCheck();
+		}
+		try {
+			const curPub = JSON.parse(await fs.readFile(pubLock, 'utf8'));
+			if (curPub?.ownerId !== pubOwnerId) {
+				const err = new Error(`工件 ${kind} 发布锁所有权已丢失`);
+				err.code = 'LOCK_LOST';
+				throw err;
+			}
+		} catch (pubErr) {
+			if (pubErr?.code === 'LOCK_LOST') throw pubErr;
+			const lost = new Error(`工件 ${kind} 发布锁已丢失`);
+			lost.code = 'LOCK_LOST';
+			throw lost;
+		}
+		const commitSlot = path.join(dir, `.${kind}.v${nextVersion}.commit`);
+		const slotPayload = () => JSON.stringify({ ownerId: pubOwnerId, pid: process.pid, status: 'pending', at: Date.now() });
+		let slotClaimed = false;
+		for (let attempt = 0; attempt < 2; attempt += 1) {
+			try {
+				await fs.writeFile(commitSlot, slotPayload(), { flag: 'wx' });
+				slotClaimed = true;
+				break;
+			} catch (slotErr) {
+				if (slotErr.code !== 'EEXIST') throw slotErr;
+				// 先检查真实磁盘版本号是否已 >= nextVersion
+				let latestDiskVer = 0;
+				try {
+					const curDisk = JSON.parse(await fs.readFile(target, 'utf8'));
+					if (Number.isInteger(curDisk?.version)) latestDiskVer = curDisk.version;
+				} catch {
+					// 忽略
+				}
+				if (latestDiskVer >= nextVersion) {
+					const err = new Error(`工件 ${kind} 版本 v${nextVersion} 已提交落盘，拒绝覆盖`);
+					err.code = 'VERSION_CONFLICT';
+					err.expectedVersion = baseVer;
+					err.actualVersion = latestDiskVer;
+					throw err;
+				}
+				const slotStat = await fs.stat(commitSlot).catch(() => null);
+				let slotDeadOrStale = false;
+				if (slotStat) {
+					try {
+						const slotInfo = JSON.parse(await fs.readFile(commitSlot, 'utf8'));
+						if (slotInfo?.status === 'committed') {
+							const err = new Error(`工件 ${kind} 版本 v${nextVersion} 已被并发提交，拒绝覆盖`);
+							err.code = 'VERSION_CONFLICT';
+							err.expectedVersion = baseVer;
+							err.actualVersion = nextVersion;
+							throw err;
+						}
+						if (Number.isInteger(slotInfo?.pid) && slotInfo.pid > 0) {
+							try {
+								process.kill(slotInfo.pid, 0);
+							} catch (killErr) {
+								if (killErr.code === 'ESRCH') slotDeadOrStale = true;
+							}
+						}
+						if (Date.now() - slotStat.mtimeMs > 60000) slotDeadOrStale = true;
+					} catch (parseErr) {
+						if (parseErr?.code === 'VERSION_CONFLICT') throw parseErr;
+						slotDeadOrStale = true;
+					}
+				}
+				if (attempt === 0 && slotDeadOrStale && slotStat) {
+					const curStat = await fs.stat(commitSlot).catch(() => null);
+					if (curStat?.ino === slotStat.ino) {
+						await fs.unlink(commitSlot).catch(() => {});
+						continue;
+					}
+				}
+				const err = new Error(`工件 ${kind} 版本 v${nextVersion} 已被并发提交，拒绝覆盖`);
+				err.code = 'VERSION_CONFLICT';
+				err.expectedVersion = baseVer;
+				err.actualVersion = nextVersion;
+				throw err;
+			}
+		}
+		if (!slotClaimed) {
+			const err = new Error(`工件 ${kind} 版本 v${nextVersion} 提交槽抢占失败`);
+			err.code = 'VERSION_CONFLICT';
+			throw err;
+		}
+		const doRename = typeof options._testRename === 'function'
+			? () => options._testRename(staging, target)
+			: () => fs.rename(staging, target);
+		try {
+			await doRename();
+		} catch (renameErr) {
+			// rename 失败（如短暂 EIO）：仅当自己仍持有该 pending 槽位时安全回滚释放，确保后续写入可恢复
+			try {
+				const curSlot = JSON.parse(await fs.readFile(commitSlot, 'utf8'));
+				if (curSlot?.ownerId === pubOwnerId && curSlot?.status === 'pending') {
+					await fs.unlink(commitSlot).catch(() => {});
+				}
+			} catch {
+				// 已不存在时忽略
+			}
+			throw renameErr;
+		}
+		await fs.writeFile(commitSlot, JSON.stringify({ ownerId: pubOwnerId, pid: process.pid, status: 'committed', at: Date.now() }), 'utf8').catch(() => {});
+		if (nextVersion > 4) {
+			await fs.unlink(path.join(dir, `.${kind}.v${nextVersion - 4}.commit`)).catch(() => {});
+		}
+		return next;
 	} finally {
-		await fs.rm(staging, { force: true });
+		clearInterval(heartbeatTimer);
+		await fs.rm(staging, { force: true }).catch(() => {});
+		try {
+			const curPub = JSON.parse(await fs.readFile(pubLock, 'utf8'));
+			if (curPub?.ownerId === pubOwnerId) await fs.unlink(pubLock).catch(() => {});
+		} catch {
+			// 已不存在时安全忽略
+		}
 	}
-	return next;
 }
 
 const list = (value) => (Array.isArray(value) ? value : []).filter((item) => item && typeof item === 'object');
 const strings = (value) => (Array.isArray(value) ? value : []).filter((item) => typeof item === 'string');
 const text = (value) => String(value ?? '').trim();
 
-export const FACT_TYPES = ['feature', 'state', 'control', 'signal', 'rule', 'criterion'];
+export const FACT_TYPES = ['feature', 'state', 'control', 'signal', 'rule', 'criterion', 'scope'];
 
 /** Task half of the prompt: payload + three-source context + output schema (rules come from the skill). */
 export function factTask(items, projectName, history = [], context = null) {
@@ -104,7 +331,7 @@ export function factTask(items, projectName, history = [], context = null) {
 		`当前项目：${projectName}。下面是要处理的证据片段，每条都有编号。`,
 		historyBlock,
 		refBlock,
-		'输出 JSON：{"facts":[{"type":"feature|state|control|signal|rule|criterion","statement":"…","evidence_refs":["E-0001"]}]}',
+		`输出 JSON：{"facts":[{"type":"${FACT_TYPES.join('|')}","statement":"…","evidence_refs":["E-0001"]}]}` ,
 		'',
 		block
 	].filter(Boolean).join('\n');
@@ -252,14 +479,14 @@ export function casePrompt(points, projectName, hints = {}) {
 	}).join('\n\n');
 	return compose('cts-case-authoring',
 		`当前项目：${projectName}；默认界面入口：${surface}。请按上方 Skill 规范，每条测试点生成一条用例（输出完整结构化字段）。`,
-		'输出 JSON：{"cases":[{"point_id":"T-0001","case_role":"按指定角色填写，常规用 primary","title":"…","type":"…","priority":"P0","precondition":"…",'
+		'输出 JSON：{"cases":[{"point_id":"T-0001","case_role":"按指定角色填写，常规用 primary","title":"…","type":"功能|可靠性|健壮性|性能","priority":"P0","precondition":"…",'
 		+ '"prepare_items":[{"key":"p1","text":"…","object":"…","target":"…","establish":"如何建立","read_back":"从哪里读回哪个独立反馈信号及取值，并与哪个 UI 状态核对","on_failure":"…"}],'
 		+ '"steps":[{"key":"click","role":"action","text":"…"},{"key":"read","role":"observe","text":"…"}],'
 		+ '"expected_items":[{"key":"e1","assertion_ref":"判据清单里方括号内的 ID，原样照抄","trigger":"click","observe":"read","object":"…","target":"…","kind":"沿用清单 kind，如 ui_immediate、can_request、can_feedback、ui_feedback、ui_feedback_30s 或 state_observation","evidence_ref":"本版原文引用","frames":0,"since":"","delay_s":0,"unresolved":""}],'
 		+ '"restore_items":[{"key":"r1","text":"…","baseline":"…","read_back":"…","on_failure":"…"}],'
 		+ '"deferred_items":[{"assertion_ref":"清单判据 ID","object":"…","target":"…","kind":"…","evidence_ref":"本版原文引用","frames":0,"since":"","delay_s":0,"unresolved":"为什么现在判不了"}],'
 		+ '"failure_policy":"…","basis":"依据测试点 T-0001、事实 F-0001"}]}',
-		`本轮硬契约：触发前基线读回写入 prepare_items（有唯一对端反馈信号时必须在 prepare_items[].read_back 写明从哪里读哪个反馈信号及支持本例目标初态的取值，并与对应 UI 状态核对；严禁读回被测方外发请求信号充当初态证据，严禁把触发前基线推到 steps 第一步 S01）；正文控件名统一使用可追溯到 PRD 的业务名（不得将设计节点几何尺寸或内部组件分类标记写进步骤或预期）；steps 每步以地点开头（如「在${surface}…／在原始采集记录中…／在采集工具中…／在本版原文文档中…」），每条界面观察步最多一对【】且与对应 object 逐字一致；expected_items 的 trigger/observe 必须引用 steps.key，每条 expected_items 与 deferred_items 必填 evidence_ref，判据清单每项均须按原 assertion_ref 落入 expected_items 或 deferred_items（标【阻断缺口】者落入 deferred_items）。`,
+		`本轮硬契约：触发前基线读回写入 prepare_items（有唯一对端反馈信号时必须在 prepare_items[].read_back 写明从哪里读哪个反馈信号及支持本例目标初态的取值，并与对应 UI 状态核对；严禁读回被测方外发请求信号充当初态证据，严禁把触发前基线推到 steps 第一步 S01）；正文控件名统一使用可追溯到 PRD 的业务名（不得将设计节点几何尺寸或内部组件分类标记写进步骤或预期）；steps 每步必须在开头明确写出具体页面、窗口、物理接口或设备位置（如「在${surface}…／在原始采集记录中…／在采集工具中…」），禁止写读取文档/功能清单/修订记录步骤；每条界面观察步最多一对【】且与对应 object 逐字一致；expected_items[].target 必须严格沿用测试点来源义务的原文目标，严禁擅自添加“显示为”前缀或在末尾追加括号补充说明；ui_immediate/ui_feedback/can_request/can_feedback 判据必须通过 trigger 绑定到一条 role 为 action 的真实触发步骤，observe 绑定到对应 observe 步骤；每条 expected_items 与 deferred_items 必填 evidence_ref，判据清单每项均须按原 assertion_ref 落入 expected_items 或 deferred_items（标【阻断缺口】者落入 deferred_items）。`,
 		block
 	);
 }
@@ -281,7 +508,7 @@ export function parseJson(textValue) {
 export function mergeFacts(existing, raw, evidenceIds, options = {}) {
 	const key = (value) => String(value || '')
 		.normalize('NFKC')
-		.replace(/[\s，。；：、,.!?！？;:"'“”()（）【】\[\]]/g, '')
+		.replace(/[\s，。；：、,!?！？;:"'“”()（）【】\[\]]|(?<!\d)\.(?!\d)/g, '')
 		.toLowerCase();
 	const seen = new Set(existing.map((fact) => key(fact.statement)));
 	const designEvidenceIds = options?.designEvidenceIds instanceof Set ? options.designEvidenceIds : null;
@@ -298,9 +525,22 @@ export function mergeFacts(existing, raw, evidenceIds, options = {}) {
 				.trim();
 		}
 		if (statement === '' || refs.length === 0 || seen.has(key(statement))) continue;
+		const rawType = text(item.type);
+		if (!FACT_TYPES.includes(rawType)) {
+			if (Array.isArray(options?.diagnostics)) {
+				options.diagnostics.push({
+					code: 'UNKNOWN_FACT_TYPE',
+					raw_type: rawType,
+					statement,
+					evidence_refs: [...new Set(refs)],
+					action: 'rejected'
+				});
+			}
+			continue;
+		}
 		seen.add(key(statement));
 		added.push({
-			type: FACT_TYPES.includes(item.type) ? item.type : 'feature',
+			type: rawType,
 			statement,
 			evidence_refs: [...new Set(refs)],
 			status: 'candidate'
@@ -382,6 +622,25 @@ export function mergePoints(existing, raw, factIds, { requireEvidence = false, t
 	return added;
 }
 
+export function normalizeCaseType(item, point = null) {
+	const rules = Array.isArray(point?.rule_ids) ? point.rule_ids : [];
+	const corpus = [item?.type, point?.type, item?.title, item?.precondition, item?.expected].filter(Boolean).join(' ');
+	if (rules.some((r) => r === 'boundary' || r === 'exception')
+		|| /健壮|边界|越界|超限|无效|非法|拦截|拒绝|损坏|不支持|错误码/.test(corpus)) return '健壮性';
+	if (rules.some((r) => r === 'recovery' || r === 'timeout')
+		|| /可靠|恢复|记忆|重启|断电|休眠|唤醒|重连|超时|掉线|断开/.test(corpus)) return '可靠性';
+	if (/性能|响应时间|加载时长|帧率|CPU|内存|耗时|秒内完成/.test(corpus)) return '性能';
+	return '功能';
+}
+
+export function formatExportPriority(priority) {
+	const p = String(priority || '').trim().toUpperCase();
+	if (p === 'P0' || p === 'P1') return '高';
+	if (p === 'P2') return '中';
+	if (p === 'P3') return '低';
+	return String(priority || '').trim() || '';
+}
+
 function matchesAssertionObject(source, entry) {
 	if (!source) return false;
 	if (source.kind?.startsWith('can_')) return text(source.object) === text(entry.object);
@@ -432,16 +691,30 @@ export function mergeCasesDetailed(existing, raw, pointIds, pointMap = new Map()
 		const hasPointAssertions = Array.isArray(point?.expected_items) && point.expected_items.length > 0;
 		const deferredOnly = expected ? [] : list(item.deferred_items).filter((entry) => text(entry.unresolved)
 			&& (!hasPointAssertions || point.expected_items.some((source) => source.id === entry.assertion_ref)));
+		const needsClarification = !hasPointAssertions && deferredOnly.some((entry) => text(entry.object))
+			&& steps.length > 0;
 		const reason = !pointIds.has(pointId) ? 'POINT_MISSING'
 			: title === '' ? 'TITLE_MISSING'
-			: expected === '' ? (deferredOnly.length ? 'NO_EXECUTABLE_ASSERTIONS' : 'EXPECTED_EMPTY')
+			: expected === '' && !needsClarification ? (deferredOnly.length ? 'NO_EXECUTABLE_ASSERTIONS' : 'EXPECTED_EMPTY')
 			: steps.length === 0 ? 'STEPS_EMPTY'
 			: seen.has(identity) ? 'DUPLICATE' : '';
+		const variantKey = caseVariant({ point_id: pointId, case_role: role });
+		const candId = text(item.candidate_id);
+		const pushDrop = (extra) => dropped.push({
+			point_id: pointId,
+			variant_id: role,
+			variant_key: variantKey,
+			...(candId ? { candidate_id: candId } : {}),
+			...extra
+		});
 		if (reason !== '') {
-			dropped.push({ point_id: pointId, reason, ...(reason === 'NO_EXECUTABLE_ASSERTIONS' ? {
-				assertion_refs: [...new Set(deferredOnly.map((entry) => text(entry.assertion_ref)))],
-				issues: deferredOnly.map((entry) => ({ message: text(entry.unresolved) }))
-			} : {}) });
+			pushDrop({
+				reason,
+				...(reason === 'NO_EXECUTABLE_ASSERTIONS' ? {
+					assertion_refs: [...new Set(deferredOnly.map((entry) => text(entry.assertion_ref)))],
+					issues: deferredOnly.map((entry) => ({ message: text(entry.unresolved) }))
+				} : {})
+			});
 			continue;
 		}
 		const derivedRefs = point && Array.isArray(point.fact_refs) ? point.fact_refs.join(';') : '';
@@ -455,8 +728,10 @@ export function mergeCasesDetailed(existing, raw, pointIds, pointMap = new Map()
 			failure_policy: text(item.failure_policy),
 			verification: text(point?.verification) || text(item.verification),
 			title,
-			type: text(item.type) || '请求发送',
-			priority: ['P0', 'P1', 'P2', 'P3'].includes(item.priority) ? item.priority : 'P1',
+			type: normalizeCaseType(item, point),
+			priority: ['P0', 'P1', 'P2', 'P3'].includes(point?.priority)
+				? point.priority
+				: (['P0', 'P1', 'P2', 'P3'].includes(item.priority) ? item.priority : 'P1'),
 			precondition: text(item.precondition),
 			steps: steps.map((step, index) => /^\d+[.、]/.test(step) ? step : `${index + 1}. ${step}`),
 			expected,
@@ -475,7 +750,7 @@ export function mergeCasesDetailed(existing, raw, pointIds, pointMap = new Map()
 				const competing = blocked.filter((entry) => executableRefs.has(entry.id) ||
 					list(item.expected_items).some((output) => !output.assertion_ref && output.kind === entry.kind && output.object === entry.object));
 				if (competing.length) {
-					dropped.push({ point_id: pointId, reason: 'SIGNAL_BINDING_UNRESOLVED', assertion_refs: competing.map((entry) => entry.id),
+					pushDrop({ reason: 'SIGNAL_BINDING_UNRESOLVED', assertion_refs: competing.map((entry) => entry.id),
 						issues: competing.map((entry) => ({ message: entry.unresolved })) });
 					continue;
 				}
@@ -485,32 +760,42 @@ export function mergeCasesDetailed(existing, raw, pointIds, pointMap = new Map()
 				...blocked.map((entry) => ({ ...entry, assertion_ref: entry.id }))] };
 			}
 			const built = buildStructuredCase(candidate, point, null);
-			const executable = new Set(built.expected_items.map((entry) => entry.assertion_ref));
-			const deferred = new Set(built.deferred_items.map((entry) => entry.assertion_ref));
-			const missing = (point?.expected_items || []).filter((entry) => entry.id
-				&& !deferred.has(entry.id) && (entry.blocking || !executable.has(entry.id)));
-			if (missing.length) {
-				dropped.push({ point_id: pointId, reason: 'ASSERTION_COVERAGE_MISSING', assertion_refs: missing.map((entry) => entry.id) });
-				continue;
+			if (needsClarification) {
+				if (!built.step_items.some((step) => step.role === 'action')) {
+					pushDrop({ reason: 'NO_EXECUTABLE_ASSERTIONS' });
+					continue;
+				}
+				base.needs_clarification = true;
+				base.review_status = '待确认';
+				built.needs_clarification = true;
+				renderLegacyFields(built, candidate, point);
 			}
 			const anchorErrors = validateAnchors(built).filter((issue) => issue.severity === 'error' &&
 				(point?.expected_items?.length || ['CAPTURE_NOT_RECORDING', 'TRIGGER_MISSING', 'OBSERVATION_MISSING',
 					'OBSERVATION_OBJECT_MISMATCH', 'OBSERVATION_WRONG_SURFACE', 'PREPARE_UNAVAILABLE_INPUT'].includes(issue.code)));
 			if (anchorErrors.length) {
-				dropped.push({ point_id: pointId, reason: anchorErrors[0].code, issues: anchorErrors });
+				pushDrop({ reason: anchorErrors[0].code, issues: anchorErrors });
+				continue;
+			}
+			const executable = new Set(built.expected_items.map((entry) => entry.assertion_ref));
+			const deferred = new Set(built.deferred_items.map((entry) => entry.assertion_ref));
+			const missing = (point?.expected_items || []).filter((entry) => entry.id && !entry.derived_from_text
+				&& !deferred.has(entry.id) && (entry.blocking || !executable.has(entry.id)));
+			if (missing.length) {
+				pushDrop({ reason: 'ASSERTION_COVERAGE_MISSING', assertion_refs: missing.map((entry) => entry.id) });
 				continue;
 			}
 			const checklist = new Map((point?.expected_items || []).map((entry) => [entry.id, entry]));
 			const assertions = [...built.expected_items, ...built.deferred_items];
 			const wrongKinds = assertions.filter((entry) => protocolKindMismatch(checklist.get(entry.assertion_ref), entry));
 			if (wrongKinds.length) {
-				dropped.push({ point_id: pointId, reason: 'ASSERTION_PROTOCOL_KIND_MISMATCH', assertion_refs: wrongKinds.map((entry) => entry.assertion_ref),
+				pushDrop({ reason: 'ASSERTION_PROTOCOL_KIND_MISMATCH', assertion_refs: wrongKinds.map((entry) => entry.assertion_ref),
 					issues: wrongKinds.map((entry) => ({ message: `判据 ${entry.assertion_ref} 必须保留 ${checklist.get(entry.assertion_ref).kind}，收到 ${entry.kind}` })) });
 				continue;
 			}
 			const wrongReferences = checklist.size ? assertions.filter((entry) => !matchesAssertionObject(checklist.get(entry.assertion_ref), entry)) : [];
 			if (wrongReferences.length) {
-				dropped.push({ point_id: pointId, reason: 'ASSERTION_REF_MISMATCH',
+				pushDrop({ reason: 'ASSERTION_REF_MISMATCH',
 					assertion_refs: wrongReferences.map((entry) => entry.assertion_ref),
 					issues: wrongReferences.map((entry) => ({ message: checklist.has(entry.assertion_ref)
 						? `判据 ${entry.assertion_ref} 的 object 必须保留「${checklist.get(entry.assertion_ref).object}」，收到「${entry.object}」`
@@ -522,7 +807,7 @@ export function mergeCasesDetailed(existing, raw, pointIds, pointMap = new Map()
 				return source?.kind === 'can_request' && (Number(source.frames) || 0) !== entry.frames;
 			});
 			if (wrongFrameCounts.length) {
-				dropped.push({ point_id: pointId, reason: 'ASSERTION_FRAME_COUNT_MISMATCH', assertion_refs: wrongFrameCounts.map((entry) => entry.assertion_ref) });
+				pushDrop({ reason: 'ASSERTION_FRAME_COUNT_MISMATCH', assertion_refs: wrongFrameCounts.map((entry) => entry.assertion_ref) });
 				continue;
 			}
 			const wrongWindows = assertions.filter((entry) => {
@@ -530,7 +815,7 @@ export function mergeCasesDetailed(existing, raw, pointIds, pointMap = new Map()
 				return source && (Number(source.delay_s) || 0) !== entry.delay_s;
 			});
 			if (wrongWindows.length) {
-				dropped.push({ point_id: pointId, reason: 'ASSERTION_WINDOW_MISMATCH',
+				pushDrop({ reason: 'ASSERTION_WINDOW_MISMATCH',
 					assertion_refs: wrongWindows.map((entry) => entry.assertion_ref),
 					issues: wrongWindows.map((entry) => ({ message: `判据 ${entry.assertion_ref} 的时限应保持来源规定的 ${checklist.get(entry.assertion_ref).delay_s || '未规定'}，观察步骤引用原文计时事件。` })) });
 				continue;
@@ -570,39 +855,202 @@ export function isPointCopy(item, point) {
 		&& stripAnchor(expectedText(item.expected)) === stripAnchor(expectedText(point.expected));
 }
 
-export function lint(cases, pointIds, factIds, pointById = null) {
+export function lint(cases, pointIds, factIds, pointById = null, options = {}) {
 	const errors = [];
 	const idCount = new Map();
-	for (const item of cases) idCount.set(item.case_id, (idCount.get(item.case_id) || 0) + 1);
+	const candCount = new Map();
+	const pointCaseCount = new Map();
+	const pointUnionCovered = new Map();
+	for (const item of cases) {
+		const cid = String(item?.case_id || '').trim();
+		const candId = String(item?.candidate_id || '').trim();
+		const pid = String(item?.point_id || '').trim();
+		if (cid) idCount.set(cid, (idCount.get(cid) || 0) + 1);
+		else if (candId) candCount.set(candId, (candCount.get(candId) || 0) + 1);
+		if (pid) {
+			pointCaseCount.set(pid, (pointCaseCount.get(pid) || 0) + 1);
+			const pt = pointById?.get?.(pid);
+			const cl = new Map((pt?.expected_items || []).filter((e) => e.id).map((e) => [e.id, e]));
+			const allDef = Boolean(item?.needs_clarification && (!item?.expected_items || item.expected_items.length === 0) && (item?.deferred_items || []).length > 0);
+			if (cl.size && !allDef) {
+				if (!pointUnionCovered.has(pid)) pointUnionCovered.set(pid, new Set());
+				const uSet = pointUnionCovered.get(pid);
+				for (const entry of [...(item?.expected_items || []), ...(item?.deferred_items || [])]) {
+					if (!entry?.assertion_ref) continue;
+					const src = cl.get(entry.assertion_ref);
+					if (!src || protocolKindMismatch(src, entry) || !matchesAssertionObject(src, entry)) continue;
+					if (entry.target && !entry.unresolved) {
+						const eqPre = targetsSemanticallyEquivalent(src.target, entry.target, {
+							obligationId: src.obligation_id || src.id || entry.assertion_ref,
+							evidenceVersion: src.evidence_version || pt?.source?.version || '',
+							object: entry.object || src.object || '',
+							kind: entry.kind || src.kind || '',
+							delay_s: entry.delay_s ?? src.delay_s ?? '',
+							since: entry.since || src.since || '',
+							signal: entry.signal || src.signal || '',
+							direction: entry.direction || src.direction || '',
+							contentDigest: entry.content_digest,
+							equivalenceDecisions: options.equivalenceDecisions
+						});
+						if (!eqPre.ok) continue;
+					}
+					uSet.add(entry.assertion_ref);
+				}
+			}
+		}
+	}
 	cases.forEach((item, index) => {
 		const at = `cases[${index}]`;
+		const pushError = (issue) => {
+			const severity = issue.severity || 'error';
+			const disposition = severity === 'warning'
+				? 'warn'
+				: (issue.code === 'ALL_ASSERTIONS_DEFERRED' ? 'clarify' : 'repair');
+			errors.push({
+				case_id: item?.case_id || '',
+				candidate_id: item?.candidate_id || item?.case_id || `idx-${index}`,
+				point_id: item?.point_id || '',
+				variant_id: item?.case_role || 'primary',
+				disposition,
+				...issue,
+				at: issue.at || at
+			});
+		};
 		try {
 			const expText = expectedText(item.expected);
-			if (idCount.get(item.case_id) > 1) errors.push({ at, code: 'DUPLICATE_CASE_ID', message: `用例编号重复：${item.case_id}`, severity: 'error' });
-			if (!pointIds.has(item.point_id)) errors.push({ at, code: 'POINT_MISSING', message: `来源测试点不存在：${item.point_id}`, severity: 'error' });
-			if (!expText) {
+			const cid = String(item?.case_id || '').trim();
+			const candId = String(item?.candidate_id || '').trim();
+			if (cid && idCount.get(cid) > 1) pushError({ at, code: 'DUPLICATE_CASE_ID', message: `用例编号重复：${cid}`, severity: 'error' });
+			if (!cid && candId && candCount.get(candId) > 1) pushError({ at, code: 'DUPLICATE_CANDIDATE_ID', message: `候选用例编号重复：${candId}`, severity: 'error' });
+			if (!pointIds.has(item.point_id)) pushError({ at, code: 'POINT_MISSING', message: `来源测试点不存在：${item.point_id}`, severity: 'error' });
+			if (!expText || (item.needs_clarification && !item.expected_items?.length)) {
 				// 全部延期时不能说「缺少预期结果」就算完：要列出延期了哪些义务，否则看不出测试义务去哪了。
 				const deferred = (item.deferred_items || []).map((entry) => `${entry.object}：${entry.unresolved || entry.target}`).filter(Boolean);
-				errors.push({
+				pushError({
 					at, code: deferred.length ? 'ALL_ASSERTIONS_DEFERRED' : 'EXPECTED_EMPTY',
 					message: deferred.length ? `本例已无可执行判据，全部义务延期：${deferred.join('；')}` : '缺少预期结果',
 					severity: 'error'
 				});
 			}
-		if (strings(item.steps).length === 0) errors.push({ at, code: 'STEPS_EMPTY', message: '缺少测试步骤', severity: 'error' });
+		if (strings(item.steps).length === 0) pushError({ at, code: 'STEPS_EMPTY', message: '缺少测试步骤', severity: 'error' });
 		const point = pointById?.get?.(item.point_id);
-		if (isPointCopy(item, point)) errors.push({ at, code: 'POINT_COPY', message: '用例把测试点动作复制成唯一步骤、预期原样照抄，未展开为可执行操作与逐项判据', severity: 'error' });
+		if (isPointCopy(item, point)) pushError({ at, code: 'POINT_COPY', message: '用例把测试点动作复制成唯一步骤、预期原样照抄，未展开为可执行操作与逐项判据', severity: 'error' });
 		if (item.structured || (item.expected_items || []).some((entry) => entry.trigger_step_id !== undefined)) {
-			for (const issue of validateAnchors(item)) errors.push({ ...issue, at: `${at}.${issue.at}` });
+			for (const issue of validateAnchors(item)) pushError({ ...issue, at: `${at}.${issue.at}` });
+		}
+		if (item.structured || (item.expected_items || []).length || (item.step_items || []).length) {
+			for (const drift of auditStructuredDisplayDrift(item, {
+				equivalenceDecisions: options.equivalenceDecisions,
+				evidenceVersion: point?.source?.version || ''
+			})) {
+				pushError({ ...drift, severity: 'error' });
+			}
 		}
 		const checklist = new Map((point?.expected_items || []).filter((entry) => entry.id).map((entry) => [entry.id, entry]));
 		if (checklist.size) {
+			const seenRefs = new Set();
+			const coveredRefs = new Set();
 			for (const entry of [...(item.expected_items || []), ...(item.deferred_items || [])]) {
-				if (!entry.assertion_ref) continue;
+				const isAux = entry.auxiliary === true || entry.role === 'auxiliary';
+				if (!entry.assertion_ref) {
+					if (!isAux) {
+						pushError({
+							at: `${at}.expected_items[${entry.id || entry.object || 'unknown'}]`,
+							code: 'ASSERTION_REF_MISSING',
+							message: `测试点已存在正式义务清单，非辅助判据「${entry.object || entry.id || ''}」不得缺失 assertion_ref`,
+							severity: 'error'
+						});
+					} else if (entry.object && entry.target && !entry.unresolved) {
+						// 即使自声明 auxiliary: true，若与来源正式义务同对象且目标冲突，绝不允许借辅助项制造相反业务结果
+						for (const src of checklist.values()) {
+							if (!matchesAssertionObject(src, entry)) continue;
+							const eqAux = targetsSemanticallyEquivalent(src.target, entry.target, {
+								obligationId: src.obligation_id || src.id,
+								evidenceVersion: src.evidence_version || point?.source?.version || '',
+								object: entry.object || src.object || '',
+								kind: entry.kind || src.kind || '',
+								delay_s: entry.delay_s ?? src.delay_s ?? '',
+								since: entry.since || src.since || '',
+								signal: entry.signal || src.signal || '',
+								direction: entry.direction || src.direction || '',
+								contentDigest: entry.content_digest,
+								equivalenceDecisions: options.equivalenceDecisions
+							});
+							if (!eqAux.ok) {
+								pushError({
+									at: `${at}.expected_items[${entry.id || entry.object}]`,
+									code: 'ASSERTION_AUXILIARY_CONFLICT',
+									message: `辅助观察项「${entry.object}:${entry.target}」与来源正式义务「${src.target}」冲突，禁止借 auxiliary 伪造相反目标`,
+									severity: 'error'
+								});
+							}
+						}
+					}
+					continue;
+				}
+				if (seenRefs.has(entry.assertion_ref)) {
+					pushError({
+						at: `${at}.expected_items[${entry.id || entry.assertion_ref}]`,
+						code: 'ASSERTION_REF_DUPLICATE',
+						message: `判据 ${entry.id || ''} 重复引用来源义务 ${entry.assertion_ref}`,
+						severity: 'error'
+					});
+					continue;
+				}
+				seenRefs.add(entry.assertion_ref);
 				const source = checklist.get(entry.assertion_ref);
-				if (protocolKindMismatch(source, entry)) errors.push({ at, code: 'ASSERTION_PROTOCOL_KIND_MISMATCH', message: `判据 ${entry.id} 必须保留来源通信方向 ${source.kind}，收到 ${entry.kind}`, severity: 'error' });
-				if (matchesAssertionObject(source, entry)) continue;
-				errors.push({ at, code: 'ASSERTION_REF_MISMATCH', message: `判据 ${entry.id} 的引用 ${entry.assertion_ref} 不对应本测试点的对象 ${entry.object}`, severity: 'error' });
+				if (!source) {
+					pushError({
+						at: `${at}.expected_items[${entry.id || entry.assertion_ref}]`,
+						code: 'ASSERTION_REF_MISMATCH',
+						message: `判据 ${entry.id || ''} 的引用 ${entry.assertion_ref} 不存在于来源测试点 ${item.point_id} 的义务清单中（跨点或无效引用）`,
+						severity: 'error'
+					});
+					continue;
+				}
+				if (protocolKindMismatch(source, entry)) pushError({ at, code: 'ASSERTION_PROTOCOL_KIND_MISMATCH', message: `判据 ${entry.id} 必须保留来源通信方向 ${source.kind}，收到 ${entry.kind}`, severity: 'error' });
+				if (!matchesAssertionObject(source, entry)) {
+					pushError({ at, code: 'ASSERTION_REF_MISMATCH', message: `判据 ${entry.id} 的引用 ${entry.assertion_ref} 不对应本测试点的对象 ${entry.object}`, severity: 'error' });
+					continue;
+				}
+				if (source && entry.target && !entry.unresolved) {
+					const eq = targetsSemanticallyEquivalent(source.target, entry.target, {
+						obligationId: source.obligation_id || source.id || entry.assertion_ref,
+						evidenceVersion: source.evidence_version || point?.source?.version || '',
+						object: entry.object || source.object || '',
+						kind: entry.kind || source.kind || '',
+						delay_s: entry.delay_s ?? source.delay_s ?? '',
+						since: entry.since || source.since || '',
+						signal: entry.signal || source.signal || '',
+						direction: entry.direction || source.direction || '',
+						contentDigest: entry.content_digest,
+						equivalenceDecisions: options.equivalenceDecisions
+					});
+					if (!eq.ok) {
+						pushError({ at: `${at}.expected_items[${entry.id}]`, code: 'ASSERTION_TARGET_CONFLICT', message: `判据 ${entry.id} 目标与来源义务冲突（${eq.reason}）：来源「${source.target}」，用例「${entry.target}」`, severity: 'error' });
+						continue;
+					}
+				}
+				coveredRefs.add(entry.assertion_ref);
+			}
+			// 反向检查（R1.1-02）：按测试点有效覆盖并集与变体责任核算义务完整性，严禁多条重复漏测（{A}∪{A}）互相掩护
+			const requiredIds = [...checklist.values()].filter((e) => e.blocking !== true).map((e) => e.id);
+			const isAllDeferred = Boolean(item.needs_clarification && (!item.expected_items || item.expected_items.length === 0) && (item.deferred_items || []).length > 0);
+			if (requiredIds.length > 0 && !isAllDeferred) {
+				const pid = String(item.point_id || '').trim();
+				const unionCovered = pointUnionCovered.get(pid) || coveredRefs;
+				const unionMissing = requiredIds.filter((rid) => !unionCovered.has(rid));
+				const explicitAssigned = Array.isArray(item.assigned_obligations) ? item.assigned_obligations.map(String).filter(Boolean) : [];
+				const assignedMissing = explicitAssigned.filter((rid) => checklist.has(rid) && !coveredRefs.has(rid));
+				if (coveredRefs.size === 0 || unionMissing.length > 0 || assignedMissing.length > 0) {
+					const missingList = assignedMissing.length ? assignedMissing : (unionMissing.length ? unionMissing : requiredIds);
+					pushError({
+						at: `${at}.expected_items`,
+						code: 'OBLIGATION_COVERAGE_MISSING',
+						message: `测试点 ${item.point_id} 存在正式来源义务（${requiredIds.join('、')}），当前用例或测试点有效覆盖并集仍缺失（缺少：${missingList.join('、')}）`,
+						severity: 'error'
+					});
+				}
 			}
 		}
 		// 原文标为阻断缺口的判据必须落在待裁决项里，不能被悄悄丢掉。
@@ -611,66 +1059,52 @@ export function lint(cases, pointIds, factIds, pointById = null) {
 			const kept = (item.deferred_items || []).some((deferred) => deferred.assertion_ref
 				? deferred.assertion_ref === entry.id
 				: deferred.object === entry.object && (!deferred.kind || deferred.kind === entry.kind));
-			if (!kept) errors.push({ at, code: 'DEFERRED_ITEM_MISSING', message: `原文阻断缺口项未登记为待裁决：${entry.object}（${entry.unresolved || ''}）`, severity: 'error' });
+			if (!kept) pushError({ at, code: 'DEFERRED_ITEM_MISSING', message: `原文阻断缺口项未登记为待裁决：${entry.object}（${entry.unresolved || ''}）`, severity: 'error' });
 		}
-		// 判据里的业务数值必须能在本版原文找到；报文 ID 与信号名里的数字不算业务数值。
+		// 判据里的业务数值必须能在本版原文找到；严禁用例自身生成的 frames/delay_s 为自己背书（B1-Q07）。
 		if (point) {
-			const bare = (value) => String(value || '').replace(/0x[0-9A-Fa-f]+/g, ' ').replace(/[A-Za-z][A-Za-z0-9_]*\d[A-Za-z0-9_]*/g, ' ');
-			const normNum = (v) => {
-				const n = Number(v);
-				return Number.isFinite(n) ? String(n) : String(v);
-			};
-			const pointCorpus = [
-				point.source?.quote || '',
-				point.requirement || '',
-				point.condition || '',
-				point.action || '',
-				expectedText(point.expected),
-				point.recovery || '',
-				...(point.expected_items || []).map((entry) => `${entry.quote || ''} ${entry.target || ''}`)
-			].join(' ');
-			const sourceNumbers = new Set();
-			for (const hit of bare(pointCorpus).matchAll(/\d+(?:\.\d+)?/g)) {
-				sourceNumbers.add(hit[0]);
-				sourceNumbers.add(normNum(hit[0]));
-			}
-			for (const entry of item.expected_items || []) {
-				if (entry.frames != null && entry.frames !== '') {
-					sourceNumbers.add(String(entry.frames));
-					sourceNumbers.add(normNum(entry.frames));
-				}
-				if (entry.delay_s != null && entry.delay_s !== '') {
-					sourceNumbers.add(String(entry.delay_s));
-					sourceNumbers.add(normNum(entry.delay_s));
-				}
-				const invented = [...bare(entry.target).matchAll(/\d+(?:\.\d+)?/g)]
-					.map((hit) => hit[0])
-					.filter((value) => !sourceNumbers.has(value) && !sourceNumbers.has(normNum(value)));
-				if (invented.length) errors.push({ at: `${at}.expected_items[${entry.id}]`, code: 'NUMBER_UNSUPPORTED', message: `原文无此数值：${invented.join('、')}（目标：${entry.target}）`, severity: 'error' });
+			const numAudit = auditCaseNumerics(item, point, {
+				atPrefix: `${at}.`,
+				equivalenceDecisions: options.equivalenceDecisions,
+				factIds,
+				evidenceIds: options.evidenceIds
+			});
+			for (const nf of numAudit.findings) {
+				pushError(nf);
 			}
 		}
 		const refs = `${item.basis || ''} ${item.source_reference || ''}`.match(/[FE]-\d{4}/g) || [];
-		if (refs.length === 0) errors.push({ at, code: 'NO_REF', message: '依据里没有任何证据或事实编号', severity: 'error' });
+		if (refs.length === 0) pushError({ at, code: 'NO_REF', message: '依据里没有任何证据或事实编号', severity: 'error' });
 		for (const ref of refs) {
-			if (ref.startsWith('F-') && factIds.size > 0 && !factIds.has(ref)) errors.push({ at, code: 'FACT_MISSING', message: `引用了不存在的事实：${ref}`, severity: 'error' });
+			if (ref.startsWith('F-') && factIds.size > 0 && !factIds.has(ref)) pushError({ at, code: 'FACT_MISSING', message: `引用了不存在的事实：${ref}`, severity: 'error' });
 		}
 			const text = `${strings(item.steps).join(' ')} ${expText}`;
 			if (signalName().test(text) && !MESSAGE_REF.test(text)) {
-				errors.push({ at, code: 'SIGNAL_NOT_SPECIFIC', message: '提到了信号，但没有报文 ID(0x..) 或具体取值，无法照做', severity: 'warning' });
+				pushError({ at, code: 'SIGNAL_NOT_SPECIFIC', message: '提到了信号，但没有报文 ID(0x..) 或具体取值，无法照做', severity: 'warning' });
 			}
 			for (const match of text.matchAll(/[【\[]([^】\]]{2,16})[】\]]/g)) {
 				const name = match[1];
 				const bound = (item.controls || []).some((entry) => entry.name === name || entry.name.includes(name) || name.includes(entry.name));
-				if (!bound) errors.push({ at, code: 'UNBOUND_CONTROL', message: `控件未绑定：${name}`, severity: 'warning' });
+				if (!bound) pushError({ at, code: 'UNBOUND_CONTROL', message: `控件未绑定：${name}`, severity: 'warning' });
 			}
 			if (Array.isArray(item.signals) && item.signals.length === 0 && /[A-Z][A-Za-z0-9_]{4,}/.test(text)) {
-				errors.push({ at, code: 'UNBOUND_SIGNAL', message: '步骤或预期提到了信号，但没有已绑定的信号', severity: 'warning' });
+				pushError({ at, code: 'UNBOUND_SIGNAL', message: '步骤或预期提到了信号，但没有已绑定的信号', severity: 'warning' });
 			}
 			if (item.steps && item.steps.length === 1 && /验证|检查/.test(item.steps[0]) && !/点击|操作|发送|注入|切换|进入/.test(item.steps[0])) {
-				errors.push({ at, code: 'STEP_NOT_OPERABLE', message: '步骤只有"验证/检查"，不可执行', severity: 'error' });
+				pushError({ at, code: 'STEP_NOT_OPERABLE', message: '步骤只有"验证/检查"，不可执行', severity: 'error' });
+			}
+			const stepJoined = strings(item.steps).join('\n');
+			if (/原文文档|本版原文|核对.{0,8}章节|定位.{0,8}章节|读取.{0,8}条目|功能清单.{0,8}支持标记/.test(stepJoined)) {
+				pushError({ at, code: 'DOC_REVIEW_CASE', message: '步骤包含翻文档/核对功能清单等不可执行动作', severity: 'error' });
+			}
+			const VAGUE_EXP = /根据.{1,12}调节|相应(?:变化|调整|更新)|正常显示|正常播放|符合预期|无异常/;
+			const CONCRETE_EXP = /\d|开启|关闭|白天|黑夜|选中|未选中|置灰|弹出|消失|不显示|不再出现|切换为|变为|暂停|恢复|失败|成功|Toast|提示|0x[0-9a-f]+/i;
+			const expBody = expText.replace(/\bS\d+-\d+\.\s*/g, '');
+			if (expBody && VAGUE_EXP.test(expBody) && !CONCRETE_EXP.test(expBody.replace(VAGUE_EXP, ''))) {
+				pushError({ at, code: 'EXPECTED_VAGUE', message: '预期结果为空洞复读且缺少具体数值/状态/信号判定口径', severity: 'error' });
 			}
 		} catch (error) {
-			errors.push({
+			pushError({
 				at,
 				code: 'LINT_ITEM_ERROR',
 				message: `单条校验异常（${item?.case_id || index}）：${error instanceof Error ? error.message : String(error)}`,
@@ -818,6 +1252,67 @@ export function attachPrdTaxonomy(cases, { points, facts, evidenceItems } = {}) 
 	return cases;
 }
 
+/**
+ * 基于用例结构化语义推导执行方法与测试环境（不根据 signals[] 非空直接硬判注入）：
+ * 优先保留人工填写的 test_method / test_env；被动采集绝不描述为主动注入；deferred_items 不计入运行态。
+ */
+export function deriveExecutionMeta(item) {
+	const manualMethod = String(item?.test_method || '').trim();
+	const manualEnv = String(item?.test_env || '').trim();
+	const stepItems = Array.isArray(item?.step_items) && item.step_items.length
+		? item.step_items
+		: (Array.isArray(item?.steps) ? item.steps.map((s) => ({ role: '', text: String(s || '') })) : []);
+	const expItems = Array.isArray(item?.expected_items) ? item.expected_items : [];
+	const prepItems = Array.isArray(item?.prepare_items) ? item.prepare_items : [];
+	const deferredItems = Array.isArray(item?.deferred_items) ? item.deferred_items : [];
+
+	const actionSteps = stepItems.filter((s) => s.role === 'action' || (!s.role && /点击|单击|双击|按下|长按|滑动|拖动|输入|切换|开启|关闭|进入|选择|拨打|接听|发送|注入|模拟|触发/.test(s.text || '')));
+	const actionCorpus = actionSteps.map((s) => s.text || '').join('\n');
+	const prepCorpus = prepItems.map((p) => `${p.text || ''} ${p.establish || ''} ${p.read_back || ''}`).join('\n');
+	const stepCorpus = stepItems.map((s) => s.text || '').join('\n');
+
+	const hasBusInject = /注入|向总线|总线发送|发送报文|模拟报文/.test(`${actionCorpus}\n${prepCorpus}`);
+	const hasEnvSim = /上电|下电|断电|重启|休眠|唤醒|拔插|接入.*设备|环境模拟|挡位|车速|电源模式|外部设备/.test(`${actionCorpus}\n${item?.precondition || ''}`);
+	const hasUiAction = actionSteps.some((s) => !/注入|向总线|总线发送|发送报文|模拟报文/.test(s.text || '') && /点击|单击|双击|长按|滑动|拖动|勾选|输入|切换|选择|按下|打开|进入|关闭|开启|页面|屏幕|按钮|开关|面板|操作/.test(s.text || ''));
+	const hasPassiveCapture = expItems.some((e) => e.kind === 'can_request' || e.kind === 'can_feedback')
+		|| /被动采集|采集工具|监听|原始采集记录/.test(`${prepCorpus}\n${stepCorpus}`);
+	const hasUiObserve = expItems.some((e) => /^ui_|state_observation/.test(e.kind || ''))
+		|| stepItems.some((s) => s.role === 'observe' && /页面|界面|屏幕|弹窗|提示|观察【/.test(s.text || ''));
+	const hasAction = actionSteps.length > 0;
+	const hasReadonly = !hasAction && !hasBusInject && !hasEnvSim && (hasUiObserve || stepItems.some((s) => s.role === 'observe'));
+	const hasAmbiguousSignal = Boolean(item?._signal_ambiguous)
+		|| (Array.isArray(item?.signals) && item.signals.some((s) => /歧义|ambiguous/i.test(String(s || ''))));
+	const hasClarification = Boolean(item?.needs_clarification)
+		|| hasAmbiguousSignal
+		|| (expItems.length === 0 && deferredItems.length > 0 && /^待确认/.test(String(item?.expected || '').trim()))
+		|| (stepItems.length === 0 && expItems.length === 0);
+
+	let derivedMethod;
+	if (hasClarification) derivedMethod = '执行方式待确认';
+	else if (hasReadonly && hasPassiveCapture) derivedMethod = '被动协议采集+状态观察';
+	else if (hasReadonly) derivedMethod = '只读状态观察';
+	else if (hasBusInject && hasUiObserve) derivedMethod = '协议输入与界面联合观察';
+	else if (hasBusInject) derivedMethod = '总线注入与协议验证';
+	else if ((hasUiAction || hasEnvSim) && hasPassiveCapture) derivedMethod = '实机操作+被动协议采集';
+	else if (hasEnvSim && hasUiAction) derivedMethod = '多种方法组合（界面操作+环境模拟）';
+	else if (hasEnvSim) derivedMethod = '外部事件或环境模拟';
+	else derivedMethod = '实机界面操作';
+
+	const envParts = [hasClarification ? '待确认' : '实机/台架'];
+	if (hasPassiveCapture) envParts.push('总线采集工具');
+	if (hasBusInject) envParts.push('总线注入工具');
+	if (hasEnvSim) envParts.push('外部模拟/配套设备');
+
+	return {
+		test_method: manualMethod || derivedMethod,
+		test_env: manualEnv || envParts.join(' + '),
+		hasPassiveCapture,
+		hasBusInject,
+		hasEnvSim,
+		hasClarification
+	};
+}
+
 const CASE_COLUMN_SPECS = [
 	{ key: 'case_id', header: '用例ID', width: 18, get: (item, index) => item.case_id || index + 1 },
 	{ key: 'module', header: '二级模块', width: 14, get: (item) => item.module || '' },
@@ -830,19 +1325,19 @@ const CASE_COLUMN_SPECS = [
 	{ key: 'point_id', header: '来源测试点ID', width: 16, get: (item) => item.point_id || '' },
 	{ key: 'title', header: '用例标题', width: 34, get: (item) => item.title || '' },
 	{ key: 'type', header: '用例类型', width: 12, get: (item) => item.type || '' },
-	{ key: 'test_method', header: '测试方法', width: 18, get: (item) => item.test_method || ((item.signals || []).length ? '总线注入+实机观察' : '实机界面操作') },
-	{ key: 'test_env', header: '测试环境要求', width: 22, get: (item) => item.test_env || ((item.signals || []).length ? '台架/实车 + 总线采集工具' : '实机/台架') },
-	{ key: 'priority', header: '优先级', width: 8, get: (item) => item.priority || '' },
+	{ key: 'test_method', header: '测试方法', width: 22, get: (item) => deriveExecutionMeta(item).test_method },
+	{ key: 'test_env', header: '测试环境要求', width: 26, get: (item) => deriveExecutionMeta(item).test_env },
+	{ key: 'priority', header: '优先级', width: 8, get: (item) => formatExportPriority(item.priority) },
 	{ key: 'precondition', header: '前置条件', width: 40, get: (item) => item.precondition || '' },
-	{ key: 'steps', header: '操作步骤', width: 44, get: (item) => (item.steps || []).join('\n') },
-	{ key: 'expected', header: '预期结果', width: 40, get: (item) => item.expected || '' },
-	{ key: 'restore_steps', header: '恢复步骤', width: 40, get: (item) => (item.restore_steps || []).join('\n') },
+	{ key: 'steps', header: '操作步骤', width: 44, get: (item) => (Array.isArray(item.step_items) && item.step_items.length ? renderAuthoritativeSteps(item) : (item.steps || [])).join('\n') },
+	{ key: 'expected', header: '预期结果', width: 40, get: (item) => (Array.isArray(item.expected_items) && item.expected_items.length ? renderAuthoritativeExpected(item) : (item.expected || '')) },
+	{ key: 'restore_steps', header: '恢复步骤', width: 40, get: (item) => (Array.isArray(item.restore_items) && item.restore_items.length ? renderAuthoritativeRestore(item) : (item.restore_steps || [])).join('\n') },
 	{ key: 'prepare_detail', header: '准备明细', width: 28, get: (item) => item.prepare_detail || '' },
 	{ key: 'signals', header: '待验证信号', width: 26, get: (item) => (item.signals || []).join('、') },
 	{ key: 'images', header: '图片证据', width: 28, get: (item) => figureSummary(item) },
 	{ key: 'source_feature_id', header: '来源功能点ID', width: 14, get: (item) => item.feature_id || '' },
 	{ key: 'source_reference', header: '来源引用', width: 30, get: (item) => item.source_reference || '' },
-	{ key: 'review_conclusion', header: '评审结论', width: 12, get: (item) => item.review_conclusion || '待评审' },
+	{ key: 'review_conclusion', header: '评审结论', width: 12, get: (item) => item.review_conclusion || (item.review_status === '待确认' ? '待确认' : '待评审') },
 	{ key: 'review_comment', header: '修改意见', width: 24, get: (item) => item.review_comment || '' },
 	// 回流读取端（cases.reviewImport）按 JSON 数组解析本列，缺了就无法逐条对账。
 	{ key: 'review_findings', header: '逐条发现', width: 40, get: (item) => item.review_findings || '' },
@@ -904,6 +1399,25 @@ export const EXPORT_TEMPLATES = {
 			{ key: 'restore_steps', label: 'Cleanup / Restore' },
 			{ key: 'signals', label: 'Signals' },
 			{ key: 'source_reference', label: 'Reference' }
+		]
+	},
+	execution: {
+		label: '精简执行视图（去除内部追溯字段）',
+		columns: [
+			{ key: 'case_id', label: '用例编号' },
+			{ key: 'module', label: '所属模块' },
+			{ key: 'prd_l3', label: '功能模块' },
+			{ key: 'title', label: '用例标题' },
+			{ key: 'priority', label: '优先级' },
+			{ key: 'test_method', label: '测试方法' },
+			{ key: 'test_env', label: '测试环境' },
+			{ key: 'precondition', label: '前置条件' },
+			{ key: 'steps', label: '执行步骤' },
+			{ key: 'expected', label: '预期结果' },
+			{ key: 'restore_steps', label: '恢复步骤' },
+			{ key: 'signals', label: '协议信号' },
+			{ key: 'review_conclusion', label: '评审结论' },
+			{ key: 'review_comment', label: '评审备注' }
 		]
 	}
 };
@@ -1006,11 +1520,50 @@ export async function exportCases(dataRoot, projectId, cases, moduleName = '', m
 		figureSummary(item)
 	]);
 
+	const prepRestoreRows = [];
+	for (const item of cases) {
+		const cid = item.case_id || '';
+		const pid = item.point_id || '';
+		const policy = item.failure_policy || '';
+		if (Array.isArray(item.prepare_items) && item.prepare_items.length) {
+			for (const p of item.prepare_items) {
+				prepRestoreRows.push([cid, pid, '准备', p.key || '', p.object || '', p.target || '', p.establish || p.text || '', p.read_back || '', p.on_failure || '', policy]);
+			}
+		} else if (item.prepare_detail || item.precondition) {
+			prepRestoreRows.push([cid, pid, '准备(摘要)', 'p0', '', '', item.prepare_detail || item.precondition || '', '', '', policy]);
+		}
+		if (Array.isArray(item.restore_items) && item.restore_items.length) {
+			for (const r of item.restore_items) {
+				prepRestoreRows.push([cid, pid, '恢复', r.key || '', '', r.baseline || '', r.text || '', r.read_back || '', r.on_failure || '', policy]);
+			}
+		} else if (Array.isArray(item.restore_steps) && item.restore_steps.length) {
+			prepRestoreRows.push([cid, pid, '恢复(摘要)', 'r0', '', '', item.restore_steps.join('\n'), '', '', policy]);
+		} else {
+			prepRestoreRows.push([cid, pid, '恢复(无副作用)', 'r0', '', '只读无副作用，无需恢复', '无需恢复操作', '确认无状态变更', '', policy]);
+		}
+	}
+
+	const traceDetailRows = cases.map((item) => [
+		item.case_id || '',
+		item.point_id || '',
+		item.feature_id || '',
+		item.scenario_id || '',
+		Array.isArray(item.expected_items) ? item.expected_items.map((e) => e.obligation_id || e.assertion_ref || '').filter(Boolean).join('、') : '',
+		item.basis || '',
+		item.source_reference || '',
+		item.prd_location || '',
+		item.case_digest || '',
+		item.variant_id || item.caseVariant || '',
+		version ?? ''
+	]);
+
 	const buffer = buildWorkbook([
 		{ name: '测试用例', headers, rows, widths },
 		{ name: '准备步骤', headers: ['用例ID', '用例标题', '前置条件', '准备明细', '控件定位', '初始信号', '前两步'], rows: prepareRows, widths: [18, 34, 40, 40, 36, 26, 40] },
 		{ name: '评审基线', headers: ['用例版本', '内容摘要'], rows: [[version ?? '', basis]], widths: [18, 26] },
 		{ name: '追溯与图片', headers: ['用例ID', '来源测试点ID', '功能点ID', '依据', '设计节点', '页面', '图片证据'], rows: traceRows, widths: [18, 16, 12, 40, 20, 20, 26] },
+		{ name: '准备与恢复明细', headers: ['用例ID', '测试点ID', '阶段', '项ID', '对象', '目标或原始基线', '建立/恢复动作', '独立读回', '单项失败策略', '整体失败策略'], rows: prepRestoreRows, widths: [16, 14, 12, 10, 20, 28, 36, 36, 28, 28] },
+		{ name: '追溯信息', headers: ['用例ID', '测试点ID', '功能点ID', '场景ID', '义务/判据ID', '依据', '来源引用', '原文位置', '内容摘要', '变体ID', '版本'], rows: traceDetailRows, widths: [16, 14, 12, 16, 22, 32, 24, 24, 20, 14, 10] },
 		...(accounting.length ? [{
 			name: '覆盖与延期', headers: ['场景ID', '测试点ID', '场景', '覆盖状态', '延期原因', '影响范围', '责任人', '评审人'],
 			rows: accounting.map((row) => [row.scenario_id, row.point_id || '', row.requirement, row.state, row.deferral?.reason || '',
@@ -1063,6 +1616,13 @@ export function applyPatch(document, id, patch, kind) {
 		next[key] = value;
 	}
 	if (patch.review_status === undefined) next.review_status = 'candidate';
+	if (kind === 'cases' && Array.isArray(patch.steps) && patch.step_items === undefined && Array.isArray(next.step_items)) {
+		const prevSteps = next.step_items;
+		next.step_items = patch.steps.map((line, idx) => {
+			const prev = prevSteps[idx];
+			return prev ? { ...prev, text: String(line || '').trim() } : { id: `S${idx + 1}`, role: 'action', text: String(line || '').trim() };
+		});
+	}
 	if (kind === 'cases' && structuredFields.some((key) => patch[key] !== undefined)) {
 		next.structured = true;
 		renderLegacyFields(next, next, null);
@@ -1153,14 +1713,17 @@ export function reviewPrompt(cases, limit = 30) {
 	}).join('\n\n');
 	return compose('cts-review',
 		`请按上方 Skill 规范，逐条逐项审查下面 ${Math.min(limit, cases.length)} 条测试用例。`,
-		`输出 JSON：{"receipts":[{"case_id":"C-0001","conclusion":"通过|待修改","findings":[{"code":"EXPECTED_VAGUE|EXPECTED_WEAKENED|STEP_NOT_OPERABLE|PRECONDITION_MISSING|NO_REF|ANCHOR_WRONG|ASSERTION_MERGED|NUMBER_UNSUPPORTED|NAME_UNCONFIRMED|DIRECTION_WRONG|PREPARE_NO_READBACK|RESTORE_MISSING|OBSERVATION_OBJECT_MISMATCH","field":"哪一项判据或哪一步","message":"具体问题"}]}]}`,
-		`receipts 必须为下面每一个用例编号各返回恰好一条，编号原样照抄，不得增加、遗漏或重复。无问题则 conclusion 写「通过」、findings 写空数组；有问题则写「待修改」并逐处单列 finding，不得合并同类项。`,
+		`输出 JSON：{"receipts":[{"case_id":"C-0001","conclusion":"通过|待修改|待证据","findings":[{"code":"EXPECTED_VAGUE|EXPECTED_WEAKENED|STEP_NOT_OPERABLE|PRECONDITION_MISSING|NO_REF|ANCHOR_WRONG|ASSERTION_MERGED|NUMBER_UNSUPPORTED|NAME_UNCONFIRMED|DIRECTION_WRONG|PREPARE_NO_READBACK|RESTORE_MISSING|OBSERVATION_OBJECT_MISMATCH|EVIDENCE_REQUIRED","field":"哪一项判据或哪一步","message":"具体问题","evidence_ref":"E-0001","quote":"逐字引文"}]}]}`,
+		`receipts 必须为下面每一个用例编号各返回恰好一条，编号原样照抄，不得增加、遗漏或重复。无问题则 conclusion 写「通过」、findings 写空数组；有问题则写「待修改」并逐处单列 finding；材料或图证不足时写「待证据」并说明缺哪份资料。`,
 		block
 	);
 }
 
-export function featurePrompt(facts, projectName) {
+export function featurePrompt(facts, projectName, existingNames = []) {
 	const block = facts.map((fact) => `[${fact.fact_id}]（${fact.type}）${fact.statement}`).join('\n');
+	const existingLine = Array.isArray(existingNames) && existingNames.length
+		? `已有功能点名称（语义相近的事实优先复用原名归并，不要拆出重复或仅含 1 条事实的碎片功能）：${existingNames.slice(0, 60).join('、')}`
+		: '';
 	return [
 		`你在为「${projectName}」建立 ECSM 的功能点层级。下面是产品事实，请归并成功能点。`,
 		'一个功能点 = 用户能感知的一个能力（例如「开关控制」「档位调节」「模式切换」），不是一条规则。',
@@ -1168,12 +1731,13 @@ export function featurePrompt(facts, projectName) {
 		'{"features":[{"name":"功能点名称","summary":"一句话说明","fact_refs":["F-0001","F-0002"]}]}',
 		'规则：',
 		'- 每个事实最多归属一个功能点；无法归属的不要硬塞。',
-		'- 表格中具有独立信号名、独立监控实体或独立触发规则的不同行，保持各自可独立验收的功能点粒度，严禁把数十个不同实体笼统塞进同一个大口袋。',
-		'- 功能点每批 3~15 个，粒度以「测试时能单独验收」为准。',
+		'- 同一界面/子模块的紧密相关规则优先归入同一功能点，避免把单条普通规则拆成孤立的 1-fact 碎片功能；仅表格中具有独立信号名、独立监控实体或独立触发规则的不同行，才保持各自可独立验收的功能点粒度。',
+		'- 功能点每批优先收敛在 3~12 个，粒度以「测试时能单独验收」为准。',
 		'- fact_refs 必须来自下面编号，不得遗漏本批核心规则事实。',
+		existingLine,
 		'',
 		block
-	].join('\n');
+	].filter((line, idx, arr) => line !== '' || arr[idx - 1] !== '').join('\n');
 }
 
 export function mergeFeatures(existing, raw, factIds) {
@@ -1218,6 +1782,7 @@ const stepLabel = (index) => `S${String(index + 1).padStart(2, '0')}`;
 
 /** Number the steps and pair each expected line with the step it observes. */
 export function normalizeCaseStructure(item) {
+	if (item.needs_clarification && !item.expected_items?.length) return item;
 	// Structured cases already carry explicit trigger/observation anchors; the
 	// heuristic pairing below must not overwrite them.
 	const structuredContent = (item.expected_items || []).some((entry) => entry && (entry.object !== undefined || entry.trigger_step_id !== undefined));
@@ -1231,7 +1796,7 @@ export function normalizeCaseStructure(item) {
 			const trigger = indexOf(entry.trigger_step_id);
 			return withSourceGaps({ ...entry, step_index: observe >= 0 ? observe + 1 : 0, trigger_step_index: trigger >= 0 ? trigger + 1 : 0 });
 		});
-		item.expected = item.expected_items.map((entry) => `${entry.step_index ? 'S' + String(entry.step_index).padStart(2, '0') : 'S00'}-1. ${entry.text}`).join('\n');
+		item.expected = renderAuthoritativeExpected(item);
 		return item;
 	}
 	const steps = (item.steps || []).map((step) => String(step));
@@ -1281,6 +1846,7 @@ export function normalizeCaseStructure(item) {
  * re-checked instead of silently inheriting the old binding.
  */
 export function structureCase(item) {
+	if (item.needs_clarification && !item.expected_items?.length) return item;
 	// A structured case already owns stable ids and explicit anchors; rebuilding
 	// them from the rendered strings would drop trigger/object/evidence fields.
 	// 只读状态观察的 trigger 合法为空，不能用它判断是否结构化。
@@ -1431,7 +1997,7 @@ function matchBinding(control, bindings) {
 	return null;
 }
 
-export function decorateCases(cases, bindings) {
+export function decorateCases(cases, bindings, signalIndex = null) {
 	const controlAlias = new Map();
 	const signalByName = new Map();
 	for (const item of bindings?.items || []) {
@@ -1480,12 +2046,136 @@ export function decorateCases(cases, bindings) {
 			if (entry?.object) addFound(resolveControl(entry.object));
 		}
 		item.signals = item.signals || [];
+		const sigCorpus = `${item.expected || ''} ${(item.steps || []).join(' ')} ${item.precondition || ''} ${item.basis || ''}`;
 		for (const [name] of signalByName) {
-			const mentioned = `${item.expected || ''} ${(item.steps || []).join(' ')} ${(item.basis || '')}`.includes(name);
-			if (mentioned && !item.signals.includes(name)) item.signals.push(name);
+			if (sigCorpus.includes(name) && !item.signals.includes(name)) item.signals.push(name);
+		}
+		if (signalIndex && (signalIndex instanceof Map ? signalIndex.size > 0 : (signalIndex.byExact?.size > 0 || signalIndex.index?.size > 0))) {
+			const isBundle = !(signalIndex instanceof Map);
+			const byExact = isBundle ? signalIndex.byExact : null;
+			const collisions = isBundle ? signalIndex.collisions : null;
+			const legacyMap = isBundle ? signalIndex.index : signalIndex;
+			const normTok = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9\u4e00-\u9fa5]+/g, '');
+			const tokens = new Set(sigCorpus.match(/[A-Za-z][A-Za-z0-9_]{4,}/g) || []);
+			for (const tok of tokens) {
+				if (!/[_\d]/.test(tok)) continue;
+				if (byExact) {
+					const exactHits = byExact.get(tok);
+					if (!exactHits || exactHits.length !== 1) continue;
+					if (collisions?.has(normTok(tok))) continue;
+					const sigName = exactHits[0].name || tok;
+					if (!item.signals.includes(sigName)) item.signals.push(sigName);
+				} else if (legacyMap) {
+					const hit = legacyMap.get(tok) || legacyMap.get(normTok(tok));
+					if (!hit || hit.ambiguous) continue;
+					if (hit.name && hit.name !== tok) continue;
+					const sigName = hit.name || tok;
+					if (!item.signals.includes(sigName)) item.signals.push(sigName);
+				}
+			}
 		}
 	}
 	return cases;
+}
+
+export function findCollapsedTableFacts(facts, evidenceItems) {
+	const evById = new Map((evidenceItems || []).map((e) => [e.id, e]));
+	const collapsedRe = /见表|表格给出|各档.*对应|按表|如下表|矩阵表/;
+	const factIds = [];
+	const evMap = new Map();
+	for (const fact of facts || []) {
+		if (!collapsedRe.test(String(fact?.statement || ''))) continue;
+		for (const ref of fact.evidence_refs || []) {
+			const ev = evById.get(ref);
+			if (!ev) continue;
+			const txt = String(ev.text || '');
+			const lineCount = txt.split(/\r?\n/).filter((l) => l.trim()).length;
+			if (/【表格片段】/.test(txt) || lineCount >= 3 || (txt.match(/\|/g) || []).length >= 4) {
+				factIds.push(fact.fact_id);
+				evMap.set(ev.id, ev);
+			}
+		}
+	}
+	return { factIds: [...new Set(factIds)], evidenceItems: [...evMap.values()] };
+}
+
+function countTableDataRows(rawText) {
+	const lines = String(rawText || '')
+		.split(/\r?\n/)
+		.map((l) => l.trim())
+		.filter((l) => l && !/^【.*】$/.test(l) && !/^[\s|:-]+$/.test(l));
+	const rowLines = lines.filter((l) => l.includes('|') || l.includes('\t'));
+	return rowLines.length >= 3 ? rowLines.length - 1 : rowLines.length;
+}
+
+/**
+ * 按单份表格证据独立核验并提交行级拆分结果：
+ * 仅当某份表格证据独立校验通过时，才替换仅引用该表的概括事实；
+ * 失败或行数不全的表格保留旧事实并记录诊断；未变化事实的 fact_id 保持不变，新事实从最大编号顺延。
+ */
+export function applyTableExpansions(facts, evidenceItems, expandedByEvId) {
+	const { factIds: collapsedIds, evidenceItems: detectedEvs } = findCollapsedTableFacts(facts, evidenceItems);
+	const collapsedSet = new Set(collapsedIds);
+	const evById = new Map((evidenceItems || []).map((e) => [e.id, e]));
+	const succeededEvIds = new Set();
+	const acceptedRows = [];
+	const details = [];
+
+	for (const ev of detectedEvs) {
+		const evId = ev.id;
+		const rows = expandedByEvId instanceof Map ? expandedByEvId.get(evId) : expandedByEvId?.[evId];
+		if (!Array.isArray(rows) || rows.length < 2) {
+			details.push({ evidence_id: evId, status: 'kept_original', reason: rows?.length ? 'TOO_FEW_ROWS' : 'EMPTY_OR_FAILED', added: 0 });
+			continue;
+		}
+		const badRef = rows.some((r) => !Array.isArray(r?.evidence_refs) || !r.evidence_refs.includes(evId) || r.evidence_refs.some((id) => id !== evId));
+		if (badRef) {
+			details.push({ evidence_id: evId, status: 'kept_original', reason: 'INVALID_EVIDENCE_REF', added: 0 });
+			continue;
+		}
+		const expectedRows = countTableDataRows(ev.text);
+		if (expectedRows >= 3 && rows.length < Math.ceil(expectedRows * 0.6)) {
+			details.push({ evidence_id: evId, status: 'kept_original', reason: 'INCOMPLETE_ROWS', expected_rows: expectedRows, got_rows: rows.length, added: 0 });
+			continue;
+		}
+		succeededEvIds.add(evId);
+		acceptedRows.push(...rows);
+		details.push({ evidence_id: evId, status: 'expanded', added: rows.length });
+	}
+
+	const keptFacts = [];
+	let replacedCount = 0;
+	for (const fact of facts || []) {
+		if (!collapsedSet.has(fact.fact_id)) {
+			keptFacts.push(fact);
+			continue;
+		}
+		const tableRefs = (fact.evidence_refs || []).filter((ref) => evById.has(ref) && detectedEvs.some((e) => e.id === ref));
+		const allTableRefsSucceeded = tableRefs.length > 0 && tableRefs.length === (fact.evidence_refs || []).length && tableRefs.every((ref) => succeededEvIds.has(ref));
+		if (allTableRefsSucceeded) {
+			replacedCount += 1;
+		} else {
+			keptFacts.push(fact);
+		}
+	}
+
+	let maxNum = (facts || []).reduce((max, f) => Math.max(max, Number(String(f.fact_id || '').replace(/^F-/, '')) || 0), 0);
+	const newFacts = acceptedRows.map((row) => ({
+		...row,
+		fact_id: `F-${String(++maxNum).padStart(4, '0')}`
+	}));
+
+	return {
+		items: keptFacts.concat(newFacts),
+		diagnostics: {
+			detected_tables: detectedEvs.length,
+			expanded_tables: succeededEvIds.size,
+			kept_tables: detectedEvs.length - succeededEvIds.size,
+			replaced_facts: replacedCount,
+			added_rows: newFacts.length,
+			details
+		}
+	};
 }
 
 

@@ -40,6 +40,8 @@ export function WorkspaceProvider({ children }) {
 	// 前台 SSE 生成态
 	const [liveRun, setLiveRun] = React.useState(null);
 	const runAbortRef = React.useRef(null);
+	const wbSeqRef = React.useRef(0);
+	const skillsSeqRef = React.useRef(0);
 
 	// 后台 FIFO 队列
 	const [jobs, setJobs] = React.useState([]);
@@ -90,6 +92,7 @@ export function WorkspaceProvider({ children }) {
 	}, [notify]);
 
 	const refreshWorkbench = React.useCallback(async (pid = projectId, mid = moduleId) => {
+		const seq = ++wbSeqRef.current;
 		if (!pid) {
 			setWorkbench(null);
 			return null;
@@ -97,13 +100,14 @@ export function WorkspaceProvider({ children }) {
 		setLoadingWb(true);
 		try {
 			const res = await apiCall('workbench.state', { project: pid, module: mid || undefined });
+			if (seq !== wbSeqRef.current) return null;
 			setWorkbench(res);
 			return res;
 		} catch (e) {
-			notify(e.message || '获取工作台状态失败', 'fail');
+			if (seq === wbSeqRef.current) notify(e.message || '获取工作台状态失败', 'fail');
 			return null;
 		} finally {
-			setLoadingWb(false);
+			if (seq === wbSeqRef.current) setLoadingWb(false);
 		}
 	}, [projectId, moduleId, notify]);
 
@@ -120,12 +124,14 @@ export function WorkspaceProvider({ children }) {
 	}, [projectId]);
 
 	const refreshMatchedSkills = React.useCallback(async (pid = projectId, mid = moduleId) => {
+		const seq = ++skillsSeqRef.current;
 		if (!pid) { setMatchedSkillsCount(0); return; }
 		try {
 			const res = await apiCall('domainSkills.previewMatch', { project: pid, module: mid || undefined });
+			if (seq !== skillsSeqRef.current) return;
 			setMatchedSkillsCount(Array.isArray(res?.matched) ? res.matched.length : 0);
 		} catch {
-			setMatchedSkillsCount(0);
+			if (seq === skillsSeqRef.current) setMatchedSkillsCount(0);
 		}
 	}, [projectId, moduleId]);
 
@@ -161,11 +167,14 @@ export function WorkspaceProvider({ children }) {
 
 	React.useEffect(() => {
 		if (!projectId) {
+			wbSeqRef.current += 1;
+			skillsSeqRef.current += 1;
 			setWorkbench(null);
 			setJobs([]);
 			setMatchedSkillsCount(0);
 			return;
 		}
+		setWorkbench(null);
 		refreshWorkbench(projectId, moduleId);
 		refreshJobs(projectId);
 		refreshMatchedSkills(projectId, moduleId);
@@ -184,6 +193,27 @@ export function WorkspaceProvider({ children }) {
 		}, 2500);
 		return () => clearInterval(timer);
 	}, [projectId, hasActiveJobs, refreshJobs]);
+
+	const prevActiveJobsRef = React.useRef(false);
+	React.useEffect(() => {
+		if (prevActiveJobsRef.current && !hasActiveJobs && projectId) {
+			refreshWorkbench(projectId, moduleId);
+			bumpRevision();
+		}
+		prevActiveJobsRef.current = hasActiveJobs;
+	}, [hasActiveJobs, projectId, moduleId, refreshWorkbench, bumpRevision]);
+
+	const lastJobProducedRef = React.useRef('');
+	React.useEffect(() => {
+		const sig = jobs
+			.filter((j) => ['running', 'pausing'].includes(j.status))
+			.map((j) => `${j.job_id}:${j.progress?.produced ?? 0}`)
+			.join('|');
+		if (sig && lastJobProducedRef.current && sig !== lastJobProducedRef.current) {
+			bumpRevision();
+		}
+		lastJobProducedRef.current = sig;
+	}, [jobs, bumpRevision]);
 
 	const selectScope = React.useCallback((nextPid, nextMid = '', nextRoute = '') => {
 		const proj = projects.find((p) => p.id === nextPid);
@@ -216,7 +246,10 @@ export function WorkspaceProvider({ children }) {
 
 	const startGenerate = React.useCallback(async (params = {}, opts = {}) => {
 		if (!projectId) return null;
-		if (runAbortRef.current) runAbortRef.current.abort();
+		if (runAbortRef.current && !runAbortRef.current.signal.aborted) {
+			notify('当前已有生成任务正在运行，请等待完成或在右上角「任务」抽屉中暂停', 'warn');
+			return null;
+		}
 		const ctrl = new AbortController();
 		runAbortRef.current = ctrl;
 		const label = opts.label || params.kind || '生成中';
@@ -252,6 +285,7 @@ export function WorkspaceProvider({ children }) {
 				module: moduleId || undefined,
 				...params
 			}, (event, data) => {
+				if (runAbortRef.current !== ctrl) return;
 				if (event === 'run.start') {
 					setLiveRun((prev) => prev ? { ...prev, runId: data.run_id || data.runId || '' } : prev);
 				} else if (event === 'phase') {
@@ -262,12 +296,16 @@ export function WorkspaceProvider({ children }) {
 						label: data.label || prev.label
 					} : prev);
 				} else if (event === 'artifact.updated') {
+					const prevCount = producedCount;
 					if (typeof data.count === 'number') producedCount = data.count;
 					setLiveRun((prev) => prev ? {
 						...prev,
 						produced: typeof data.count === 'number' ? data.count : prev.produced,
 						addedCount: typeof data.count === 'number' ? Math.max(0, data.count - (prev.baselineCount || 0)) : prev.addedCount
 					} : prev);
+					if (typeof data.count === 'number' && data.count > prevCount) {
+						bumpRevision();
+					}
 				} else if (event === 'progress') {
 					if (typeof data.produced === 'number') producedCount = data.produced;
 					setLiveRun((prev) => prev ? {
@@ -324,6 +362,7 @@ export function WorkspaceProvider({ children }) {
 					throw new Error(data.message || data.error || '生成失败');
 				}
 			}, ctrl.signal);
+			if (runAbortRef.current !== ctrl) return null;
 			if (!sawTerminal && producedCount === 0) {
 				throw new Error('生成未返回任何有效结果，请检查前置条件或后端日志');
 			}
@@ -342,6 +381,7 @@ export function WorkspaceProvider({ children }) {
 			}
 			return finalResult;
 		} catch (e) {
+			if (runAbortRef.current !== ctrl) return null;
 			if (ctrl.signal.aborted) {
 				setLiveRun((prev) => prev ? { ...prev, running: false, error: '已中止' } : null);
 				return null;
@@ -349,6 +389,8 @@ export function WorkspaceProvider({ children }) {
 			setLiveRun((prev) => prev ? { ...prev, running: false, error: e.message } : null);
 			notify(e.message || '生成失败', 'fail');
 			return null;
+		} finally {
+			if (runAbortRef.current === ctrl) runAbortRef.current = null;
 		}
 	}, [projectId, moduleId, refreshWorkbench, bumpRevision, notify]);
 

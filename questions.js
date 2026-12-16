@@ -5,20 +5,22 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-export function questionsPath(dataRoot, projectId) {
-	return path.join(dataRoot, 'artifacts', projectId, 'questions.json');
+export function questionsPath(dataRoot, projectId, moduleId = '') {
+	return moduleId
+		? path.join(dataRoot, 'artifacts', projectId, moduleId, 'questions.json')
+		: path.join(dataRoot, 'artifacts', projectId, 'questions.json');
 }
 
-export function load(dataRoot, projectId) {
+export function load(dataRoot, projectId, moduleId = '') {
 	try {
-		return JSON.parse(fs.readFileSync(questionsPath(dataRoot, projectId), 'utf8'));
+		return JSON.parse(fs.readFileSync(questionsPath(dataRoot, projectId, moduleId), 'utf8'));
 	} catch {
 		return { updatedAt: null, items: [] };
 	}
 }
 
-export function save(dataRoot, projectId, items) {
-	const file = questionsPath(dataRoot, projectId);
+export function save(dataRoot, projectId, items, moduleId = '') {
+	const file = questionsPath(dataRoot, projectId, moduleId);
 	fs.mkdirSync(path.dirname(file), { recursive: true });
 	const document = { updatedAt: new Date().toISOString(), items };
 	fs.writeFileSync(file, JSON.stringify(document, null, 1), 'utf8');
