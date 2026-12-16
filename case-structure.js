@@ -1,5 +1,6 @@
 import { stepKey, stepDigest } from './steps.js';
 import { surfaces, termsPattern, hasCapability } from './scope.js';
+import { targetsSemanticallyEquivalent } from './numeric-audit.js';
 
 /**
  * Structured cases: preparation, one action per step, and assertions that name
@@ -80,7 +81,7 @@ export function buildStructuredCase(raw, point, prior = null) {
 			observe_key: observe?.key || text(entry.observe ?? entry.step_id),
 			evidence_ref: evidenceFor(entry, origin),
 			frames: Number(entry.frames) || 0,
-			since: origin ? text(origin.since) : (text(entry.since) || inferredSince),
+			since: text(origin?.since) || text(entry.since) || inferredSince,
 			delay_s: Number(entry.delay_s) || 0,
 			signal: text(entry.signal),
 			gap: text(entry.unresolved)
@@ -180,11 +181,247 @@ export function renderLegacyFields(item, raw = {}, point = null) {
 		const anchor = entry.step_index ? `S${String(entry.step_index).padStart(2, '0')}` : 'S00';
 		return `${anchor}-1. ${entry.text}`;
 	}).join('\n');
+	if (!item.expected && item.needs_clarification && item.deferred_items?.length) {
+		item.expected = `待确认（原文未明确具体表现）：${item.deferred_items.map((entry) => entry.unresolved).join('；')}`;
+	}
 	item.prepare_detail = (item.prepare_items || []).map((entry, index) => `${index + 1}. ${entry.text}`).join('\n') || text(raw.prepare_detail) || text(point?.condition);
 	item.restore_steps = (item.restore_items || []).map((entry) => entry.text);
 	if (!item.restore_steps.length && Array.isArray(raw.restore_steps)) item.restore_steps = raw.restore_steps.map(text).filter(Boolean);
 	item.precondition = text(raw.precondition) || text(item.precondition) || text(point?.condition);
 	return item;
+}
+
+const normDisplayTxt = (s) => String(s || '').normalize('NFKC').replace(/^S\d+(?:[-.]\d+)*\.?\s*/i, '').replace(/^\d+[.、)]\s*/, '').replace(/[\s，,。；;：:、()（）【】[\]「」"'！!？?]/g, '').toLowerCase();
+
+function stripObjectPrefix(line, objName) {
+	const obj = String(objName || '').trim();
+	if (!obj) return String(line || '').trim();
+	const escaped = obj.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	const re = new RegExp(`^\\s*${escaped}\\s*[:：]?\\s*`, 'i');
+	if (re.test(line)) return String(line).replace(re, '').trim();
+	const objNorm = normDisplayTxt(obj);
+	if (objNorm && normDisplayTxt(line).startsWith(objNorm)) {
+		// 处理对象与目标之间存在标点/空格变体的情况
+		const idx = String(line).toLowerCase().indexOf(obj.toLowerCase());
+		if (idx >= 0) return String(line).slice(idx + obj.length).replace(/^[\s:：]+/, '').trim();
+	}
+	return String(line || '').trim();
+}
+
+/**
+ * 确定性渲染单条结构化判据的权威正文（R1.1-01）：
+ * 权威语义严格来自结构化字段 object / target / delay_s，绝不返回可能夹带未验证自由文本的 entry.text；
+ * 仅当缺少结构化 target（历史简化结构）时回退 entry.text，独立备注应存放于 entry.note。
+ */
+export function renderAuthoritativeAssertionBody(entry) {
+	if (!entry || typeof entry !== 'object') return '';
+	const obj = text(entry.object);
+	const tgt = text(entry.target);
+	const rawText = text(entry.text);
+	if (!tgt) return rawText || obj;
+	const base = obj ? `${obj}：${tgt}` : tgt;
+	if (entry.delay_s && !String(base).includes(String(entry.delay_s))) {
+		return `${base}（≤${entry.delay_s}s）`;
+	}
+	return base;
+}
+
+/** 确定性渲染结构化用例的权威预期文本（仅对含 expected_items 的结构化用例生效，同步骤动态递增序号）。 */
+export function renderAuthoritativeExpected(item) {
+	if (!Array.isArray(item?.expected_items) || !item.expected_items.length) return String(item?.expected || '');
+	const stepPositions = new Map((item.step_items || []).map((s, idx) => [s.id, idx + 1]));
+	const perStepCounter = new Map();
+	return item.expected_items.map((entry) => {
+		const idx = entry.step_index || stepPositions.get(entry.step_id) || 0;
+		const anchor = idx ? `S${String(idx).padStart(2, '0')}` : 'S00';
+		const seq = (perStepCounter.get(anchor) || 0) + 1;
+		perStepCounter.set(anchor, seq);
+		return `${anchor}-${seq}. ${renderAuthoritativeAssertionBody(entry)}`;
+	}).join('\n');
+}
+
+/** 确定性渲染结构化用例的权威步骤文本。 */
+export function renderAuthoritativeSteps(item) {
+	if (!Array.isArray(item?.step_items) || !item.step_items.length) return Array.isArray(item?.steps) ? item.steps.slice() : [];
+	return item.step_items.map((step, index) => `S${String(index + 1).padStart(2, '0')}. ${text(step.text)}`);
+}
+
+/** 确定性渲染结构化用例的权威恢复步骤。 */
+export function renderAuthoritativeRestore(item) {
+	if (!Array.isArray(item?.restore_items) || !item.restore_items.length) return Array.isArray(item?.restore_steps) ? item.restore_steps.slice() : [];
+	return item.restore_items.map((entry) => text(entry.text)).filter(Boolean);
+}
+
+/**
+ * 校验结构化字段与展示文本之间是否存在语义漂移或冲突（R02，零业务硬编码）：
+ * - 历史非结构化用例（无 expected_items 且无 step_items）安全跳过。
+ * - 检查 expected vs expected_items（含开启/关闭、数字单位、方向、多判据缺失）；
+ * - 检查 steps vs step_items（步骤数量与顺序错位）；
+ * - 检查 restore_steps vs restore_items（恢复内容漂移）。
+ */
+export function auditStructuredDisplayDrift(item, options = {}) {
+	const findings = [];
+	const expItems = Array.isArray(item?.expected_items) ? item.expected_items : [];
+	const stepItems = Array.isArray(item?.step_items) ? item.step_items : [];
+	const restoreItems = Array.isArray(item?.restore_items) ? item.restore_items : [];
+	const isStructured = Boolean(item?.structured || expItems.length || stepItems.length);
+	if (!isStructured) return findings;
+
+	// 1. 预期展示文本及 entry.text 与结构化字段对账（R1.1-01：严格一对一消费行，检查 entry.text 冲突与多判据顺序）
+	if (expItems.length > 0) {
+		const activeItems = expItems.filter((e) => !e?.unresolved);
+		for (let i = 0; i < activeItems.length; i += 1) {
+			const entry = activeItems[i];
+			const eqOpts = {
+				obligationId: entry.obligation_id || entry.assertion_ref || entry.id || '',
+				evidenceVersion: entry.evidence_version || options.evidenceVersion || '',
+				object: entry.object || '',
+				kind: entry.kind || '',
+				delay_s: entry.delay_s ?? '',
+				since: entry.since || '',
+				signal: entry.signal || '',
+				direction: entry.direction || '',
+				contentDigest: entry.content_digest,
+				equivalenceDecisions: options.equivalenceDecisions
+			};
+			// 1a. 先校验 entry.text 自身不得与权威结构化字段（target / delay_s）冲突（严禁括号补充说明绕过）
+			const authBody = renderAuthoritativeAssertionBody(entry);
+			const authNoObj = stripObjectPrefix(authBody, entry.object);
+			if (text(entry.text) && text(entry.target)) {
+				const textNoObj = stripObjectPrefix(entry.text, entry.object);
+				const eqText = targetsSemanticallyEquivalent(entry.target, textNoObj, eqOpts);
+				const eqAuth = eqText.ok || !authNoObj ? eqText : targetsSemanticallyEquivalent(authNoObj, textNoObj, eqOpts);
+				if (!eqText.ok && !eqAuth.ok && normDisplayTxt(textNoObj) !== normDisplayTxt(entry.target) && normDisplayTxt(textNoObj) !== normDisplayTxt(authNoObj)) {
+					findings.push({
+						code: 'DISPLAY_DRIFT_EXPECTED_TEXT',
+						at: `expected_items[${entry.id || i}].text`,
+						message: `判据 ${entry.id || i} 的派生 text「${entry.text}」与权威 target「${entry.target}」冲突（${eqText.reason}）`
+					});
+				}
+			}
+		}
+		if (text(item?.expected)) {
+			const rawLines = String(item.expected).split(/\r?\n/).map((l) => l.replace(/^S\d+(?:[-.]\d+)*\.?\s*/i, '').replace(/^\d+[.、)]\s*/, '').trim()).filter(Boolean);
+			if (rawLines.length < activeItems.length) {
+				findings.push({
+					code: 'DISPLAY_DRIFT_EXPECTED',
+					at: 'expected',
+					message: `预期展示文本仅有 ${rawLines.length} 条，少于结构化判据 ${activeItems.length} 条`
+				});
+			} else {
+				const usedIndices = new Set();
+				for (let i = 0; i < activeItems.length; i += 1) {
+					const entry = activeItems[i];
+					const lineIdx = usedIndices.has(i) ? rawLines.findIndex((_, idx) => !usedIndices.has(idx)) : i;
+					const line = lineIdx >= 0 ? rawLines[lineIdx] : '';
+					if (!line) {
+						findings.push({ code: 'DISPLAY_DRIFT_EXPECTED', at: `expected_items[${entry.id || i}]`, message: `预期展示文本缺少判据 ${entry.object || entry.id}` });
+						continue;
+					}
+					usedIndices.add(lineIdx);
+					// 若 entry 缺少结构化 target/object（历史简化结构），直接以 entry.text 对账
+					if (!text(entry.target) && text(entry.text)) {
+						if (normDisplayTxt(line) !== normDisplayTxt(entry.text)) {
+							findings.push({
+								code: 'DISPLAY_DRIFT_EXPECTED',
+								at: `expected_items[${entry.id || i}]`,
+								message: `结构化判据「${entry.text}」与展示文本「${line}」冲突`
+							});
+						}
+						continue;
+					}
+					// 若展示行与合法的 entry.text 一致（且前面 1a 已验证 entry.text 与 target 无冲突），直接放行
+					if (text(entry.text) && normDisplayTxt(line) === normDisplayTxt(entry.text)) {
+						continue;
+					}
+					// 若其它未消费行包含了当前对象名而当前行不包含（可能存在多判据顺序交换），或当前行含另一判据对象名，则报错
+					const objNorm = normDisplayTxt(entry.object);
+					const anotherLineHasObj = objNorm && !normDisplayTxt(line).includes(objNorm)
+						&& rawLines.some((rl, rIdx) => rIdx !== lineIdx && !usedIndices.has(rIdx) && normDisplayTxt(rl).includes(objNorm));
+					const lineMatchesOtherObj = objNorm && !normDisplayTxt(line).includes(objNorm)
+						&& activeItems.some((other, oIdx) => oIdx !== i && normDisplayTxt(other.object) && normDisplayTxt(line).includes(normDisplayTxt(other.object)));
+					if (anotherLineHasObj || lineMatchesOtherObj) {
+						findings.push({
+							code: 'DISPLAY_DRIFT_EXPECTED',
+							at: `expected_items[${entry.id || i}]`,
+							message: `预期第 ${i + 1} 行「${line}」与第 ${i + 1} 条判据对象「${entry.object}」不匹配（可能存在多判据顺序交换或错位）`
+						});
+						continue;
+					}
+					const lineNoObj = stripObjectPrefix(line, entry.object);
+					const authNoObj = stripObjectPrefix(renderAuthoritativeAssertionBody(entry), entry.object);
+					const eqOpts = {
+						obligationId: entry.obligation_id || entry.assertion_ref || entry.id || '',
+						evidenceVersion: entry.evidence_version || options.evidenceVersion || '',
+						object: entry.object || '',
+						kind: entry.kind || '',
+						delay_s: entry.delay_s ?? '',
+						since: entry.since || '',
+						signal: entry.signal || '',
+						direction: entry.direction || '',
+						contentDigest: entry.content_digest,
+						equivalenceDecisions: options.equivalenceDecisions
+					};
+					const eq = targetsSemanticallyEquivalent(entry.target, lineNoObj, eqOpts);
+					const eqAuth = eq.ok || !authNoObj ? eq : targetsSemanticallyEquivalent(authNoObj, lineNoObj, eqOpts);
+					if (!eq.ok && !eqAuth.ok) {
+						findings.push({
+							code: 'DISPLAY_DRIFT_EXPECTED',
+							at: `expected_items[${entry.id || i}]`,
+							message: `结构化判据「${entry.object}:${entry.target}」与展示文本「${line}」冲突（${eq.reason}）`
+						});
+					}
+				}
+			}
+		}
+	}
+
+	// 2. 操作步骤与 step_items 对账
+	const rawSteps = Array.isArray(item?.steps) ? item.steps : [];
+	if (stepItems.length > 0 && rawSteps.length > 0) {
+		if (rawSteps.length !== stepItems.length) {
+			findings.push({
+				code: 'DISPLAY_DRIFT_STEPS',
+				at: 'steps',
+				message: `步骤展示数量（${rawSteps.length}）与结构化步骤（${stepItems.length}）不一致`
+			});
+		} else {
+			for (let i = 0; i < stepItems.length; i += 1) {
+				if (normDisplayTxt(rawSteps[i]) !== normDisplayTxt(stepItems[i].text)) {
+					findings.push({
+						code: 'DISPLAY_DRIFT_STEPS',
+						at: `steps[${i}]`,
+						message: `步骤 ${i + 1} 展示文本与结构化 step_items 不一致或发生错位`
+					});
+					break;
+				}
+			}
+		}
+	}
+
+	// 3. 恢复步骤与 restore_items 对账
+	const rawRestore = Array.isArray(item?.restore_steps) ? item.restore_steps.filter((s) => text(s)) : [];
+	if (restoreItems.length > 0 && rawRestore.length > 0) {
+		if (rawRestore.length !== restoreItems.length) {
+			findings.push({
+				code: 'DISPLAY_DRIFT_RESTORE',
+				at: 'restore_steps',
+				message: `恢复展示数量（${rawRestore.length}）与结构化 restore_items（${restoreItems.length}）不一致`
+			});
+		} else {
+			for (let i = 0; i < restoreItems.length; i += 1) {
+				if (normDisplayTxt(rawRestore[i]) !== normDisplayTxt(restoreItems[i].text)) {
+					findings.push({
+						code: 'DISPLAY_DRIFT_RESTORE',
+						at: `restore_steps[${i}]`,
+						message: `恢复步骤 ${i + 1} 展示文本与结构化 restore_items 冲突`
+					});
+					break;
+				}
+			}
+		}
+	}
+	return findings;
 }
 
 /**
@@ -204,9 +441,112 @@ const START_CAPTURE = /(?:启动|开启|开始).{0,12}(?:采集|录制|记录)|�
 const STOP_CAPTURE = /(?:停止|关闭|结束).{0,10}(?:采集|录制)/;
 const readsCapture = (value) => /(?:原始采集记录|实时采集|实时报文列表).{0,14}(?:读取|读回|复核|确认)/.test(value)
 	&& !/无法读回|不执行/.test(value);
-const GENERIC_PLACE = ['页面', '界面', '面板', '屏幕', '屏', '栏', '弹窗', '弹层', '桌面', '文档', '表格', '原文', 'PRD', '设计稿', '配图', '采集', '工具', '设备', '台架', '整车', 'Tab', '页签', '标签页', '选项', '卡片', '抽屉', '列表', '菜单', '测试环境', '电源', '硬线', '接线口', '实车', '车辆', '道路', '开关', '按键'];
+const GENERIC_PLACE = ['页面', '界面', '面板', '屏幕', '屏', '栏', '弹窗', '弹层', '桌面', '文档', '表格', '原文', 'PRD', '设计稿', '配图', '采集', '工具', '设备', '台架', '整车', '整机', '主机', '硬件', 'Tab', '页签', '标签页', '选项', '卡片', '抽屉', '列表', '菜单', '测试环境', '电源', '硬线', '接线口', '接口', '端口', '卡槽', '实车', '车辆', '道路', '开关', '按键'];
 const PROTOCOL_PLACE = ['CAN', 'CANoe', 'DBC', '诊断'];
+const VAGUE_PAGE_RE = /^(?:当前页|对应页|本页|该页|此页|上一页|下一页|原页)$/;
+const VAGUE_PLACE_PHRASE_RE = /^(?:此处|该处|本处|原处|某处|多处|各处|对应处|上述处|当前处)$/;
+function hasNamedPage(value) {
+	for (const m of String(value || '').matchAll(/[\u4e00-\u9fffA-Za-z0-9_-]{2,14}页(?![签面])/g)) {
+		const token = m[0].replace(/^(?:在|于|进入|打开|切换至|切换到|返回|退出)+/, '');
+		if (token.length >= 3 && !VAGUE_PAGE_RE.test(token)) return true;
+	}
+	return false;
+}
+function hasNamedPlacePhrase(value) {
+	for (const m of String(value || '').matchAll(/在([\u4e00-\u9fffA-Za-z0-9_-]{2,16})处/g)) {
+		const phrase = `${m[1]}处`;
+		if (!VAGUE_PLACE_PHRASE_RE.test(phrase)) return true;
+	}
+	return false;
+}
 const stepPlace = () => termsPattern([...GENERIC_PLACE, ...surfaces(), ...(hasCapability('protocol') ? PROTOCOL_PLACE : []), ...(hasCapability('bench') ? ['台架'] : [])]);
+
+// 通用外部事件/系统级动作与页面跳转/悬空指代识别（B1-Q06：禁止业务硬编码）
+const EXTERNAL_EVENT_STEP_RE = /(?:上电|下电|断电|开机|关机|断电重启|重启|休眠|唤醒|点火|熄火|锁车|解锁|挂入.{0,4}挡|换挡|进入倒车|退出倒车|拔出|插入|插拔|断开连接|重新连接|接入.{0,8}(?:设备|电源|线束)|指令源下发|外部.{0,8}(?:控制|触发|输入|设备)|在?(?:手机端|移动端|对端(?:设备)?|外部设备).{0,18}(?:拨打|发起|来电|呼入|接听|挂断|拒接|拒绝|开启|关闭|允许|断开|配对|连接|发送|切换)|等待\s*\d+|静置\s*\d+|保持.{0,8}状态)/;
+const PAGE_TRANSITION_RE = /(?:进入|打开|跳转|切换至|切换到|返回|退出|关闭.{0,6}(?:弹窗|弹层|页面|界面|窗口))/;
+const DANGLING_REF_RE = /(?:该按钮|此按钮|该开关|此开关|该选项|此选项|该控件|此控件|对应按钮|对应选项|上述按钮|上述选项|点击该|点击此|操作该|操作此)/;
+const DEVICE_SWITCH_RE = /(?:手机端|移动端|对端设备|外部设备|车机端|本机)/;
+
+/**
+ * 评估单步的执行/观察地点语义（B1-Q06）：
+ * 返回三档结论：clear（明确具备定位条件）| ambiguous（存在疑义需人工复核）| missing（确实缺少必要定位信息）。
+ * 严禁跨页面跳转后继承旧页面、跨设备沿用旧上下文或放行悬空指代。
+ */
+export function evaluateStepLocation(step, index, steps = [], item = null, cachedPlaceRe = null) {
+	const body = String(step?.text || '').trim();
+	if (!body) return { status: 'clear', reason: '空步骤跳过' };
+	// 1. 显式结构化定位字段
+	if (step?.location || step?.surface || step?.channel || step?.tool) {
+		return { status: 'clear', reason: '结构化位置字段明确' };
+	}
+	const placeRe = cachedPlaceRe || stepPlace();
+	const hasPlace = (s) => placeRe.test(s) || hasNamedPage(s) || hasNamedPlacePhrase(s);
+	// 2. 存在多位置歧义或悬空指代（即使表面含词也需人工复核）
+	const hasExplicitPlace = hasPlace(body);
+	const hasBracketTarget = /【[^】]+】/.test(body);
+	const hasSignalTarget = /[A-Z][A-Za-z0-9]*_[A-Za-z0-9_]+|0x[0-9A-Fa-f]{3}/.test(body);
+	if (DANGLING_REF_RE.test(body) && !hasBracketTarget && !hasSignalTarget) {
+		return { status: 'ambiguous', reason: '存在悬空控件指代且未写明具体控件名称，需人工复核' };
+	}
+	if (hasExplicitPlace) {
+		return { status: 'clear', reason: '步骤文本已明确页面/工具位置' };
+	}
+	// 3. 外部事件或系统级动作不强求界面地点
+	if (step?.role !== 'observe' && EXTERNAL_EVENT_STEP_RE.test(body)) {
+		return { status: 'clear', reason: '外部事件或系统级动作，无需界面位置' };
+	}
+	// 4. 向前安全查找唯一可继承的同页面上下文
+	let inheritedFrom = -1;
+	let transitionCrossed = false;
+	let deviceSwitched = false;
+	const curDevice = DEVICE_SWITCH_RE.exec(body)?.[0] || '';
+	for (let i = index - 1; i >= 0; i -= 1) {
+		const prev = steps[i];
+		const prevBody = String(prev?.text || '').trim();
+		const prevDevice = DEVICE_SWITCH_RE.exec(prevBody)?.[0] || '';
+		if (curDevice && prevDevice && curDevice !== prevDevice) {
+			deviceSwitched = true;
+			break;
+		}
+		if (PAGE_TRANSITION_RE.test(prevBody) && !hasPlace(prevBody)) {
+			transitionCrossed = true;
+			break;
+		}
+		if (prev?.location || prev?.surface || prev?.channel || prev?.tool || hasPlace(prevBody)) {
+			// 若前序这一步本身发生了页面跳转，而当前步没有新地点，则存在切换歧义
+			if (PAGE_TRANSITION_RE.test(prevBody)) {
+				transitionCrossed = true;
+			} else {
+				inheritedFrom = i;
+			}
+			break;
+		}
+	}
+	if (transitionCrossed || deviceSwitched) {
+		return {
+			status: 'ambiguous',
+			reason: deviceSwitched ? '存在跨设备上下文切换且未重新写明执行位置，需人工复核' : '前序步骤发生页面/窗口跳转，当前步骤未重新写明位置，需人工复核'
+		};
+	}
+	if (inheritedFrom >= 0 && (hasBracketTarget || hasSignalTarget || step?.role === 'observe')) {
+		return {
+			status: 'clear',
+			reason: `安全继承同页面/同通道上下文（S${String(inheritedFrom + 1).padStart(2, '0')}）`,
+			inheritedFrom: inheritedFrom + 1
+		};
+	}
+	if (inheritedFrom >= 0) {
+		return {
+			status: 'ambiguous',
+			reason: '前序有位置上下文但当前步骤缺少明确操作/观察对象，需人工复核'
+		};
+	}
+	// 5. 只读观察含明确预期对象但无上下文位置 → 待人工复核（不直接当成无地点拦截，也不盲目通过）
+	if (step?.role === 'observe' && (hasBracketTarget || hasSignalTarget)) {
+		return { status: 'ambiguous', reason: '只读观察有明确对象但上下文未交代观察界面/工具，需人工复核' };
+	}
+	return { status: 'missing', reason: '步骤未写明在哪个页面/工具执行且无可用上下文' };
+}
 
 export function validateAnchors(item) {
 	const errors = [];
@@ -293,14 +633,19 @@ export function validateAnchors(item) {
 			errors.push({ at: 'expected_items', code: 'SELF_INJECT_ONLY', message: `仅断言了本例自行注入的信号（${[...injectedSignals].join('、')}），缺少对被测方真实输出或界面变化的验证`, severity: 'error' });
 		}
 	}
-	for (const step of steps) {
+	const cachedPlaceRe = stepPlace();
+	for (let stepIndex = 0; stepIndex < steps.length; stepIndex += 1) {
+		const step = steps[stepIndex];
 		// 启动/停止采集是动作，不是观察；标错会让「触发后才有结果」的判断失效。
 		if (step.role === 'observe' && /(?:启动|停止|开始|结束|打开|关闭)[^。]{0,8}采集/.test(step.text || '')) {
 			errors.push({ at: `step_items[${step.id}]`, code: 'STEP_ROLE_MISMATCH', message: `采集开关是动作步骤，role 应为 action：${step.text}`, severity: 'error' });
 		}
 		const body = String(step.text || '');
-		if (body && !stepPlace().test(body)) {
+		const locVerdict = evaluateStepLocation(step, stepIndex, steps, item, cachedPlaceRe);
+		if (locVerdict.status === 'missing') {
 			errors.push({ at: `step_items[${step.id}]`, code: 'STEP_NO_PLACE', message: `步骤未写明在哪个页面/工具执行：${body}`, severity: 'error' });
+		} else if (locVerdict.status === 'ambiguous') {
+			errors.push({ at: `step_items[${step.id}]`, code: 'STEP_PLACE_AMBIGUOUS', disposition: 'human_review', message: `${locVerdict.reason}：${body}`, severity: 'error' });
 		}
 		if (/对比[^。]{0,40}反馈[^。]{0,10}与/.test(body)) {
 			errors.push({ at: `step_items[${step.id}]`, code: 'STEP_MERGED_OBSERVATION', message: `读报文与看界面合并成一步，须拆成两步：${body}`, severity: 'error' });

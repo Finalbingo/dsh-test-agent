@@ -89,7 +89,8 @@ const caseFor = (point, over = {}) => ({
 check('用例未批准不算覆盖', () => {
 	const cases = { items: [caseFor(points[0], { review_status: 'candidate' })], source_points_digest: digestOf(approvedPoints.items) };
 	const rows = outlineCoverage(design, approvedPoints, cases);
-	assert.equal(rows[0].state, 'case_incomplete');
+	assert.equal(rows[0].state, 'partial');
+	assert.equal(rows[0].legacy_state, 'case_incomplete');
 	assert.equal(rows[0].assertions_covered, 0);
 	assert.equal(rows.filter((r) => r.state === 'covered').length, 0);
 });
@@ -107,7 +108,8 @@ check('同版签核延期只剔除延期草稿，过期延期仍阻断', () => {
 	assert.deepEqual(deliveryCases(cases, rows).items, [approved]);
 	assert.equal(cases.items.length, 2);
 	const stale = outlineCoverage(design, approvedPoints, cases, [{ ...delay, points_digest: 'old' }]);
-	assert.equal(stale[0].state, 'case_incomplete');
+	assert.equal(stale[0].state, 'deferral_expired');
+	assert.equal(stale[0].legacy_state, 'case_incomplete');
 	assert.equal(deliveryCases(cases, stale), cases);
 });
 
@@ -123,7 +125,8 @@ check('追加另一条已批准变体不能掩盖前一条待评审变体', () =
 	const draft = caseFor(points[0], { case_id: 'C-path-1', review_status: 'candidate' });
 	const approved = caseFor(points[0], { case_id: 'C-path-2' });
 	const cases = { items: [draft, approved], source_points_digest: digestOf(approvedPoints.items) };
-	assert.equal(outlineCoverage(design, approvedPoints, cases)[0].state, 'case_incomplete');
+	assert.equal(outlineCoverage(design, approvedPoints, cases)[0].state, 'partial');
+	assert.equal(outlineCoverage(design, approvedPoints, cases)[0].legacy_state, 'case_incomplete');
 });
 
 check('按判据引用对账，名字不同也算命中', () => {
@@ -137,10 +140,11 @@ check('缺一条判据就是判据不全，不是覆盖', () => {
 	const two = { ...approvedPoints.items[0], expected_items: [...points[0].expected_items, { id: 'BR-1-E2', kind: 'ui_immediate', object: '提示', target: '已提交', blocking: false }] };
 	const pts = { items: [two, ...approvedPoints.items.slice(1)], source_outline_digest: 'od' };
 	const cases = { items: [caseFor(points[0])], source_points_digest: digestOf(pts.items) };
-	const rows = outlineCoverage({ ...design, items: [two, ...design.items.slice(1)] }, pts, cases);
-	assert.equal(rows[0].state, 'case_incomplete');
-	assert.equal(rows[0].assertions_required, 2);
-	assert.equal(rows[0].assertions_covered, 1);
+	const rows2 = outlineCoverage({ ...design, items: [two, ...design.items.slice(1)] }, pts, cases);
+	assert.equal(rows2[0].state, 'partial');
+	assert.equal(rows2[0].legacy_state, 'case_incomplete');
+	assert.equal(rows2[0].assertions_required, 2);
+	assert.equal(rows2[0].assertions_covered, 1);
 });
 
 check('阻断判据单列，不计入可判定分母', () => {
@@ -156,7 +160,8 @@ check('阻断判据单列，不计入可判定分母', () => {
 check('点未批准时是待评审，不是覆盖', () => {
 	const cases = { items: [caseFor(points[0])], source_points_digest: digestOf(approvedPoints.items) };
 	const rows = outlineCoverage(design, { ...approvedPoints, items: points }, cases);
-	assert.equal(rows[0].state, 'review');
+	assert.equal(rows[0].state, 'uncovered');
+	assert.equal(rows[0].legacy_state, 'review');
 });
 
 // 带真实项目参数时，额外核对现网范围确实只有一份。

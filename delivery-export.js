@@ -1,7 +1,8 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { caseFigurePath } from './case-visuals.js';
-import { figurePlacement } from './artifacts.js';
+import { figurePlacement, deriveExecutionMeta } from './artifacts.js';
+import { renderAuthoritativeAssertionBody } from './case-structure.js';
 
 const escape = (value) => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 
@@ -82,6 +83,8 @@ function renderMarkdown(snapshot, items, delays) {
 	lines.push('');
 	for (const item of items) {
 		lines.push(`## ${item.case_id} · ${item.title}`, '');
+		const execMeta = deriveExecutionMeta(item);
+		lines.push(`- 测试方法：${execMeta.test_method}｜环境要求：${execMeta.test_env}`);
 		if (item.precondition) lines.push(`- 前置条件：${item.precondition}`);
 		if (item.verification) lines.push(`- 判定方式：${item.verification}`);
 		if (item.failure_policy) lines.push(`- 失败处理：${item.failure_policy}`);
@@ -99,7 +102,7 @@ function renderMarkdown(snapshot, items, delays) {
 				lines.push(`${index + 1}. ${step.text}`);
 				const own = expectations.filter((entry) => entry.step_id
 					? entry.step_id === step.id : entry.step_index === step.index || entry.step_index === index + 1);
-				for (const entry of own) lines.push(`   - 预期：${entry.text || `${entry.object}：${entry.target}`}`);
+				for (const entry of own) lines.push(`   - 预期：${renderAuthoritativeAssertionBody(entry)}`);
 			});
 			lines.push('');
 		}
@@ -183,7 +186,7 @@ function renderCase(item, designEvidence) {
 		return `<li>${escape(step.text)}${own.map((entry) => {
 			const shots = figuresFor(step.id, entry.id);
 			const needsFigure = designEvidence && /^(?:ui_|state_)/.test(entry.kind || '');
-			return `<p><strong>预期：</strong>${escape(entry.text)}</p>`
+			return `<p><strong>预期：</strong>${escape(renderAuthoritativeAssertionBody(entry))}</p>`
 				+ (shots.length ? shots.map((entry2) => picture(entry2.figure)).join('')
 					: needsFigure && entry.object ? `<p class="missing">缺状态图：${escape(entry.object)} 的目标状态图未绑定</p>` : '');
 		}).join('')}${pictures.map((entry) => picture(entry.figure)).join('')}</li>`;
@@ -202,8 +205,9 @@ function renderCase(item, designEvidence) {
 	const restoration = item.restore_items?.length
 		? detailRows(item.restore_items, [['baseline', '基线'], ['read_back', '读回'], ['on_failure', '失败']])
 		: `<pre>${escape((item.restore_steps || []).join('\n') || '未记录恢复步骤')}</pre>`;
+	const execMeta = deriveExecutionMeta(item);
 	return `<article><h2>${escape(item.case_id)} · ${escape(item.title)}</h2>
-	<p class="note">状态：${escape(item.review_status || 'candidate')} · 评审人 ${escape(item.reviewer || '未评审')} · 评审版本 ${escape((item.review_digest || '').slice(0, 12) || '无')} · 测试点 ${escape(item.point_id)}</p>
+	<p class="note">状态：${escape(item.review_status || 'candidate')} · 测试方法 ${escape(execMeta.test_method)} · 环境 ${escape(execMeta.test_env)} · 评审人 ${escape(item.reviewer || '未评审')} · 评审版本 ${escape((item.review_digest || '').slice(0, 12) || '无')} · 测试点 ${escape(item.point_id)}</p>
 	<h3>前置条件</h3><pre>${escape(item.precondition)}</pre>
 	<details><summary>准备（执行时不可省略）</summary>${preparation}</details>
 	<h3>操作与检查</h3>${operations}${fallbackExpected}${deferred}

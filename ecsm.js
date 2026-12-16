@@ -8,13 +8,9 @@ import { currentModule } from './scope.js';
 import fs from 'node:fs';
 import path from 'node:path';
 
-const readJson = (file, fallback) => {
-	try {
-		return JSON.parse(fs.readFileSync(file, 'utf8'));
-	} catch {
-		return fallback;
-	}
-};
+import { readJsonSafeSync } from './artifacts.js';
+
+const readJson = (file, fallback) => readJsonSafeSync(file, () => fallback, { artifact: path.basename(file) });
 
 export function ecsmDir(dataRoot, projectId) {
 	return path.join(dataRoot, 'artifacts', projectId, currentModule());

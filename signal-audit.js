@@ -13,6 +13,21 @@ export const directionOf = (transmitter) => {
 };
 
 /**
+ * 分开建模收发方向（tx/rx/unknown）与业务角色（request/feedback/periodic_report/unknown）：
+ * 未声明被测节点时不猜测；发送方向本身不自动等于请求或反馈语义。
+ */
+export function classifyProtocolRole(transmitter, contextText = '') {
+	const node = dutNode();
+	const txDir = !transmitter || !node ? 'unknown' : (transmitter === node ? 'tx' : 'rx');
+	const txt = String(contextText || '');
+	let bizRole = 'unknown';
+	if (/周期(?:上报|发送|广播)|heartbeat|cyclic/i.test(txt)) bizRole = 'periodic_report';
+	else if (/请求|控制指令|下发|cmd|req/i.test(txt)) bizRole = 'request';
+	else if (/反馈|应答|状态上报|ack|sts|resp/i.test(txt)) bizRole = 'feedback';
+	return { direction: txDir, business_role: bizRole };
+}
+
+/**
  * Technical dependencies are checked against the current protocol source (.dbc or .xlsx),
  * field by field. A near-miss name is reported with the message's real field list — never
  * substituted, because a request signal and its feedback share a stem and
@@ -186,21 +201,42 @@ export function auditCase(item, dbc, { purpose = '' } = {}) {
 				row.transmitter = target.transmitter;
 				row.signal_line = signal.line;
 				row.direction = directionOf(target.transmitter);
+				const roleInfo = classifyProtocolRole(target.transmitter, place.text);
+				row.tx_direction = roleInfo.direction;
+				row.business_role = roleInfo.business_role;
 				row.range = `${signal.min}~${signal.max}${signal.unit ? ' ' + signal.unit : ''}`;
 				row.value_table = signal.valueTable ? JSON.stringify(signal.valueTable) : '';
 				row.evidence = `${dbc.file}:${signal.line}`;
 				const escapedSig = String(signal.name || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 				const assignMatch = escapedSig
-					? new RegExp(`\\b${escapedSig}(?:\\s*（[^）]*）|\\s*\\([^)]*\\))?\\s*=\\s*(0x[0-9a-f]+|-?\\d+)`, 'i').exec(place.text)
+					? new RegExp(`\\b${escapedSig}(?:\\s*（[^）]*）|\\s*\\([^)]*\\))?\\s*=\\s*(0x[0-9a-f]+|-?\\d+(?:\\.\\d+)?)(\\s*(?:物理值|physical|${String(signal.unit || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&') || '(?!)'}))?`, 'i').exec(place.text)
 					: null;
 				if (assignMatch && Number.isInteger(signal.length) && signal.length > 0 && signal.length <= 53) {
 					const rawToken = assignMatch[1];
-					const val = /^0x/i.test(rawToken) ? BigInt(rawToken) : BigInt(rawToken);
-					const maxRaw = (1n << BigInt(signal.length)) - 1n;
-					if (val < 0n || val > maxRaw) {
-						row.status = 'value_out_of_range';
-						row.detail = `信号 ${signal.name} 位宽 ${signal.length} bit（raw 上限 ${maxRaw}），用例赋值 ${rawToken}（${val}）越界（请检查是否将二进制误写为十六进制）`;
-						return;
+					const isPhysicalHint = Boolean(assignMatch[2]) || rawToken.includes('.');
+					const numVal = Number(rawToken);
+					const minPhys = signal.min !== '' && signal.min != null ? Number(signal.min) : null;
+					const maxPhys = signal.max !== '' && signal.max != null ? Number(signal.max) : null;
+					const hasPhysBounds = Number.isFinite(minPhys) && Number.isFinite(maxPhys) && (minPhys !== 0 || maxPhys !== 0);
+					if (isPhysicalHint && hasPhysBounds && Number.isFinite(numVal)) {
+						row.value_domain = 'physical';
+						if (numVal < minPhys || numVal > maxPhys) {
+							row.status = 'value_out_of_range';
+							row.detail = `信号 ${signal.name} 物理值域 [${minPhys}, ${maxPhys}]${signal.unit ? ' ' + signal.unit : ''}，用例赋值 ${rawToken} 越界`;
+							return;
+						}
+					} else if (!rawToken.includes('.')) {
+						row.value_domain = 'raw';
+						const val = BigInt(rawToken);
+						const isSigned = signal.sign === '-';
+						const minRaw = isSigned ? -(1n << BigInt(signal.length - 1)) : 0n;
+						const maxRaw = isSigned ? (1n << BigInt(signal.length - 1)) - 1n : (1n << BigInt(signal.length)) - 1n;
+						if (val < minRaw || val > maxRaw) {
+							// 若未声明物理值但物理范围合理，再额外核对是否误将物理值当成 raw 写法
+							row.status = 'value_out_of_range';
+							row.detail = `信号 ${signal.name} 位宽 ${signal.length} bit（${isSigned ? '有符号' : '无符号'} raw 范围 [${minRaw}, ${maxRaw}]），用例赋值 ${rawToken}（${val}）越界`;
+							return;
+						}
 					}
 				}
 				if (!signal.valueTable && /=\s*0x[0-9a-f]+/i.test(place.text)) {

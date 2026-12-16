@@ -1,4 +1,4 @@
-import { apiCall, toArray, uploadFile } from '../api/rpc.js';
+import { apiCall, toArray, uploadFile, waitDesignPreview } from '../api/rpc.js';
 import { useWorkspace } from '../store/workspace.js';
 import { KpiStrip, EmptyState } from '../components/ui.js';
 import { DesignTreeViewer } from '../components/DesignTreeViewer.js';
@@ -265,7 +265,7 @@ function AssetPreviewView({ kind, assets, initialAsset, projectId, onBack }) {
 export function AssetCenterPage() {
 	const {
 		projectId, moduleId, currentProject, assetFromModule,
-		navigate, notify, bumpRevision, setConfirmModal
+		navigate, notify, bumpRevision, setConfirmModal, setDrawer
 	} = useWorkspace();
 
 	const [poolItems, setPoolItems] = React.useState([]);
@@ -288,16 +288,17 @@ export function AssetCenterPage() {
 	const loadAssets = React.useCallback(async () => {
 		setLoading(true);
 		try {
-			const [poolRes, globalTrashRes, projTrashRes, jsRes, pxRes] = await Promise.all([
+			const [poolRes, globalTrashRes, inboxTrashRes, projTrashRes, jsRes, pxRes] = await Promise.all([
 				apiCall('assets.pool.list', { project: canAssignToModule ? projectId : undefined }).catch(() => ({ assets: [], global: [] })),
 				apiCall('assets.trashList', { scope: 'global' }).catch(() => ({ items: [] })),
+				apiCall('assets.trashList', { scope: 'inbox' }).catch(() => ({ items: [] })),
 				projectId ? apiCall('assets.trashList', { scope: 'project', project: projectId }).catch(() => ({ items: [] })) : Promise.resolve({ items: [] }),
 				apiCall('design.jsdesign.status', {}).catch(() => null),
-				apiCall('design.oauthStatus', {}).catch(() => null)
+				apiCall('design.mcp', { mode: 'local' }).catch(() => null)
 			]);
 			setPoolItems(toArray(poolRes?.assets || poolRes?.items));
 			setGlobalItems(toArray(poolRes?.global));
-			setTrashItems([...toArray(projTrashRes?.items), ...toArray(globalTrashRes?.items)]);
+			setTrashItems([...toArray(projTrashRes?.items), ...toArray(inboxTrashRes?.items), ...toArray(globalTrashRes?.items)]);
 			setJsStatus(jsRes);
 			setPixsoStatus(pxRes);
 		} catch (e) {
@@ -351,9 +352,14 @@ export function AssetCenterPage() {
 	const handleImportPixsoPool = async () => {
 		setBusy('pixsoImport');
 		try {
-			await apiCall('design.importCurrent', { scope: 'pool' });
+			const started = await apiCall('design.importCurrent', { scope: 'pool' });
+			const finalJob = started?.running
+				? await waitDesignPreview({ scope: 'pool' })
+				: started;
 			await loadAssets();
-			notify('已触发导入当前 Pixso 文件到资产池', 'pass');
+			const name = finalJob?.source ? `「${finalJob.source}」` : '当前 Pixso 文件';
+			const shotInfo = finalJob?.total ? `（截图 ${finalJob.done ?? 0}/${finalJob.total}）` : '';
+			notify(`已导入 ${name} 到资产池${shotInfo}`, finalJob?.failed ? 'warn' : 'pass');
 		} catch (e) {
 			notify(e.message, 'fail');
 		} finally {
@@ -398,25 +404,43 @@ export function AssetCenterPage() {
 	};
 
 	const handleTrash = (item) => {
-		const copy = toArray(item.copies).find((c) => c.project_id) || item;
-		if (!copy.project_id && item.scope !== 'global') {
-			notify('收件箱暂不支持直接删除', 'warn');
-			return;
-		}
+		const isMcpCopy = (c) => Boolean(c?.storage === 'mcp-pool' || c?.storage === 'mcp-project' || item.mcp);
+		const copies = item.scope === 'global'
+			? [{ storage: 'global', path: item.path }]
+			: (toArray(item.copies).length ? toArray(item.copies) : [item]);
+		const hasMcp = copies.some(isMcpCopy);
 		setConfirmModal({
-			title: '移入回收站',
-			message: `确认将「${item.name || copy.path}」移入回收站？移入后可随时恢复。`,
+			title: hasMcp ? '移除设计稿资产' : '移入回收站',
+			message: hasMcp
+				? `确认从资产库移除设计稿「${item.name || copies[0]?.path}」？（共 ${copies.length} 个位置）`
+				: `确认将「${item.name || copies[0]?.path}」移入回收站？移入后可随时恢复。`,
 			danger: true,
-			confirmLabel: '移入回收站',
+			confirmLabel: hasMcp ? '确认移除' : '移入回收站',
 			onConfirm: async () => {
 				try {
-					await apiCall('assets.trash', {
-						scope: item.scope === 'global' ? 'global' : 'project',
-						project: copy.project_id || undefined,
-						path: copy.path || item.path
-					});
+					let removed = 0;
+					const errors = [];
+					for (const copy of copies) {
+						try {
+							if (copy.storage === 'global') {
+								await apiCall('assets.trash', { scope: 'global', path: copy.path || item.path });
+							} else if (isMcpCopy(copy)) {
+								const sourceId = String(copy.path || item.path || '').replace(/^design\//, '');
+								const targetProj = copy.storage === 'mcp-pool' || !copy.project_id ? '__pool__' : copy.project_id;
+								await apiCall('design.sourceVisibility', { project: targetProj, source: sourceId, restore: false });
+							} else if (copy.storage === 'inbox' || !copy.project_id) {
+								await apiCall('assets.trash', { scope: 'inbox', path: copy.path || item.path });
+							} else {
+								await apiCall('assets.trash', { scope: 'project', project: copy.project_id, path: copy.path || item.path });
+							}
+							removed += 1;
+						} catch (err) {
+							errors.push(err?.message || String(err));
+						}
+					}
+					if (!removed && errors.length) throw new Error(errors[0]);
 					await loadAssets();
-					notify('已移入回收站', 'pass');
+					notify(errors.length ? `已处理 ${removed} 处，另有 ${errors.length} 处跳过（${errors[0]}）` : (hasMcp ? '已移除设计稿资产' : '已移入回收站'), errors.length ? 'warn' : 'pass');
 				} catch (e) {
 					notify(e.message, 'fail');
 				}
@@ -523,18 +547,19 @@ export function AssetCenterPage() {
 				h('div', { className: 'cts-panel', style: { padding: 14, display: 'flex', flexDirection: 'column', gap: 10 } },
 					h('div', { style: { fontWeight: 600 } }, '2. 接入 UI 设计稿（仅 Pixso MCP 与即时设计桥接器）'),
 					h('div', { className: 'font-mono', style: { fontSize: 11, padding: '6px 8px', background: 'var(--bg-canvas)', border: '1px solid var(--border-hair)' } },
-						'即时设计桥接地址：http://127.0.0.1:38123/cts/api/jsdesign/bridge'
+						`即时设计桥接地址：http://127.0.0.1:38123/cts/api/jsdesign/bridge  |  本地 Pixso MCP：${pixsoStatus?.url || 'http://127.0.0.1:3667/mcp'}`
 					),
 					h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
 						h('span', { className: `cts-badge ${jsStatus?.connected ? 'pass' : 'warn'}` }, `即时设计：${jsStatus?.connected ? '已连接' : '未连接'}`),
 						h('button', { type: 'button', className: 'cts-btn sm primary', disabled: busy === 'jsdesign', onClick: handleImportJsDesignPool },
 							busy === 'jsdesign' ? '导入中…' : '导入即时设计到资产池'
 						),
-						h('span', { className: `cts-badge ${pixsoStatus?.authorized ? 'pass' : 'warn'}` }, `Pixso：${pixsoStatus?.authorized ? '已授权' : '未授权'}`),
-						h('button', { type: 'button', className: 'cts-btn sm', disabled: busy === 'pixso', onClick: handlePixsoAuth }, 'Pixso 授权'),
+						h('span', { className: `cts-badge ${pixsoStatus?.connected ? 'pass' : 'warn'}` }, `Pixso MCP：${pixsoStatus?.connected ? '已连接' : '未连接'}`),
 						h('button', { type: 'button', className: 'cts-btn sm primary', disabled: busy === 'pixsoImport', onClick: handleImportPixsoPool },
 							busy === 'pixsoImport' ? '导入中…' : '导入当前 Pixso 到资产池'
-						)
+						),
+						h('button', { type: 'button', className: 'cts-btn sm', onClick: loadAssets }, '刷新连接'),
+						h('button', { type: 'button', className: 'cts-btn sm', onClick: () => setDrawer('governance') }, '配置 MCP 地址')
 					)
 				)
 			) : null,
@@ -584,7 +609,7 @@ export function AssetCenterPage() {
 						const iconText = prov ? 'UI' : String(fmt || 'FILE').slice(0, 4);
 						const itemKey = item.id || item.trash || copy.path || item.path || idx;
 						const previewable = tab !== 'trash' && canPreviewAsset(item);
-						const hasProjCopy = toArray(item.copies).some((c) => c.project_id) || item.scope === 'global';
+						const canDelete = item.kind !== 'Skill' && (toArray(item.copies).length > 0 || item.scope === 'global');
 						const displayName = item.name || item.original_path || copy.path || item.path;
 						const rawPath = copy.path || item.original_path || item.path || '';
 						const metaParts = [
@@ -630,7 +655,7 @@ export function AssetCenterPage() {
 												disabled: busy === (item.id || copy.path || item.path),
 												onClick: stop(() => handleImportToModule(item))
 											}, '分配到模块') : null,
-											hasProjCopy ? h('button', { type: 'button', className: 'cts-asset-link danger', onClick: stop(() => handleTrash(item)) }, '删除') : null
+											canDelete ? h('button', { type: 'button', className: 'cts-asset-link danger', onClick: stop(() => handleTrash(item)) }, '删除') : null
 										)
 								)
 							)

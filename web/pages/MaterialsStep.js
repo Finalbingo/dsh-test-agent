@@ -1,4 +1,4 @@
-import { apiCall, uploadFile, toArray } from '../api/rpc.js';
+import { apiCall, uploadFile, toArray, waitDesignPreview } from '../api/rpc.js';
 import { useWorkspace } from '../store/workspace.js';
 import { KpiStrip, EmptyState } from '../components/ui.js';
 import { DesignTreeViewer } from '../components/DesignTreeViewer.js';
@@ -15,7 +15,7 @@ function classifyPoolAsset(item) {
 export function MaterialsStep() {
 	const {
 		projectId, moduleId, workbench, canEdit,
-		refreshWorkbench, navigate, notify, revision, bumpRevision
+		refreshWorkbench, navigate, notify, revision, bumpRevision, setDrawer
 	} = useWorkspace();
 
 	const [rows, setRows] = React.useState([]);
@@ -51,7 +51,7 @@ export function MaterialsStep() {
 				apiCall('design.state', { project: projectId, module: moduleId || undefined }).catch(() => null),
 				apiCall('ui.boards', { project: projectId, module: moduleId || undefined }).catch(() => null),
 				apiCall('design.jsdesign.status', { project: projectId }).catch(() => null),
-				apiCall('design.oauthStatus', { project: projectId }).catch(() => null)
+				apiCall('design.mcp', { project: projectId, mode: 'local' }).catch(() => null)
 			]);
 			setRows(Array.isArray(srcRes?.rows) ? srcRes.rows : []);
 			setScopeVersion(scopeRes?.version ?? 0);
@@ -262,10 +262,15 @@ export function MaterialsStep() {
 	const handleImportPixsoCurrent = async () => {
 		setBusy('pixsoImport');
 		try {
-			await apiCall('design.importCurrent', { project: projectId, module: moduleId });
+			const started = await apiCall('design.importCurrent', { project: projectId, module: moduleId });
+			const finalJob = started?.running
+				? await waitDesignPreview({ project: projectId, module: moduleId })
+				: started;
 			await loadAll();
 			await refreshWorkbench();
-			notify('已触发导入当前 Pixso 文件到本模块', 'pass');
+			const name = finalJob?.source ? `「${finalJob.source}」` : '当前 Pixso 文件';
+			const shotInfo = finalJob?.total ? `（截图 ${finalJob.done ?? 0}/${finalJob.total}）` : '';
+			notify(`已导入 ${name} 到本模块${shotInfo}`, finalJob?.failed ? 'warn' : 'pass');
 		} catch (e) {
 			notify(e.message, 'fail');
 		} finally {
@@ -498,17 +503,26 @@ export function MaterialsStep() {
 							)
 						) : h(React.Fragment, null,
 							h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between' } },
-								h('span', { style: { fontSize: 12.5 } }, 'Pixso MCP 授权状态'),
-								h('span', { className: `cts-badge ${pixsoStatus?.hasToken ? 'pass' : 'warn'}` },
-									pixsoStatus?.hasToken ? '已授权' : (pixsoStatus?.pending ? '授权等待回调…' : '未授权')
+								h('span', { style: { fontSize: 12.5 } }, '本地 Pixso MCP 状态'),
+								h('span', { className: `cts-badge ${pixsoStatus?.connected ? 'pass' : 'warn'}` },
+									pixsoStatus?.connected ? '已连接' : '未连接'
 								)
 							),
+							h('div', { className: 'font-mono', style: { fontSize: 11, padding: '8px 10px', background: 'var(--bg-canvas)', border: '1px solid var(--border-hair)' } },
+								pixsoStatus?.url || 'http://127.0.0.1:3667/mcp'
+							),
+							pixsoStatus?.document?.name ? h('div', { style: { fontSize: 12, color: 'var(--ink-secondary)' } },
+								`当前设计稿：${pixsoStatus.document.name}`
+							) : null,
+							!pixsoStatus?.connected || pixsoStatus?.hint ? h('div', { style: { fontSize: 11.5, color: 'var(--ink-secondary)' } },
+								pixsoStatus?.hint || pixsoStatus?.error || '请开启 Pixso 桌面端并启用 Local MCP（默认 3667 端口）'
+							) : null,
 							h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
 								h('button', { type: 'button', className: 'cts-btn primary sm', disabled: !canEdit || busy === 'pixsoImport', onClick: handleImportPixsoCurrent },
 									busy === 'pixsoImport' ? '导入中…' : '导入当前 Pixso 文件'
 								),
-								h('button', { type: 'button', className: 'cts-btn sm', disabled: busy === 'pixso', onClick: handlePixsoAuth }, '打开 Pixso 授权'),
-								h('button', { type: 'button', className: 'cts-btn sm', onClick: loadAll }, '检测连接')
+								h('button', { type: 'button', className: 'cts-btn sm', onClick: loadAll }, '刷新连接'),
+								h('button', { type: 'button', className: 'cts-btn sm', onClick: () => setDrawer('governance') }, '配置 MCP 地址')
 							)
 						),
 						h('div', { style: { borderTop: '1px solid var(--border-hair)', paddingTop: 12, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },

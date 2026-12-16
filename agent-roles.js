@@ -1,8 +1,9 @@
 export const REVIEW_STAGES = {
-	contracts: { title: '需求合同', id: 'contract_id', checks: '核对原文义务、条件、动作、状态、请求与反馈的区别。指出未确认的信号映射及被合并的不同预期。' },
-	outline: { title: '测试大纲', id: 'scenario_id', checks: '核对批准范围与需求覆盖，检查有依据的异常、边界和联动是否缺失。说明必测缺口或范围外事项。' },
+	facts: { title: '需求事实', id: 'fact_id', checks: '核对原文保真、张冠李戴、条件遗漏、否定语义丢失、数值保真与来源有效性。禁止报告单条覆盖缺失。' },
+	contracts: { title: '需求合同', id: 'contract_id', checks: '核对原文义务、条件、动作、状态、请求与反馈的区别，及场景适用性。指出未确认的信号映射及被合并的不同预期。' },
+	outline: { title: '测试大纲', id: 'scenario_id', checks: '核对批准范围与需求覆盖，允许检查有依据的异常、边界和联动缺失并报告 COVERAGE_GAP。' },
 	points: { title: '测试点', id: 'point_id', checks: '核对条件、动作、预期和判据。逐项检查发送、即时显示、反馈、时限及其原文去向。' },
-	cases: { title: '测试用例', id: 'case_id', checks: '核对前置、准备、步骤、观察对象、通过条件、失败留证、恢复及图证的用途。' }
+	cases: { title: '测试用例', id: 'case_id', checks: '核对前置、准备、步骤、观察对象、通过条件、失败留证、恢复及图证的用途。严禁报告 COVERAGE_GAP。' }
 };
 
 export function authorRole(stage) {

@@ -259,15 +259,40 @@ export function missingInterfaceFigures(item, figures = item.image_refs || []) {
 		? figure.step_id === ids[index]
 		: Number(figure.step) === index + 1;
 	for (const [index, step] of steps.entries()) {
+		// 纯协议操作/采集步骤不强制要求界面图证（S05）
+		const isPureProtocolStep = /(?:CAN|CANoe|DBC|原始采集|报文列表|总线注入|发送报文)/i.test(step) && !/界面|页面|弹窗|弹层|屏幕/.test(step);
+		if (isPureProtocolStep) continue;
 		const operation = /点击|点按|单击|双击|长按|滑动|拖动|轻触|(?:进入|按下|调节).*(?:界面|页面|菜单|控件|图标)|(?:在|通过).*(?:界面|页面|弹层|控件)/.test(step);
 		const observation = /(?:观察|检查|确认|验证).*(?:界面|页面|控件|图标|弹窗|显示)/i.test(step);
 		if (operation && !ui.some((f) => covers(f, index) && f.role !== '预期界面参考')) missing.push({ step: index + 1, role: '操作定位' });
 		if (observation && !ui.some((f) => covers(f, index) && f.role === '预期界面参考')) missing.push({ step: index + 1, role: '预期界面参考' });
 	}
 	if (/界面|页面|控件|图标|弹窗|显示/i.test(item.expected || '') &&
+		!(Array.isArray(item.expected_items) && item.expected_items.length > 0 && item.expected_items.every((e) => /^can_|^static/.test(e.kind || ''))) &&
 		!ui.some((f) => f.role === '预期界面参考') &&
 		!missing.some((gap) => gap.role === '预期界面参考')) missing.push({ step: 0, role: '预期界面参考' });
 	return missing;
+}
+
+/** 按用途、步骤 ID 与设计版本校验图证适用性，识别过期图证（S05/T21）。 */
+export function auditFigureRefs(item, revisions = new Map()) {
+	const valid = [];
+	const stale = [];
+	const unmapped = [];
+	const stepIdsSet = new Set((item?.step_items || []).map((s) => s.id));
+	for (const fig of item?.image_refs || []) {
+		if (!fig) continue;
+		if (fig.source_id && fig.revision && revisions.has(fig.source_id) && revisions.get(fig.source_id) !== fig.revision) {
+			stale.push({ ...fig, status: 'stale_figure', reason: `设计版本已变更（引用 ${fig.revision}，当前 ${revisions.get(fig.source_id)}）` });
+			continue;
+		}
+		if (fig.step_id && stepIdsSet.size > 0 && !stepIdsSet.has(fig.step_id)) {
+			unmapped.push({ ...fig, status: 'unmapped_step', reason: `步骤 ${fig.step_id} 不存在` });
+			continue;
+		}
+		valid.push({ ...fig, status: 'valid' });
+	}
+	return { valid, stale, unmapped };
 }
 
 export function caseFigurePath(dataRoot, projectId, figure) {

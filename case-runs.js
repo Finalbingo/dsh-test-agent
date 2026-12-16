@@ -3,6 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { currentModule, currentConfig } from './scope.js';
 import { skillDigests } from './skills.js';
+import { readJsonSafeSync } from './artifacts.js';
 
 /**
  * A generation run is a list of batches, not one all-or-nothing transaction.
@@ -52,10 +53,22 @@ export function recordBatch(dataRoot, projectId, run, batch) {
 	return entry;
 }
 
-export function finishRun(dataRoot, projectId, run, { pendingIds, stopped, droppedDetails }) {
+export function finishRun(dataRoot, projectId, run, { pendingIds, pendingVariants: pendingVars, stopped, droppedDetails }) {
 	run.pending_ids = pendingIds;
+	if (Array.isArray(pendingVars)) run.pending_variants = pendingVars;
 	run.stopped = stopped || null;
 	if (Array.isArray(droppedDetails)) run.dropped_details = droppedDetails;
+	const hasPending = (Array.isArray(pendingIds) && pendingIds.length > 0) || (Array.isArray(pendingVars) && pendingVars.length > 0);
+	const hasFailed = Array.isArray(run.failed_ids) && run.failed_ids.length > 0;
+	if (!stopped && !hasPending && !hasFailed) {
+		run.status = 'completed';
+	} else if (stopped === 'cancelled' || stopped === 'paused' || stopped === 'user_cancelled') {
+		run.status = 'paused';
+	} else if ((stopped || hasFailed) && (!Array.isArray(run.batches) || run.batches.length === 0)) {
+		run.status = 'failed';
+	} else {
+		run.status = 'partial_completed';
+	}
 	run.finished_at = new Date().toISOString();
 	persist(dataRoot, projectId, run);
 	return run;
@@ -68,26 +81,74 @@ function persist(dataRoot, projectId, run) {
 }
 
 export function loadRun(dataRoot, projectId, runId) {
+	return readJsonSafeSync(path.join(runsDir(dataRoot, projectId), runId + '.json'), null, { artifact: `case-run:${runId}` });
+}
+
+export function listRunsWithDiagnostics(dataRoot, projectId) {
+	const dir = runsDir(dataRoot, projectId);
+	let entries;
 	try {
-		return JSON.parse(fs.readFileSync(path.join(runsDir(dataRoot, projectId), runId + '.json'), 'utf8'));
-	} catch {
-		return null;
+		entries = fs.readdirSync(dir);
+	} catch (err) {
+		if (err?.code === 'ENOENT') return { runs: [], corrupted: [] };
+		throw err;
 	}
+	const runs = [];
+	const corrupted = [];
+	for (const name of entries.filter((n) => /^R-.*\.json$/.test(n))) {
+		const file = path.join(dir, name);
+		try {
+			runs.push(readJsonSafeSync(file, null, { artifact: name }));
+		} catch (err) {
+			corrupted.push({ file: name, code: err.code || 'ARTIFACT_CORRUPTED', message: err.message });
+		}
+	}
+	runs.sort((a, b) => String(a.started_at).localeCompare(String(b.started_at)));
+	return { runs: runs.filter(Boolean), corrupted };
 }
 
 export function listRuns(dataRoot, projectId) {
-	const dir = runsDir(dataRoot, projectId);
-	try {
-		return fs.readdirSync(dir).filter((name) => /^R-.*\.json$/.test(name))
-			.map((name) => JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')))
-			.sort((a, b) => String(a.started_at).localeCompare(String(b.started_at)));
-	} catch {
-		return [];
-	}
+	return listRunsWithDiagnostics(dataRoot, projectId).runs;
 }
 
 /** Points still without a case on this baseline: the honest gap list. */
 export function pendingPoints(points, cases, pointsDigest, delayed = new Set()) {
 	const done = new Set((cases.source_points_digest === pointsDigest ? cases.items : []).map((item) => item.point_id));
 	return points.items.filter((point) => !done.has(point.point_id) && !delayed.has(point.point_id)).map((point) => point.point_id);
+}
+
+/**
+ * 变体级断点续跑识别：按 (point_id, variant_id) 追踪已完成与待执行变体。
+ * 若测试点未声明多变体，则按 default/primary 处理。
+ */
+export function pendingVariants(points, cases, pointsDigest, delayed = new Set()) {
+	const activeCases = cases?.source_points_digest === pointsDigest ? (cases.items || []) : [];
+	const doneKeys = new Set();
+	for (const item of activeCases) {
+		if (!item?.point_id) continue;
+		const rawVar = String(item.variant_id || item.case_role || item.caseVariant || '').trim();
+		const variant = rawVar.includes('::') ? rawVar.split('::').slice(1).join('::') : rawVar;
+		doneKeys.add(variant ? `${item.point_id}::${variant}` : item.point_id);
+		doneKeys.add(`${item.point_id}::*`);
+	}
+	const pending = [];
+	for (const point of points?.items || []) {
+		if (!point?.point_id || delayed.has(point.point_id)) continue;
+		const variants = Array.isArray(point.variants) && point.variants.length
+			? point.variants.map((v) => String(v?.variant_id || v?.case_role || v || '').trim()).filter(Boolean)
+			: (point.variant_id ? [String(point.variant_id).trim()] : []);
+		if (!variants.length) {
+			if (!doneKeys.has(`${point.point_id}::*`)) {
+				pending.push({ point_id: point.point_id, variant_id: '', key: point.point_id });
+			}
+			continue;
+		}
+		for (const variantId of variants) {
+			const key = `${point.point_id}::${variantId}`;
+			if (!doneKeys.has(key) && !delayed.has(key)) {
+				pending.push({ point_id: point.point_id, variant_id: variantId, key });
+			}
+		}
+	}
+	return pending;
 }

@@ -64,7 +64,7 @@ async function walk(dir, base, out) {
 }
 
 /** 片段与修订区进入证据时必须自带身份说明，否则模型会把表格碎片读成行为条款。 */
-const TABLE_FRAGMENT_NOTE = '【表格片段：以下取自文档表格单元格，列间行序可能不等于阅读顺序；文案原文需核对后才能写进预期，否则标待确认】';
+const TABLE_FRAGMENT_NOTE = '【表格片段：以下取自文档表格单元格，行内语义完整清晰时可直接作为原文依据并逐字引用；仅当确实存在跨列错位、截断或无法确认归属时标待确认】';
 const REVISION_NOTE = '【修订记录：版本变更声明（含新增/修改/删除），不是当前需求正文；与正文同主题冲突时标待确认，已删除项只验不再出现】';
 
 function blocksToText(blocks) {

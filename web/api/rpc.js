@@ -83,6 +83,19 @@ export function fileUrl(params = {}) {
 	return `/cts/file?${qs.toString()}`;
 }
 
+export async function waitDesignPreview(params = {}, onProgress) {
+	while (true) {
+		const job = await apiCall('design.previewStatus', params);
+		if (!job) return null;
+		onProgress?.(job);
+		if (!job.running) {
+			if (job.phase === 'error' || job.error) throw new Error(job.error || 'Pixso 导入失败');
+			return job;
+		}
+		await new Promise((r) => setTimeout(r, 1000));
+	}
+}
+
 export function downloadUrl(params = {}) {
 	const qs = new URLSearchParams();
 	for (const [k, v] of Object.entries(params)) {
