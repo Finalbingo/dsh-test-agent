@@ -169,9 +169,10 @@ try {
 	};
 
 	let uiMod = null;
+	const uiStorage = new Map();
 	const uiSandbox = {
 		window: { __ModuleLoader__: { load(m) { uiMod = m; } } },
-		localStorage: { getItem: () => '', setItem: noop, removeItem: noop },
+		localStorage: { getItem: (key) => uiStorage.get(key), setItem: (key, value) => uiStorage.set(key, value), removeItem: (key) => uiStorage.delete(key) },
 		fetch: async (_url, opts) => {
 			apiCalls.push(JSON.parse(opts.body));
 			return {
@@ -219,18 +220,23 @@ try {
 	assert.ok(frozenBtn && !frozenBtn.props.disabled, '冻结态导出正式交付包按钮应可用');
 	await frozenBtn.props.onClick();
 	assert.deepEqual(apiCalls.at(-1), {
-		action: 'package.export', project: 'P-1', module: 'M-1', package_id: 'PKG-001-12345678', bundle: true
+		action: 'package.export', project: 'P-1', module: 'M-1', package_id: 'PKG-001-12345678', export_template: 'standard', bundle: true
 	});
+
+	const templateSelect = findNodes(frozenTree, (n) => n.props?.['aria-label'] === '导出模板选择')[0];
+	assert.equal(templateSelect.props.value, 'standard');
+	templateSelect.props.onChange({ target: { value: 'execution' } });
 
 	// 2. DeliveryStep 草稿态点击导出仍走 artifacts.exportBundle
 	mockCtxValue = { ...mockCtxValue, isFrozen: false, canEdit: true };
 	stateQueue.splice(0, stateQueue.length, { cases: { items: [{ case_id: 'C-1' }] }, points: { items: [] }, facts: { items: [] }, delivery: {} }, [], null);
 	stateIdx = 0;
 	const draftTree = DeliveryStepComp();
+	assert.equal(findNodes(draftTree, (n) => n.props?.['aria-label'] === '导出模板选择')[0].props.value, 'execution');
 	const draftBtn = findNodes(draftTree, (n) => n.type === 'button' && textOf(n).includes('导出候选评审包'))[0];
 	assert.ok(draftBtn && !draftBtn.props.disabled, '草稿态导出候选评审包按钮应可用');
 	await draftBtn.props.onClick();
-	assert.deepEqual(apiCalls.at(-1), { action: 'artifacts.exportBundle', project: 'P-1', module: 'M-1' });
+	assert.deepEqual(apiCalls.at(-1), { action: 'artifacts.exportBundle', project: 'P-1', module: 'M-1', export_template: 'execution' });
 
 	// 3. JobsDrawer：无 failedCount 的 failed 任务、paused、孤立 queued 均有续跑入口，冻结态全部禁用
 	const sampleJobs = [

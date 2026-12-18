@@ -20,6 +20,7 @@ export function RequirementsStep() {
 	const [ecsmData, setEcsmData] = React.useState(null);
 	const [artData, setArtData] = React.useState(null);
 	const [questions, setQuestions] = React.useState([]);
+	const [legacyQuestions, setLegacyQuestions] = React.useState([]);
 	const [conflicts, setConflicts] = React.useState([]);
 	const [bindings, setBindings] = React.useState([]);
 	const [selected, setSelected] = React.useState(null);
@@ -44,7 +45,9 @@ export function RequirementsStep() {
 	const pendingFocusContractRef = React.useRef('');
 
 	const loadedRef = React.useRef(false);
+	const loadSeqRef = React.useRef(0);
 	const loadAll = React.useCallback(async () => {
+		const seq = ++loadSeqRef.current;
 		if (!projectId) return;
 		if (!loadedRef.current) setLoading(true);
 		try {
@@ -55,9 +58,11 @@ export function RequirementsStep() {
 				apiCall('conflicts.view', { project: projectId, module: moduleId }).catch(() => ({ items: [] })),
 				apiCall('binding.list', { project: projectId, module: moduleId }).catch(() => ({ items: [] }))
 			]);
+			if (seq !== loadSeqRef.current) return;
 			setEcsmData(ecsmRes);
 			setArtData(artRes);
 			setQuestions(toArray(qRes?.document?.items || qRes?.items));
+			setLegacyQuestions(toArray(qRes?.legacy));
 			setConflicts(toArray(cRes?.items));
 			setConflictsVersion(cRes?.version ?? 0);
 			setConflictSuggestions(toArray(cRes?.suggestions));
@@ -86,13 +91,20 @@ export function RequirementsStep() {
 				return prev;
 			});
 		} catch (e) {
-			notify(e.message || '加载需求数据失败', 'fail');
+			if (seq === loadSeqRef.current) notify(e.message || '加载需求数据失败', 'fail');
 		} finally {
-			setLoading(false);
+			if (seq === loadSeqRef.current) setLoading(false);
 		}
 	}, [projectId, moduleId, notify]);
 
-	React.useEffect(() => { loadedRef.current = false; }, [projectId, moduleId]);
+	React.useEffect(() => {
+		loadedRef.current = false;
+		setQuestions([]);
+		setLegacyQuestions([]);
+		setSelected(null);
+		setAnswerText('');
+		return () => { loadSeqRef.current += 1; };
+	}, [projectId, moduleId]);
 	React.useEffect(() => { loadAll(); }, [loadAll, revision]);
 	React.useEffect(() => {
 		setPage(1);
@@ -945,6 +957,16 @@ export function RequirementsStep() {
 				style: { display: 'flex', width: '100%', padding: '6px 10px', marginBottom: 12, gap: 12, flexWrap: 'wrap' }
 			},
 				`绑定总计 ${bindingStats.total ?? bindings.length} · 已绑定 ${bindingStats.bound ?? 0} · 歧义 ${bindingStats.ambiguous ?? 0} · 未匹配 ${bindingStats.unmatched ?? 0}${bindingStats.signalRate != null ? ` · 信号绑定率 ${Math.round(bindingStats.signalRate)}%` : ''}${bindingStats.controlRate != null ? ` · 控件绑定率 ${Math.round(bindingStats.controlRate)}%` : ''}`
+			) : null,
+
+			tab === 'questions' && legacyQuestions.length > 0 ? h('details', { className: 'cts-panel', style: { padding: 10, marginBottom: 12 } },
+				h('summary', null, `项目历史问题（${legacyQuestions.length} 条待确认归属或处理冲突）`),
+				h('ul', null, legacyQuestions.map(({ legacyId, question, candidates, existing, conflict }) => h('li', { key: legacyId },
+					h('strong', null, question.id || legacyId), ` · ${question.question || question.subject}`,
+					h('div', null, `${conflict ? '处理记录冲突' : candidates.length ? '多个模块匹配' : '未找到归属'} · ${question.status || 'open'}${candidates.length ? ` · ${candidates.join('、')}` : ''}`),
+					question.answer ? h('div', null, `原答复：${question.answer}`) : null,
+					conflict ? h('div', null, `模块处理记录：${existing.status}${existing.answer ? ` · ${existing.answer}` : ''}`) : null
+				)))
 			) : null,
 
 			tab === 'questions' && conflictSuggestions.length > 0 ? h('div', {

@@ -13,12 +13,11 @@ function unescapeXml(value) {
 		.replace(/&([a-z]+);/gi, (match, name) => ENTITIES[name] ?? match);
 }
 
-function textOf(fragment) {
+function textOf(fragment, onDeleted = null) {
 	// 过滤 Word 修订删除块 (<w:del>) 与开启状态的删除线 (<w:strike>/<w:dstrike>)，防止废弃文本污染需求。
-	const cleaned = String(fragment || '').replace(/<w:del\b[^>]*>[\s\S]*?<\/w:del>/g, '');
 	const extractRuns = (xml) => {
 		const pieces = [];
-		const regex = /<w:t(?:\s[^>]*)?>([\s\S]*?)<\/w:t>|<w:tab\s*\/>|<w:br\s*\/>/g;
+		const regex = /<w:(?:t|delText)(?:\s[^>]*)?>([\s\S]*?)<\/w:(?:t|delText)>|<w:tab\s*\/>|<w:br\s*\/>/g;
 		let match;
 		while ((match = regex.exec(xml)) !== null) {
 			if (match[0] === '<w:tab/>' || match[0] === '<w:tab />') pieces.push('\t');
@@ -27,6 +26,10 @@ function textOf(fragment) {
 		}
 		return pieces.join('');
 	};
+	const cleaned = String(fragment || '').replace(/<w:del\b[^>]*>[\s\S]*?<\/w:del>/g, (match) => {
+		onDeleted?.(extractRuns(match));
+		return '';
+	});
 	const isStruck = (rPr) => {
 		if (!rPr) return false;
 		const m = /<w:(?:d?strike)\b([^>]*)\/?>/.exec(rPr);
@@ -41,7 +44,8 @@ function textOf(fragment) {
 		if (runMatch.index > cursor) out.push(extractRuns(cleaned.slice(cursor, runMatch.index)));
 		cursor = runMatch.index + runMatch[0].length;
 		const rPr = /<w:rPr\b[^>]*>([\s\S]*?)<\/w:rPr>/.exec(runMatch[1])?.[1] || '';
-		if (!isStruck(rPr)) out.push(extractRuns(runMatch[1]));
+		if (isStruck(rPr)) onDeleted?.(extractRuns(runMatch[1]));
+		else out.push(extractRuns(runMatch[1]));
 	}
 	if (cursor < cleaned.length) out.push(extractRuns(cleaned.slice(cursor)));
 	return out.join('').replace(/[ \t]+\n/g, '\n').trim();
@@ -78,10 +82,12 @@ function headingLevel(paragraphXml, styles) {
 	return 0;
 }
 
-function tableBlocks(tableXml) {
+function tableBlocks(tableXml, onDeleted) {
 	const rows = [];
 	let prevRow = [];
+	let rowIndex = 0;
 	for (const rowMatch of tableXml.matchAll(/<w:tr\b[^>]*>([\s\S]*?)<\/w:tr>/g)) {
+		rowIndex += 1;
 		const cells = [];
 		let colIdx = 0;
 		for (const cellMatch of rowMatch[1].matchAll(/<w:tc\b[^>]*>([\s\S]*?)<\/w:tc>/g)) {
@@ -90,7 +96,7 @@ function tableBlocks(tableXml) {
 			const span = Math.max(1, Number(/<w:gridSpan\s+w:val="(\d+)"/.exec(tcPr)?.[1] || 1));
 			const vMergeMatch = /<w:vMerge\b([^>]*)\/?>/.exec(tcPr);
 			const vMergeVal = vMergeMatch ? (/w:val="([^"]+)"/.exec(vMergeMatch[1])?.[1] || 'continue') : '';
-			let txt = textOf(cellXml).replace(/\n/g, ' ');
+			let txt = textOf(cellXml, (value) => onDeleted(value, rowIndex, colIdx + 1)).replace(/\n/g, ' ');
 			if (vMergeMatch && vMergeVal !== 'restart' && txt === '' && prevRow[colIdx]) {
 				txt = prevRow[colIdx];
 			}
@@ -117,7 +123,14 @@ export function parseDocx(buffer) {
 
 	const styles = styleMap(buffer, entries);
 	const blocks = [];
+	const deleted = [];
 	const stack = [];
+	let paragraph = 0;
+	let table = 0;
+	const recordDeleted = (value, position) => {
+		const text = value.trim();
+		if (text) deleted.push({ kind: 'deleted', layout: true, text, location: [...stack.filter(Boolean), position].join(' / ') });
+	};
 	const tocEntries = []; // 目录段落的「编号 + 标题」是文档自报的章节索引，单独成块带出
 	// Split around tables so paragraphs inside cells are not read twice.
 	const segments = body.split(/<w:tbl\b[^>]*>/);
@@ -125,7 +138,8 @@ export function parseDocx(buffer) {
 	const flushParagraphs = (fragment) => {
 		for (const match of fragment.matchAll(/<w:p\b[^>]*>([\s\S]*?)<\/w:p>/g)) {
 			const paragraphXml = match[1];
-			const text = textOf(paragraphXml);
+			paragraph += 1;
+			const text = textOf(paragraphXml, (value) => recordDeleted(value, `段落 ${paragraph}`));
 			if (text === '') continue;
 			const level = headingLevel(paragraphXml, styles);
 			if (level < 0) {
@@ -149,12 +163,13 @@ export function parseDocx(buffer) {
 			flushParagraphs(segment);
 			continue;
 		}
-		const rows = tableBlocks(segment.slice(0, end));
+		table += 1;
+		const rows = tableBlocks(segment.slice(0, end), (value, row, col) => recordDeleted(value, `表 ${table} 行 ${row} 列 ${col}`));
 		if (rows.length > 0) blocks.push({ kind: 'table', rows, location: stack.filter(Boolean).join(' / ') });
 		flushParagraphs(segment.slice(end + '</w:tbl>'.length));
 	}
 	if (tocEntries.length >= 3) {
 		blocks.push({ kind: 'toc', text: [...new Set(tocEntries)].join('\n'), location: '章节目录' });
 	}
-	return blocks;
+	return [...blocks, ...deleted];
 }

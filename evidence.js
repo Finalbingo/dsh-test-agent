@@ -65,7 +65,7 @@ async function walk(dir, base, out) {
 
 /** 片段与修订区进入证据时必须自带身份说明，否则模型会把表格碎片读成行为条款。 */
 const TABLE_FRAGMENT_NOTE = '【表格片段：以下取自文档表格单元格，行内语义完整清晰时可直接作为原文依据并逐字引用；仅当确实存在跨列错位、截断或无法确认归属时标待确认】';
-const REVISION_NOTE = '【修订记录：版本变更声明（含新增/修改/删除），不是当前需求正文；与正文同主题冲突时标待确认，已删除项只验不再出现】';
+const REVISION_NOTE = '【修订记录：保留版本声明；现行正文未明确要求移除时，不据此推导运行态负向预期】';
 
 function blocksToText(blocks) {
 	const lines = [];
@@ -130,7 +130,7 @@ export function revisionAudit(blocks) {
 		}
 	}
 	// 正文（含表格片段）是「删除是否真的落地」的查找域；按块留位置，命中要能指回原文章节。
-	const bodyBlocks = list.filter((block) => block.kind !== 'revision' && block.kind !== 'heading' && block.text);
+	const bodyBlocks = list.filter((block) => !['revision', 'heading', 'deleted', 'pending'].includes(block.kind) && block.text);
 	const phrases = bodyBlocks.map((block) => ({ where: block.location || '', norm: DESIGN_NORM(block.text) }));
 	const conflicts = [];
 	for (const row of rows) {
@@ -170,7 +170,7 @@ export function revisionAuditText(conflicts) {
 	const shown = conflicts.slice(0, 40);
 	// shortcut: 每条资料只带前 40 项冲突进证据，全量计数在 stats.revision_conflicts，需要逐条裁决时再导出明细。
 	return [
-		'【修订记录对照】下列条目把文档修订记录与正文机械对照后判定为资料自相矛盾：正文未按修订记录同步，或声明删除的内容仍留在正文。相关需求一律标待确认；声明删除的只验「不再出现」，不得当作当前需求写预期。',
+		'【修订记录对照】以下是修订和正文的核对项。冲突需要明确适用版本和现行依据。只有现行依据明确要求移除时，才能写负向验收预期。',
 		...shown.map((item) => `- ${item.section || '（无章节号）'} · ${CONFLICT_LABEL[item.type] || item.type}｜正文位置「${item.where || '（无）'}」·「${item.target || ''}」｜记录「${item.row.slice(0, 90)}」`)
 	].join('\n');
 }
@@ -183,6 +183,7 @@ export function revisionAuditText(conflicts) {
 	let chunkLocation = '';
 	let index = 0;
 	let chunkPage = 0;
+	let fragments = [];
 
 	const flush = () => {
 		if (buffer.length === 0) return;
@@ -200,18 +201,27 @@ export function revisionAuditText(conflicts) {
 			kind: 'text',
 			chars: text.length,
 			sha256: sha256(text),
-			text
+			text,
+			...(fragments.length ? { fragments } : {})
 		});
 		chunkPage = 0;
+		fragments = [];
 	};
 
 	for (const block of blocks) {
 		const standalone = String(block.text || '').trim();
+		if (block.layout && ['revision', 'deleted', 'pending'].includes(block.kind) && standalone) {
+			flush();
+			items.push({ source, location: block.location || source, page: block.page, part: ++index,
+				kind: block.kind, validity: block.kind, chars: standalone.length,
+				sha256: sha256(JSON.stringify([block.kind, standalone])), text: standalone });
+			continue;
+		}
 		if (block.kind === 'toc' && standalone !== '') {
 			// 目录是编号→章节名的对照表，自成一块，不能被切进正文引用里。
 			flush();
 			index += 1;
-			items.push({ source, location: block.location || '章节目录', part: index, kind: 'toc',
+			items.push({ source, location: block.location || '章节目录', part: index, kind: 'toc', ...(block.layout ? { validity: 'reference' } : {}),
 				chars: standalone.length, sha256: sha256(standalone), text: standalone });
 			continue;
 		}
@@ -219,12 +229,17 @@ export function revisionAuditText(conflicts) {
 		if (piece.trim() === '') continue;
 		if (block.location) sectionLocation = block.location;
 		const headingBoundary = headingSplit && block.kind === 'heading' && buffer.length > 0;
-		if (headingBoundary || (size + piece.length > CHUNK_CHARS && buffer.length > 0)) flush();
+		if (headingBoundary || (block.layout && chunkPage && chunkPage !== block.page)
+			|| (size + piece.length > CHUNK_CHARS && buffer.length > 0)) flush();
 		if (buffer.length === 0) {
 			chunkLocation = sectionLocation || source;
 			chunkPage = block.page || 0;
 		}
 		buffer.push(piece);
+		if (block.layout) {
+			const fragment = { page: block.page, location: block.location || source, text: block.rows ? piece : block.text };
+			fragments.push({ ...fragment, id: sha256(JSON.stringify(fragment)).slice(0, 20), ...(block.rows ? { rows: block.rows } : {}) });
+		}
 		size += piece.length;
 	}
 	flush();
@@ -257,19 +272,33 @@ export async function build(config, project, dataRoot, { designSource = '' } = {
 		let blocks;
 		try {
 			const buffer = await fs.readFile(file.full);
-			blocks = PARSERS[file.extension](buffer, file.extension, file.full);
+			blocks = await PARSERS[file.extension](buffer, file.extension, file.full);
 		} catch (error) {
 			sources.push({ path: file.relative, kind: file.extension, items: 0, error: error instanceof Error ? error.message : String(error) });
 			continue;
 		}
 		const fileItems = toItems(blocks, file.relative, chunkByHeading);
 		const audit = revisionAudit(blocks);
+		if (blocks.some((block) => block.layout)) {
+			const removals = audit.conflicts.filter((conflict) => conflict.type === 'deleted_but_present');
+			for (const item of fileItems) {
+				if (!item.fragments) continue;
+				const related = removals.filter(({ target }) => {
+					const term = DESIGN_NORM(target);
+					return term && DESIGN_NORM(item.location + '\n' + item.text).includes(term);
+				});
+				item.validity = 'active';
+				if (related.length) item.revision_constraints = related;
+				item.sha256 = sha256(JSON.stringify([item.text, item.fragments, related]));
+			}
+		}
 		const auditText = revisionAuditText(audit.conflicts);
 		if (auditText) fileItems.push({
 			source: file.relative,
 			location: '修订记录对照',
 			part: fileItems.length + 1,
 			kind: 'text',
+			...(blocks.some((block) => block.layout) ? { validity: 'revision' } : {}),
 			chars: auditText.length,
 			sha256: sha256(auditText),
 			text: auditText
@@ -491,7 +520,8 @@ export async function search(config, projectId, dataRoot, query, options = {}) {
 		if (score === 0) continue;
 		const first = tokens.map((token) => text.indexOf(token)).filter((index) => index >= 0).sort((a, b) => a - b)[0] ?? 0;
 		const snippet = item.text.slice(Math.max(0, first - 80), first + 260).replace(/\s+/g, ' ').trim();
-		scored.push({ id: item.id, source: item.source, location: item.location, score, snippet });
+		scored.push({ id: item.id, source: item.source, location: item.location, score, snippet,
+			...(item.validity ? { validity: item.validity, page: item.page, revision_constraints: item.revision_constraints } : {}) });
 	}
 
 	scored.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
@@ -513,6 +543,8 @@ export async function read(config, projectId, dataRoot, evidenceId, options = {}
 		source_version: item.source_version,
 		historical: !current,
 		location: item.location,
+		...(item.validity ? { validity: item.validity, page: item.page,
+			revision_constraints: item.revision_constraints, fragments: item.fragments?.map(({ id, page, location, rows }) => ({ id, page, location, rows })) } : {}),
 		sha256: item.sha256,
 		chars: item.chars,
 		offset,

@@ -293,8 +293,20 @@ try {
 			assert.equal(rec3.version, 3, '真实子进程 SIGKILL 崩溃后，父进程必须能清理失效槽并成功提交 v3');
 			assert.deepEqual((await loadArtifact(root, pId, 'cases')).items, [{ case_id: 'C-AFTER-SIGKILL' }]);
 
-			// 4d. archive() 清理提交槽
+			// 4d. archive() 清理提交槽；旧工件缺失时也要清理残留槽，且归档后必须按磁盘当前版本递增
+			const artDir = path.join(root, 'artifacts', pId, 'M-main');
 			await archiveArtifact(root, pId, 'cases');
+			assert.equal((await fs.readdir(artDir)).filter((n) => n.startsWith('.cases.v') && n.endsWith('.commit')).length, 0, 'archive 后提交槽必须清空');
+			await fs.writeFile(path.join(artDir, '.review.v1.commit'), JSON.stringify({ ownerId: 'stale', pid: 999999, status: 'committed', at: 1 }), 'utf8');
+			await archiveArtifact(root, pId, 'review');
+			assert.equal(fsSync.existsSync(path.join(artDir, '.review.v1.commit')), false, '旧工件缺失时 archive 也必须清理失效提交槽');
+			const reviewV1 = await saveArtifact(root, pId, 'review', { version: 0, items: [] });
+			assert.equal(reviewV1.version, 1, '清理旧槽后允许从 v1 重建');
+			const priorReview = await loadArtifact(root, pId, 'review');
+			await archiveArtifact(root, pId, 'review');
+			const reviewV2 = await saveArtifact(root, pId, 'review', { version: priorReview.version, items: [] });
+			assert.equal(reviewV2.version, 2, '归档后按磁盘当前版本递增提交，不得复写旧版本');
+			await assert.rejects(() => saveArtifact(root, pId, 'review', { version: 0, items: [] }), (err) => err?.code === 'VERSION_CONFLICT', '版本回退保护不得放松');
 		});
 	}
 

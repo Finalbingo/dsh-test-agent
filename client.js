@@ -489,28 +489,34 @@ function WorkspaceProvider({ children }) {
 					}
 					const completedIds = Array.isArray(data?.completed_ids) ? data.completed_ids : [];
 					const failureMap = new Map();
-					for (const f of (Array.isArray(data?.failures) ? data.failures : [])) {
-						if (f?.point_id && !failureMap.has(f.point_id)) {
-							failureMap.set(f.point_id, { point_id: f.point_id, error: f.error || f.reason || f.code || '生成失败' });
+					const failureKey = (entry) => entry?.variant_key || (entry?.variant_id ? `${entry.point_id}::${entry.variant_id}` : entry?.point_id);
+					for (const f of (Array.isArray(data?.failed_variants) && data.failed_variants.length ? data.failed_variants : (Array.isArray(data?.failures) ? data.failures : []))) {
+						const key = failureKey(f);
+						if (f?.point_id && key && !failureMap.has(key)) {
+							failureMap.set(key, { point_id: f.point_id, variant_id: f.variant_id || '', variant_key: key, kind: f.kind || 'failed', error: f.error || f.reason || f.code || '生成失败' });
 						}
 					}
 					for (const d of (Array.isArray(data?.dropped_details) ? data.dropped_details : [])) {
-						if (d?.point_id && !failureMap.has(d.point_id)) {
-							failureMap.set(d.point_id, { point_id: d.point_id, error: d.reason || d.error || d.code || '被过滤' });
+						const key = failureKey(d);
+						if (d?.point_id && key && !failureMap.has(key)) {
+							failureMap.set(key, { point_id: d.point_id, variant_id: d.variant_id || '', variant_key: key, kind: 'rejected', error: d.reason || d.error || d.code || '被过滤' });
 						}
 					}
 					const failedIds = Array.from(new Set([
 						...(Array.isArray(data?.failed_ids) ? data.failed_ids : []),
-						...failureMap.keys()
+						...[...failureMap.values()].map((entry) => entry.point_id)
 					]));
-					const failures = failedIds.map((pid) => failureMap.get(pid) || { point_id: pid, error: '生成失败' });
+					const failures = failureMap.size
+						? [...failureMap.values()]
+						: failedIds.map((pid) => ({ point_id: pid, variant_id: '', variant_key: pid, error: '生成失败' }));
+					const pendingVariants = Array.isArray(data?.pending_variants) ? data.pending_variants : [];
 					endCompletedIds = completedIds;
 					endFailedIds = failedIds;
 					endStatus = data?.stopped
 						? 'stopped'
 						: (failedIds.length > 0 && completedIds.length === 0 && producedCount === 0)
 							? 'failed'
-							: failedIds.length > 0
+							: (failedIds.length > 0 || failures.length > 0 || pendingVariants.length > 0 || data?.partial || data?.gap_flag)
 								? 'partial'
 								: 'completed';
 					setLiveRun((prev) => prev ? {
@@ -518,6 +524,9 @@ function WorkspaceProvider({ children }) {
 						produced: typeof data?.count === 'number' ? data.count : prev.produced,
 						addedCount: completedIds.length || (typeof data?.count === 'number' ? Math.max(0, data.count - (prev.baselineCount || 0)) : prev.addedCount),
 						status: endStatus,
+						partial: data?.partial ?? endStatus === 'partial',
+						gapFlag: Boolean(data?.gap_flag || failures.length || pendingVariants.length),
+						pendingVariants,
 						completedIds,
 						failedIds,
 						failures
@@ -2550,6 +2559,7 @@ function RequirementsStep() {
 	const [ecsmData, setEcsmData] = React.useState(null);
 	const [artData, setArtData] = React.useState(null);
 	const [questions, setQuestions] = React.useState([]);
+	const [legacyQuestions, setLegacyQuestions] = React.useState([]);
 	const [conflicts, setConflicts] = React.useState([]);
 	const [bindings, setBindings] = React.useState([]);
 	const [selected, setSelected] = React.useState(null);
@@ -2574,7 +2584,9 @@ function RequirementsStep() {
 	const pendingFocusContractRef = React.useRef('');
 
 	const loadedRef = React.useRef(false);
+	const loadSeqRef = React.useRef(0);
 	const loadAll = React.useCallback(async () => {
+		const seq = ++loadSeqRef.current;
 		if (!projectId) return;
 		if (!loadedRef.current) setLoading(true);
 		try {
@@ -2585,9 +2597,11 @@ function RequirementsStep() {
 				apiCall('conflicts.view', { project: projectId, module: moduleId }).catch(() => ({ items: [] })),
 				apiCall('binding.list', { project: projectId, module: moduleId }).catch(() => ({ items: [] }))
 			]);
+			if (seq !== loadSeqRef.current) return;
 			setEcsmData(ecsmRes);
 			setArtData(artRes);
 			setQuestions(toArray(qRes?.document?.items || qRes?.items));
+			setLegacyQuestions(toArray(qRes?.legacy));
 			setConflicts(toArray(cRes?.items));
 			setConflictsVersion(cRes?.version ?? 0);
 			setConflictSuggestions(toArray(cRes?.suggestions));
@@ -2616,13 +2630,20 @@ function RequirementsStep() {
 				return prev;
 			});
 		} catch (e) {
-			notify(e.message || '加载需求数据失败', 'fail');
+			if (seq === loadSeqRef.current) notify(e.message || '加载需求数据失败', 'fail');
 		} finally {
-			setLoading(false);
+			if (seq === loadSeqRef.current) setLoading(false);
 		}
 	}, [projectId, moduleId, notify]);
 
-	React.useEffect(() => { loadedRef.current = false; }, [projectId, moduleId]);
+	React.useEffect(() => {
+		loadedRef.current = false;
+		setQuestions([]);
+		setLegacyQuestions([]);
+		setSelected(null);
+		setAnswerText('');
+		return () => { loadSeqRef.current += 1; };
+	}, [projectId, moduleId]);
 	React.useEffect(() => { loadAll(); }, [loadAll, revision]);
 	React.useEffect(() => {
 		setPage(1);
@@ -3477,6 +3498,16 @@ function RequirementsStep() {
 				`绑定总计 ${bindingStats.total ?? bindings.length} · 已绑定 ${bindingStats.bound ?? 0} · 歧义 ${bindingStats.ambiguous ?? 0} · 未匹配 ${bindingStats.unmatched ?? 0}${bindingStats.signalRate != null ? ` · 信号绑定率 ${Math.round(bindingStats.signalRate)}%` : ''}${bindingStats.controlRate != null ? ` · 控件绑定率 ${Math.round(bindingStats.controlRate)}%` : ''}`
 			) : null,
 
+			tab === 'questions' && legacyQuestions.length > 0 ? h('details', { className: 'cts-panel', style: { padding: 10, marginBottom: 12 } },
+				h('summary', null, `项目历史问题（${legacyQuestions.length} 条待确认归属或处理冲突）`),
+				h('ul', null, legacyQuestions.map(({ legacyId, question, candidates, existing, conflict }) => h('li', { key: legacyId },
+					h('strong', null, question.id || legacyId), ` · ${question.question || question.subject}`,
+					h('div', null, `${conflict ? '处理记录冲突' : candidates.length ? '多个模块匹配' : '未找到归属'} · ${question.status || 'open'}${candidates.length ? ` · ${candidates.join('、')}` : ''}`),
+					question.answer ? h('div', null, `原答复：${question.answer}`) : null,
+					conflict ? h('div', null, `模块处理记录：${existing.status}${existing.answer ? ` · ${existing.answer}` : ''}`) : null
+				)))
+			) : null,
+
 			tab === 'questions' && conflictSuggestions.length > 0 ? h('div', {
 				className: 'cts-badge warn',
 				style: { display: 'flex', width: '100%', padding: '8px 12px', marginBottom: 12, whiteSpace: 'normal' }
@@ -4162,8 +4193,9 @@ function TestingStep() {
 	const renderCaseDetails = (item) => {
 		const gaps = toArray(scopedGaps[item.case_id]);
 		const preItems = toArray(item.prepare_items?.length ? item.prepare_items : item.precondition_items);
-		const expItems = toArray(item.expected_items);
-		const defItems = toArray(item.deferred_items);
+		const allExpected = toArray(item.expected_items);
+		const expItems = allExpected.filter((entry) => !entry.unresolved);
+		const defItems = [...toArray(item.deferred_items), ...allExpected.filter((entry) => entry.unresolved)];
 		const restoreItems = toArray(item.restore_items);
 		const restoreSteps = toTextLines(item.restore_steps);
 		const stepItems = toArray(item.step_items);
@@ -4318,7 +4350,7 @@ function TestingStep() {
 					);
 				})
 			),
-			!expItems.length ? h('div', null,
+			!allExpected.length ? h('div', null,
 				h('div', { style: { fontSize: 11.5, fontWeight: 600, marginBottom: 4 } }, `预期结果 (${expLines.length})`),
 				expLines.map((ex, i) => h('div', { key: i, style: { fontSize: 12.5, color: 'var(--ink-primary)', marginBottom: 3 } }, `${i + 1}. ${ex}`))
 			) : null,
