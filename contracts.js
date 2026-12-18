@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { digestOf } from './artifacts.js';
+import { normalizeQuoteText, matchQuoteFragments } from './quote-match.js';
 import { evaluateContractEligibility, classifySceneType } from './scene-eligibility.js';
 import { COMPOUND_OBJECT_RE, UNNAMED_DISPLAY_RE, deriveObligationsFromContract, detectPolarity, normalizeObligation } from './obligations.js';
+import { obligationConflictPairs, conflictTarget, conditionRange, conditionsOverlap } from './case-structure.js';
 
 export function contractBasis(contract, facts, evidence) {
 	const factById = new Map(facts.map((item) => [item.fact_id, item]));
@@ -10,8 +12,10 @@ export function contractBasis(contract, facts, evidence) {
 		const fact = factById.get(id);
 		if (!fact?.evidence_refs?.length) return null;
 		const refs = fact.evidence_refs.map((ref) => evidenceById.get(ref));
-		if (refs.some((ref) => !ref)) return null;
-		return [id, fact.statement, refs.map((ref) => [ref.id, ref.source, ref.location, ref.sha256 || digestOf(ref.text)])];
+		if (refs.some((ref) => !ref || (ref.validity && ref.validity !== 'active'))) return null;
+		return [id, fact.statement, refs.map((ref) => [ref.id, ref.source, ref.location, ref.sha256 || digestOf(ref.text)]),
+			...(fact.source_quotes?.length ? [fact.source_quotes] : []),
+			...(fact.human_decision?.sources?.length ? [fact.human_decision.sources] : [])];
 	});
 	return sources.length && sources.every(Boolean) ? digestOf(sources) : null;
 }
@@ -26,30 +30,22 @@ export function contractSources(contract, facts, evidence) {
 		return {
 			fact_id: id,
 			statement: fact?.statement || '',
-			evidence: refs.map((ref) => ({
-				id: ref.id, source: ref.source, location: ref.location,
-				source_id: ref.source_id || '', version: ref.source_version || '',
-				sha256: ref.sha256 || digestOf(ref.text), quote: ref.text || ''
-			}))
+			evidence: refs.map((ref) => {
+				const factQuotes = (fact?.source_quotes || []).filter((entry) => entry.evidence_id === ref.id && entry.sha256 === ref.sha256);
+				if (ref.fragments && !factQuotes.length && fact?.statement) {
+					const span = matchQuoteFragments(ref.fragments, fact.statement);
+					if (span) factQuotes.push({ fragment_id: span[0].id, ...(span.length > 1 ? { fragment_ids: span.map((entry) => entry.id) } : {}), quote: fact.statement });
+				}
+				return {
+					id: ref.id, source: ref.source, location: ref.location,
+					source_id: ref.source_id || '', version: ref.source_version || '',
+					sha256: ref.sha256 || digestOf(ref.text), quote: ref.text || '',
+					...(ref.validity ? { validity: ref.validity } : {}),
+					...(ref.fragments ? { fragments: ref.fragments, revision_constraints: ref.revision_constraints || [], fact_quotes: factQuotes } : {})
+				};
+			})
 		};
 	});
-}
-
-function normalizeQuoteText(text) {
-	return String(text || '')
-		.replace(/【表格片段：[^】]*】/g, '')
-		.normalize('NFKC')
-		.replace(/[“”「」『』"]/g, '"')
-		.replace(/[‘’']/g, "'")
-		.replace(/[，,]/g, ',')
-		.replace(/[：:]/g, ':')
-		.replace(/[；;]/g, ';')
-		.replace(/[（(]/g, '(')
-		.replace(/[）)]/g, ')')
-		.replace(/[【\[]/g, '[')
-		.replace(/[】\]]/g, ']')
-		.replace(/\s+/g, '')
-		.toLowerCase();
 }
 
 export function quoteMatchesEvidence(quote, evidenceText) {
@@ -97,11 +93,19 @@ export function contractBlockingReasons(contract) {
 	if (contract.dedupe_conflict) {
 		reasons.push(contract.dedupe_conflict.message || '合同去重存在同键异义务冲突');
 	}
+	if (contract.condition_conflict) {
+		reasons.push(contract.condition_conflict.message || contract.condition_conflict || '同一观察对象存在互斥条件分支冲突');
+	}
 	const list = Array.isArray(contract.expected_items) && contract.expected_items.length
 		? contract.expected_items
 		: (Array.isArray(contract.obligations) && contract.obligations.length ? contract.obligations : []);
 	if (contract.obligation_contract === 'v2' && list.length === 0) {
 		reasons.push('新生成结构化合同缺少有效 expected_items，禁止绕过来源核验');
+	}
+	const hasFactRefs = (Array.isArray(contract.fact_refs) && contract.fact_refs.some(Boolean))
+		|| list.some((entry) => Array.isArray(entry?.fact_refs) && entry.fact_refs.some(Boolean));
+	if (contract.obligation_contract === 'v2' && list.length > 0 && !hasFactRefs) {
+		reasons.push('新生成结构化合同缺少事实来源引用（fact_refs），禁止绕过来源核验');
 	}
 	for (const entry of list) {
 		if (!entry) continue;
@@ -114,6 +118,37 @@ export function contractBlockingReasons(contract) {
 		reasons.push(String(contract.unresolved || '合同存在未解决阻断项').trim());
 	}
 	return [...new Set(reasons.filter(Boolean))];
+}
+
+/** 跨功能查找同一条件、触发和观察对象上的互斥预期，无法证明重叠的保留给人工裁决。 */
+export function contractConflicts(contracts) {
+	const slots = new Map();
+	const byId = new Map();
+	for (const contract of contracts) {
+		for (const item of contract.expected_items || []) {
+			if (item.blocking || item.unresolved || !item.object || !item.target) continue;
+			const condition = item.condition || contract.condition || '';
+			const trigger = item.trigger || contract.trigger || '';
+			const range = conditionRange(condition);
+			const target = conflictTarget(item.target);
+			const key = JSON.stringify([
+				trigger, item.object, item.scope || contract.scope || '', item.kind || '', item.signal || '', item.direction || '',
+				item.variant_id || '', item.since || '', item.delay_s || 0, item.frames || 0, target.family
+			].map(normalizeQuoteText));
+			const others = slots.get(key) || [];
+			for (const other of others) {
+				if (other.value === target.value || !conditionsOverlap(range, other.range)) continue;
+				const reason = `「${item.object}」在重叠条件下有互斥预期：${other.title} ／ ${contract.title}`;
+				for (const id of [contract.contract_id, other.id]) {
+					if (!byId.has(id)) byId.set(id, new Set());
+					byId.get(id).add(reason);
+				}
+			}
+			others.push({ id: contract.contract_id, title: contract.title, value: target.value, range, condition });
+			slots.set(key, others);
+		}
+	}
+	return byId;
 }
 
 export function markContractDedupeConflict(contract, conflicting) {
@@ -241,10 +276,26 @@ function verifyStructuredExpectedItems(rawItems, entry, facts, evidence, options
 		if (!rawQuote) {
 			gaps.push('缺少非空逐字原文引文（quote）');
 		} else if (matchedEvs.length > 0) {
-			quoteHitEv = matchedEvs.find((ev) => quoteMatchesEvidence(rawQuote, ev.quote || '')) || null;
+			quoteHitEv = matchedEvs.find((ev) => (!ev.validity || ev.validity === 'active') &&
+				quoteMatchesEvidence(rawQuote, ev.quote || '')) || null;
 			if (!quoteHitEv) {
-				gaps.push(`原文引文「${rawQuote.slice(0, 40)}」未在关联证据（${itemEvRefs.join('、')}）原文中逐字命中`);
+				gaps.push(`原文引文「${rawQuote.slice(0, 40)}」未在关联证据（${itemEvRefs.join('、')}）现行原文中逐字命中`);
 			}
+		}
+		let fragment;
+		if (quoteHitEv?.fragments) {
+			const linked = itemFactRefs.flatMap((id) => evidenceByFact.get(id)?.get(quoteHitEv.id)?.fact_quotes || []);
+			const origin = linked.find((entry) => quoteMatchesEvidence(rawQuote, entry.quote));
+			const ids = origin ? (origin.fragment_ids?.length ? origin.fragment_ids : [origin.fragment_id]) : [];
+			const positions = ids.map((id) => quoteHitEv.fragments.findIndex((entry) => entry.id === id));
+			const contiguous = positions.length > 0 && positions.every((pos, index) => pos >= 0 && (index === 0 || pos === positions[index - 1] + 1));
+			const span = contiguous ? positions.map((pos) => quoteHitEv.fragments[pos]) : null;
+			if (!span || !quoteMatchesEvidence(rawQuote, span.map((entry) => entry.text).join('\n'))) {
+				gaps.push('原文引文未绑定到关联事实的现行原文片段');
+			} else fragment = span[0];
+			const constraint = quoteHitEv.revision_constraints?.find(({ target }) =>
+				[fragment?.location, rawQuote, rawObj].some((value) => quoteMatchesEvidence(target, value)));
+			if (constraint) gaps.push(`修订记录与正文仍有冲突：${constraint.target}`);
 		}
 
 		const primaryEv = quoteHitEv || matchedEvs[0] || null;
@@ -257,6 +308,7 @@ function verifyStructuredExpectedItems(rawItems, entry, facts, evidence, options
 			source_id: primaryEv.source_id || '',
 			version: actualVersion,
 			sha256: primaryEv.sha256 || '',
+			...(fragment ? { fragment_id: fragment.id, page: fragment.page } : {}),
 			quote: rawQuote || primaryEv.quote || ''
 		} : null;
 
@@ -333,8 +385,11 @@ export function prepareGeneratedContract(entry, facts = [], evidence = [], optio
 	};
 }
 
-export function editContract(existing, patch, features, facts, evidence, approve, states) {
-	const field = (key) => typeof patch[key] === 'string' ? patch[key].trim() : '';
+export function editContract(existing, patch, features, facts, evidence, approve, states, contracts = []) {
+	// 未提供的字段沿用既有合同：局部补丁（如仅改 feature_id）不得清空事实引用、条件或其他已批准内容。
+	const field = (key) => (Object.prototype.hasOwnProperty.call(patch, key) && typeof patch[key] === 'string')
+		? patch[key].trim()
+		: (typeof existing?.[key] === 'string' ? existing[key].trim() : '');
 	const featureId = field('feature_id');
 	if (!features.some((item) => item.feature_id === featureId)) throw new Error('请选择现有功能点');
 	const transition = field('transition_ref');
@@ -342,20 +397,29 @@ export function editContract(existing, patch, features, facts, evidence, approve
 		throw new Error('请选择所属功能点中的状态转移');
 	}
 	const factIds = new Set(facts.map((item) => item.fact_id));
-	const refs = [...new Set(Array.isArray(patch.fact_refs) ? patch.fact_refs : [])];
+	const refs = [...new Set([...(existing?.fact_refs || []), ...(Array.isArray(patch.fact_refs) ? patch.fact_refs : [])])];
 	if (refs.some((ref) => !factIds.has(ref))) throw new Error('存在无效的事实编号');
-	const obligationContract = field('obligation_contract') || existing?.obligation_contract || '';
-	const expectedItems = Array.isArray(patch.expected_items)
+	const linkedEvidence = new Set(facts.filter((fact) => refs.includes(fact.fact_id)).flatMap((fact) => fact.evidence_refs || []));
+	const requiresFragments = evidence.some((item) => linkedEvidence.has(item.id) && item.fragments?.length);
+	const obligationContract = requiresFragments || existing?.obligation_contract === 'v2' ? 'v2' : (field('obligation_contract') || existing?.obligation_contract || '');
+	const rawExpectedItems = Array.isArray(patch.expected_items) ? patch.expected_items : existing?.expected_items;
+	const expectedItems = Array.isArray(rawExpectedItems)
 		? (obligationContract === 'v2'
-			? verifyStructuredExpectedItems(patch.expected_items, {
+			? verifyStructuredExpectedItems(rawExpectedItems, {
 				fact_refs: refs,
 				condition: field('condition'),
 				trigger: field('trigger'),
 				scope: field('scope') || existing?.scope || '',
 				expected: field('expected')
 			}, facts, evidence, { recomputeId: false })
-			: patch.expected_items.map((e) => normalizeObligation(e, { fact_refs: refs, condition: field('condition'), trigger: field('trigger'), scope: field('scope') || existing?.scope || '' })))
-		: (Array.isArray(existing?.expected_items) ? existing.expected_items : undefined);
+			: rawExpectedItems.map((e) => normalizeObligation(e, { fact_refs: refs, condition: field('condition'), trigger: field('trigger'), scope: field('scope') || existing?.scope || '' })))
+		: undefined;
+	// 顶层与判据级 fact_refs 双向补齐，避免只写一侧导致来源丢失。
+	const itemFactRefs = (expectedItems || []).flatMap((entry) => Array.isArray(entry.fact_refs) ? entry.fact_refs : [])
+		.filter((ref) => factIds.has(ref));
+	if (itemFactRefs.length) {
+		for (const ref of itemFactRefs) if (!refs.includes(ref)) refs.push(ref);
+	}
 	const derivedExpected = expectedItems?.length
 		? expectedItems.map((e) => (e.object && e.target ? `${e.object}：${e.target}` : (e.target || e.object))).filter(Boolean).join('；')
 		: '';
@@ -370,11 +434,11 @@ export function editContract(existing, patch, features, facts, evidence, approve
 		trigger: field('trigger'),
 		condition: field('condition'),
 		expected: field('expected') || derivedExpected,
-		rule_ids: [...new Set(Array.isArray(patch.rule_ids) ? patch.rule_ids.filter((id) =>
-			['baseline', 'boundary', 'transition', 'combination', 'exception', 'timeout', 'recovery', 'permission', 'interaction'].includes(id)) : [])],
+		rule_ids: [...new Set((Array.isArray(patch.rule_ids) ? patch.rule_ids : (existing?.rule_ids || [])).filter((id) =>
+			['baseline', 'boundary', 'transition', 'combination', 'exception', 'timeout', 'recovery', 'permission', 'interaction'].includes(id)))],
 		// 完整规则引用另存：短名白名单只服务旧合同，不得丢弃带修订的 TKR ID。
-		tkr_rule_refs: Array.isArray(patch.tkr_rule_refs) ? patch.tkr_rule_refs.filter((ref) => ref && typeof ref.rule_id === 'string')
-			.map((ref) => ({ rule_id: ref.rule_id, revision: Number(ref.revision) || null })) : [],
+		tkr_rule_refs: (Array.isArray(patch.tkr_rule_refs) ? patch.tkr_rule_refs : (existing?.tkr_rule_refs || [])).filter((ref) => ref && typeof ref.rule_id === 'string')
+			.map((ref) => ({ rule_id: ref.rule_id, revision: Number(ref.revision) || null })),
 		verification: field('verification'),
 		interactions: field('interactions'),
 		recovery: field('recovery'),
@@ -388,6 +452,23 @@ export function editContract(existing, patch, features, facts, evidence, approve
 		status: 'draft'
 	};
 	const blockingReasons = contractBlockingReasons(contract);
+	// 清除语义缺口需要换到已经核验的来源，或应用带来源版本的事实裁决。
+	for (const prior of existing?.expected_items || []) {
+		if (!prior.unresolved && !prior.blocking) continue;
+		const remaining = (expectedItems || []).find((entry) => entry.id === prior.id || entry.object === prior.object);
+		if (remaining?.blocking || remaining?.unresolved) continue;
+		const resolved = remaining?.source_verified && (remaining.source?.fragment_id || remaining.source?.evidence_id)
+			&& (remaining.source?.fragment_id !== prior.source?.fragment_id ||
+				remaining.source?.evidence_id !== prior.source?.evidence_id ||
+				remaining.source?.sha256 !== prior.source?.sha256 ||
+				remaining.fact_refs.some((id) => {
+					const decision = facts.find((fact) => fact.fact_id === id)?.human_decision;
+					return decision?.sources?.some((source) => source.id === remaining.source.evidence_id && source.sha256 === remaining.source.sha256);
+				}));
+		if (!resolved) throw new Error(`「${prior.object || prior.id || '判据'}」仍需现行证据或事实裁决，不能只清除待确认标记`);
+	}
+	const overlaps = contractConflicts([...contracts.filter((entry) => entry.contract_id !== contract.contract_id), contract]).get(contract.contract_id);
+	if (overlaps) blockingReasons.push(...overlaps);
 	if (blockingReasons.length) {
 		contract.blocking = true;
 		contract.blocking_reasons = blockingReasons;
@@ -432,8 +513,125 @@ export function contractDedupeKey(item) {
 	return { fullKey, titleKey };
 }
 
+
+const NON_TESTABLE_FACT_TYPES = new Set(['signal', 'scope', 'term', 'terms', 'glossary', 'revision', 'revision_log', 'metadata', 'overview', 'chapter', 'section']);
+const contractFactIds = (contract) => {
+	const refs = new Set();
+	for (const ref of contract?.fact_refs || []) if (ref) refs.add(String(ref));
+	for (const entry of [...(contract?.expected_items || []), ...(contract?.obligations || [])]) {
+		for (const ref of entry?.fact_refs || []) if (ref) refs.add(String(ref));
+		if (entry?.fact_ref) refs.add(String(entry.fact_ref));
+	}
+	return refs;
+};
+
+/**
+ * 全链路完整性对账：facts → features → contracts → points → cases。
+ * 只做缺口定位与分类，不自动补配、不修改工件、不改变审批。
+ */
+export function auditChain({ facts = [], features = [], contracts = [], points = [], cases = [], approvals = null, featureReconciliation = null } = {}) {
+	const nonTestable = (fact) => NON_TESTABLE_FACT_TYPES.has(String(fact?.type || fact?.fact_type || '').toLowerCase());
+	const factById = new Map(facts.map((fact) => [fact.fact_id, fact]));
+	const featureRefs = new Set(features.flatMap((feature) => (feature.fact_refs || []).map(String)));
+	const unassignedFacts = facts.filter((fact) => !featureRefs.has(String(fact.fact_id)));
+	const testableUnassigned = unassignedFacts.filter((fact) => !nonTestable(fact));
+	const nonTestableUnassigned = unassignedFacts.filter(nonTestable);
+	const contractsByFeature = new Map();
+	for (const contract of contracts) {
+		const key = String(contract.feature_id || '');
+		if (!contractsByFeature.has(key)) contractsByFeature.set(key, []);
+		contractsByFeature.get(key).push(contract);
+	}
+	const factsWithoutContract = [];
+	const coveredApproved = [];
+	const coveredUnapproved = [];
+	const contractsWithoutFactRefs = [];
+	const contractStatus = { approved: 0, draft: 0, blocked: 0 };
+	const contractText = (contract) => [contract.title, contract.condition, contract.trigger, contract.expected, contract.scope,
+		...((contract.expected_items || []).map((entry) => `${entry.object || ''} ${entry.target || ''} ${entry.quote || ''}`)),
+		...((contract.obligations || []).map((entry) => `${entry.object || ''} ${entry.target || ''}`))].join(' ').replace(/\s+/g, '');
+	for (const contract of contracts) {
+		const refs = contractFactIds(contract);
+		const reasons = contractBlockingReasons(contract);
+		if (refs.size === 0) contractsWithoutFactRefs.push({ contract_id: contract.contract_id || '', feature_id: contract.feature_id || '', title: contract.title || '' });
+		const approved = contract.status === 'approved' && reasons.length === 0;
+		if (approved) contractStatus.approved += 1;
+		else contractStatus.draft += 1;
+		if (reasons.length) contractStatus.blocked += 1;
+		for (const ref of refs) {
+			const bucket = approved ? coveredApproved : coveredUnapproved;
+			bucket.push(ref);
+		}
+	}
+	const coveredApprovedSet = new Set(coveredApproved);
+	const coveredAnySet = new Set([...coveredApproved, ...coveredUnapproved]);
+	for (const feature of features) {
+		const featureContracts = contractsByFeature.get(String(feature.feature_id || '')) || [];
+		const featureText = featureContracts.map(contractText).join(' ');
+		for (const ref of feature.fact_refs || []) {
+			const factId = String(ref);
+			const fact = factById.get(factId);
+			if (!fact || nonTestable(fact)) continue;
+			if (coveredApprovedSet.has(factId)) continue;
+			const reason = coveredUnapproved ? (coveredAnySet.has(factId) ? 'unapproved' : (featureContracts.length === 0 ? 'no_contract' : 'reference_missing')) : 'no_contract';
+			const statement = String(fact.statement || '').replace(/\s+/g, '');
+			const snippet = statement.length >= 8 ? statement.slice(0, 12) : statement;
+			const mentionOnly = !coveredAnySet.has(factId) && featureContracts.length > 0 && snippet.length > 0 && featureText.includes(snippet);
+			factsWithoutContract.push({
+				fact_id: factId,
+				feature_id: feature.feature_id || '',
+				reason: reason === 'no_contract' && mentionOnly ? 'reference_missing' : reason,
+				status: coveredAnySet.has(factId) ? 'contract_not_approved' : 'no_contract_ref'
+			});
+		}
+	}
+	const pointIds = new Set(points.map((point) => point.point_id));
+	const pointFactRefs = new Set(points.flatMap((point) => (point.fact_refs || []).map(String)));
+	const pointsWithBlocking = points.filter((point) => point.blocking || point.blocking_reasons?.length || (point.expected_items || []).some((entry) => entry.blocking || entry.unresolved));
+	const pointsWithoutExpected = points.filter((point) => !point.expected_items?.length && !String(point.expected || '').trim());
+	const casesByPoint = new Map();
+	for (const item of cases) {
+		const key = String(item.point_id || '');
+		if (!casesByPoint.has(key)) casesByPoint.set(key, []);
+		casesByPoint.get(key).push(item);
+	}
+	const pointsWithoutCases = points.filter((point) => !casesByPoint.has(String(point.point_id || '')));
+	const casesWithEmptyExpected = cases.filter((item) => !String(item.expected || '').trim() && !(item.expected_items || []).some((entry) => entry && !entry.blocking && !entry.unresolved && String(entry.target || '').trim()));
+	const casesWithPending = cases.filter((item) => (item.expected_items || []).some((entry) => entry.pending || entry.unresolved || entry.blocking) || item.needs_clarification || item.pending_items?.length);
+	const factsWithoutPoints = [...pointFactRefs].filter((ref) => !factById.has(ref));
+	const stages = {
+		facts: { total: facts.length, testable: facts.filter((fact) => !nonTestable(fact)).length, non_testable: facts.filter(nonTestable).length },
+		features: { total: features.length, unassigned_testable: testableUnassigned.length, unassigned_non_testable: nonTestableUnassigned.length,
+			named_gaps: Array.isArray(featureReconciliation?.named_gaps) ? featureReconciliation.named_gaps : [] },
+		contracts: { total: contracts.length, ...contractStatus, without_fact_refs: contractsWithoutFactRefs.length,
+			facts_without_contract: factsWithoutContract.length,
+			by_reason: factsWithoutContract.reduce((acc, entry) => { acc[entry.reason] = (acc[entry.reason] || 0) + 1; return acc; }, {}) },
+		points: { total: points.length, without_expected: pointsWithoutExpected.length, blocking: pointsWithBlocking.length,
+			orphan_fact_refs: factsWithoutPoints.length },
+		cases: { total: cases.length, points_without_cases: pointsWithoutCases.length, empty_expected: casesWithEmptyExpected.length, with_pending: casesWithPending.length }
+	};
+	let firstMissingStage = '';
+	if (testableUnassigned.length) firstMissingStage = 'features';
+	else if (factsWithoutContract.length || contractsWithoutFactRefs.length) firstMissingStage = 'contracts';
+	else if (pointsWithoutExpected.length || pointsWithoutCases.length || points.length === 0) firstMissingStage = pointsWithoutCases.length && cases.length ? 'cases' : 'points';
+	else if (casesWithEmptyExpected.length) firstMissingStage = 'cases';
+	return {
+		stages,
+		first_missing_stage: firstMissingStage || null,
+		unassigned_facts: testableUnassigned.map((fact) => ({ fact_id: fact.fact_id, type: fact.type || fact.fact_type || '' })),
+		non_testable_unassigned: nonTestableUnassigned.map((fact) => ({ fact_id: fact.fact_id, type: fact.type || fact.fact_type || '' })),
+		facts_without_contract: factsWithoutContract,
+		contracts_without_fact_refs: contractsWithoutFactRefs,
+		points_without_cases: pointsWithoutCases.map((point) => point.point_id).filter(Boolean),
+		cases_with_empty_expected: casesWithEmptyExpected.map((item) => item.case_id || item.point_id).filter(Boolean),
+		cases_with_pending: casesWithPending.map((item) => item.case_id || item.point_id).filter(Boolean),
+		stale_approvals: Array.isArray(approvals?.stale) ? approvals.stale : []
+	};
+}
+
 export function contractPoints(contracts, context = {}) {
 	const items = [];
+	const crossConflicts = contractConflicts(contracts);
 	const byFull = new Map();
 	const byFullObKey = new Map();
 	const toPointExpected = (item, derived, hasExplicitList, conflictMsg = '') => {
@@ -448,7 +646,9 @@ export function contractPoints(contracts, context = {}) {
 				kind: ob.kind,
 				object: ob.object,
 				target: ob.target,
-				...(ob.condition && ob.condition !== (item?.condition || '') ? { condition: ob.condition } : {}),
+				condition: ob.condition || item?.condition || '',
+				trigger: ob.trigger || item?.trigger || '',
+				scope: ob.scope || item?.scope || '',
 				polarity: ob.polarity,
 				source_type: blocking ? 'needs_clarification' : ob.source_type,
 				...(isV2 ? { fact_refs: ob.fact_refs || [], evidence_refs: ob.evidence_refs || [] } : {}),
@@ -469,7 +669,10 @@ export function contractPoints(contracts, context = {}) {
 		});
 	};
 	for (const item of contracts) {
-		if (classifySceneType(item) === 'static_or_scope') continue;
+		if (classifySceneType(item) === 'static_or_scope') {
+			if (Array.isArray(context.skipped)) context.skipped.push({ contract_id: item.contract_id || '', reason: 'static_or_scope', title: item.title || '' });
+			continue;
+		}
 		const hasExplicitList = Boolean((Array.isArray(item.expected_items) && item.expected_items.length) || (Array.isArray(item.obligations) && item.obligations.length));
 		const derived = deriveObligationsFromContract(item, context);
 		const expectedItems = toPointExpected(item, derived, hasExplicitList);
@@ -514,18 +717,85 @@ export function contractPoints(contracts, context = {}) {
 			items.push(conflictPoint);
 			continue;
 		}
-		const point = {
-			point_id: `T-${String(items.length + 1).padStart(4, '0')}`,
-			requirement: item.title, feature_id: item.feature_id, condition: item.condition,
-			action: item.trigger, expected: item.expected, fact_refs: [...(item.fact_refs || [])],
-			transition_ref: item.transition_ref || '',
-			scope: item.scope || '',
-			source_type: item.source_type || 'explicit',
-			...(item.dedupe_conflict ? { dedupe_conflict: item.dedupe_conflict } : {}),
-			...(item.blocking ? { blocking: true } : {}),
-			expected_items: expectedItems,
-			contract_refs: [item.contract_id], priority: nextPriority, review_status: 'candidate'
+		const conflictPairs = obligationConflictPairs(expectedItems);
+		const splitByCondition = conflictPairs.length > 0 && conflictPairs.every((pair) => pair.splittable);
+		const unresolvedConflictPairs = conflictPairs.filter((pair) => !pair.splittable);
+		if (unresolvedConflictPairs.length) {
+			const conflictIds = new Set(unresolvedConflictPairs.flatMap((pair) => [pair.a, pair.b]));
+			for (const entry of expectedItems) {
+				if (conflictIds.has(entry.id) || conflictIds.has(entry.assertion_ref)) {
+					entry.blocking = true;
+					entry.unresolved = [entry.unresolved, `同一观察窗存在无法证明互斥前提的冲突预期（${unresolvedConflictPairs.map((p) => `${p.target_a} / ${p.target_b}`).join('；')}）`].filter(Boolean).join('；');
+				}
+			}
+		}
+		const globalReasons = [];
+		if (item.dedupe_conflict) globalReasons.push(item.dedupe_conflict.message || '合同去重存在同键异义务冲突');
+		if (item.condition_conflict) globalReasons.push(item.condition_conflict.message || item.condition_conflict || '同一观察对象存在互斥条件分支冲突');
+		for (const reason of crossConflicts.get(item.contract_id) || []) globalReasons.push(reason);
+		if (item.obligation_contract === 'v2' && expectedItems.length === 0) globalReasons.push('新生成结构化合同缺少有效 expected_items，禁止绕过来源核验');
+		const entryBlocked = (entry) => Boolean(entry.blocking || entry.unresolved);
+		const hasAnyBlocked = expectedItems.some(entryBlocked);
+		if (item.blocking && !hasAnyBlocked) globalReasons.push(String(item.unresolved || '合同存在未解决阻断项').trim());
+		const hasAnyClear = expectedItems.some((entry) => !entryBlocked(entry));
+		// 混合合同：无独立来源的“确定”义务不得借拆分脱离阻断范围。
+		if (hasAnyBlocked && hasAnyClear) {
+			for (const entry of expectedItems) {
+				if (entryBlocked(entry)) continue;
+				const hasOwnSource = Boolean((Array.isArray(entry.fact_refs) && entry.fact_refs.some(Boolean))
+					|| (Array.isArray(entry.evidence_refs) && entry.evidence_refs.some(Boolean)));
+				if (!hasOwnSource) {
+					entry.blocking = true;
+					entry.source_type = 'needs_clarification';
+					entry.unresolved = [entry.unresolved, '义务缺少独立来源引用，禁止脱离阻断独立生成'].filter(Boolean).join('；');
+				}
+			}
+		}
+		const splitByBool = hasAnyBlocked && expectedItems.some((entry) => !entryBlocked(entry));
+		const makePoint = (label, group) => {
+			const groupConflictPairs = unresolvedConflictPairs.filter((pair) => group.some((entry) => entry.id === pair.a || entry.id === pair.b || entry.assertion_ref === pair.a || entry.assertion_ref === pair.b));
+			const groupReasons = [...new Set([
+				...globalReasons,
+				...group.filter(entryBlocked).map((entry) => String(entry.unresolved || (entry.object ? `存在未解决阻断项「${entry.object}」` : '存在未解决阻断项')).trim()),
+				...groupConflictPairs.map((p) => `条件冲突：${p.object} 同时要求「${p.target_a}」与「${p.target_b}」`)
+			].filter(Boolean))];
+			const blocked = groupReasons.length > 0;
+			return {
+				point_id: `T-${String(items.length + 1).padStart(4, '0')}`,
+				requirement: label ? `${item.title}（${label}）` : item.title, feature_id: item.feature_id, condition: group[0]?.condition || item.condition,
+				action: item.trigger, expected: item.expected, fact_refs: [...new Set([...(item.fact_refs || []), ...group.flatMap((entry) => entry.fact_refs || [])])],
+				transition_ref: item.transition_ref || '',
+				scope: item.scope || '',
+				source_type: group.some((entry) => entry.source_type === 'needs_clarification') || blocked ? 'needs_clarification' : (item.source_type || 'explicit'),
+				...(item.dedupe_conflict ? { dedupe_conflict: item.dedupe_conflict } : {}),
+				...(blocked ? { blocking: true, blocking_reasons: groupReasons } : {}),
+				parent_contract_ref: item.contract_id,
+				expected_items: group,
+				contract_refs: [item.contract_id], priority: nextPriority, review_status: 'candidate'
+			};
 		};
+		let point;
+		if (splitByCondition || splitByBool) {
+			const groups = new Map();
+			for (const entry of expectedItems) {
+				const condKey = splitByCondition ? String(entry.condition || '') : '';
+				const bucket = splitByBool ? (entryBlocked(entry) ? 'blocked' : 'clear') : '';
+				const key = JSON.stringify([condKey, bucket]);
+				if (!groups.has(key)) groups.set(key, { conditionText: condKey, blocked: bucket === 'blocked', entries: [] });
+				groups.get(key).entries.push(entry);
+			}
+			for (const groupInfo of groups.values()) {
+				const tags = [];
+				if (splitByCondition) tags.push(`前提：${groupInfo.conditionText || '默认'}`);
+				if (splitByBool) tags.push(groupInfo.blocked ? '未决待裁决' : '可独立验证');
+				const split = makePoint(tags.join('·'), groupInfo.entries);
+				items.push(split);
+			}
+			byFull.set(fullKey, items[items.length - groups.size]);
+			byFullObKey.set(fullKey, curObKey);
+			continue;
+		}
+		point = makePoint('', expectedItems);
 		items.push(point);
 		byFull.set(fullKey, point);
 		byFullObKey.set(fullKey, curObKey);

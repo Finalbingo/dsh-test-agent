@@ -243,6 +243,7 @@ export function approvalGate(item, { reviews, errors = [], point, points, cases 
 	if (!String(item?.case_id || '').trim()) reasons.push('缺少正式用例编号（case_id）');
 	if (!point) reasons.push(`来源测试点不存在：${item.point_id}`);
 	else if (point.review_status !== 'approved') reasons.push(`来源测试点未批准：${item.point_id}`);
+	if (item.deferred_items?.length || item.expected_items?.some((entry) => entry.unresolved || entry.blocking)) reasons.push('存在待裁决判据，请先补足可执行条件或完成裁决');
 	if (points && cases && cases.source_points_digest !== digestOf(points.items)) reasons.push('用例基线与当前测试点不一致，请重新生成');
 	if (isPointCopy(item, point)) reasons.push('用例只是把测试点动作复制成唯一步骤，未经展开，不能批准');
 	const record = (reviews?.items || []).find((entry) => entry.case_id === item.case_id);
@@ -313,11 +314,18 @@ export function classifyApprovalBuckets(kind, items = [], context = {}) {
 	const TBD_RE = /\bTBD\b|待确认|待定|原文未明确|PRD未明确/i;
 
 	if (kind === 'contracts') {
-		const openConflicts = new Set((context.conflicts?.items || []).filter((c) => c.status === 'open').map((c) => c.contract_id));
+		const openConflicts = new Set((context.conflicts?.items || []).filter((c) => c.status === 'open')
+			.flatMap((c) => [c.contract_id, c.related?.id]).filter(Boolean));
 		const factIds = context.factIds instanceof Set ? context.factIds : null;
 		for (const item of items) {
 			const id = item.contract_id;
 			if (!id) continue;
+			const overlap = context.contractConflicts?.get(id);
+			if (overlap?.size || context.staleContractIds?.has(id)) {
+				byId[id] = { bucket: 'red', reasons: overlap?.size ? [...overlap] : ['当前来源或裁决已变化，需要重新确认'] };
+				counts.red += 1;
+				continue;
+			}
 			const elig = evaluateContractEligibility(item, { factIds, openConflicts, hasUnresolvedBinding });
 			if (item.status === 'approved') {
 				if (elig.ok) {
@@ -416,6 +424,7 @@ export function classifyApprovalBuckets(kind, items = [], context = {}) {
 		const modelPassed = Boolean(freshConclusion && PASS.has(freshConclusion));
 
 		const redReasons = [];
+		const pendingCount = (item.deferred_items || []).length + (item.expected_items || []).filter((entry) => entry.unresolved).length;
 		const lintErrs = lintErrorsByCase.get(id) || [];
 		const dbcErrs = dbcErrorsByCase.get(id) || [];
 		if (lintErrs.length) redReasons.push(`结构校验未通过（${lintErrs[0].code || 'LINT'}）`);
@@ -430,6 +439,7 @@ export function classifyApprovalBuckets(kind, items = [], context = {}) {
 		}
 		if (item.review_status === 'approved') {
 			const approvedInvalid = [...redReasons];
+			if (pendingCount) approvedInvalid.push('仍有待裁决判据');
 			if (!freshRec || freshRec.review_kind === 'lint' || freshRec.review_kind === 'model' || !PASS.has(freshRec.conclusion)) {
 				approvedInvalid.push('缺少本版本有效人工/独立裁决回执');
 			}
@@ -449,7 +459,7 @@ export function classifyApprovalBuckets(kind, items = [], context = {}) {
 		}
 
 		const yellowReasons = [];
-		if ((item.deferred_items || []).length > 0) yellowReasons.push(`含 ${item.deferred_items.length} 项待裁决延期缺口`);
+		if (pendingCount) yellowReasons.push(`含 ${pendingCount} 项待裁决判据`);
 		if (freshConclusion === '待证据') yellowReasons.push('AI 审查标记待补充证据');
 		if (!modelPassed) yellowReasons.push('尚未完成独立审查');
 		if (isP0) yellowReasons.push('★ P0 核心主流程/高危项');

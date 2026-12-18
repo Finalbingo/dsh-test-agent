@@ -7,6 +7,8 @@
  */
 import { execFileSync } from 'node:child_process';
 import zlib from 'node:zlib';
+import { createHash } from 'node:crypto';
+import { readPdfLayout } from './pdf-layout.js';
 
 const PAGE_NOISE = /^\s*(\d+\s*\/\s*\d+|第\s*\d+\s*页.*|Page\s+\d+(\s+of\s+\d+)?)\s*$/i;
 // 编号后必须跟真实标题才算章节；表格单元格里的 "3.3" "8.1.2" 不是标题，否则章节栈会被表格污染。
@@ -223,7 +225,7 @@ function jsText(buffer) {
 }
 
 /** Plain text → blocks. PDFs carry no heading marks, so numbering is the signal. */
-export function textToBlocks(raw) {
+export function textToBlocks(raw, { layout = false } = {}) {
 	// 只缝合「确定断在半截」的换行：上行以下划线结尾，或中间夹一行单独的下划线。
 	// 其余跨行缝合会拿相邻表格单元格造词（上一格的名字 + 下一格的单位），一律不缝。
 	const stitched = String(raw || '')
@@ -242,6 +244,8 @@ export function textToBlocks(raw) {
 	const continues = (previous, next) => previous !== ''
 		&& !/[。；：！？…）】」』:;.!?]$/.test(previous)
 		&& previous.length < 60
+		&& !/^\p{L}{1,18}\s*[:：]/u.test(next)
+		&& !(layout && /^[●○•]|^(?:备注|异常处理|触发方式|前置条件|执行操作|退出方式)$/.test(next))
 		&& !/^[0-9（(【\-*•第]/.test(next);
 	let currentPage = 0;
 	const pageTag = () => (currentPage > 0 ? { page: currentPage } : {});
@@ -332,10 +336,12 @@ export function textToBlocks(raw) {
 		const raw = lines[index];
 		const pageMark = /^\s*\[\[PAGE:(\d+)\]\]\s*$/.exec(raw);
 		if (pageMark) {
+			flushFragments();
+			flush();
 			currentPage = Number(pageMark[1]);
 			continue;
 		}
-		const line = raw.replace(/\u0000/g, '').trim();
+		const line = (layout ? raw.normalize('NFKC') : raw).replace(/\u0000/g, '').trim();
 		if (line === '' || PAGE_NOISE.test(line)) {
 			flushFragments();
 			flush();
@@ -353,6 +359,14 @@ export function textToBlocks(raw) {
 			continue;
 		}
 		const compact = line.replace(/\s+/g, '').replace(/[：:]$/, '');
+		if (layout && /^\|.*\|$/.test(line)) {
+			flushFragments();
+			flush();
+			const cells = line.slice(1, -1).split('|').map((cell) => cell.trim());
+			if (skipSection === 'revision') revision.rows.push(cells.filter(Boolean).join(' '));
+			else if (!skipSection) blocks.push({ kind: 'table-row', rows: [cells], text: cells.join(' | '), location: location(), ...pageTag() });
+			continue;
+		}
 		if (TOC_HEADER.test(compact)) {
 			flushFragments();
 			flush();
@@ -370,7 +384,8 @@ export function textToBlocks(raw) {
 		return false;
 	};
 	const numberedSelf = /^(\d+(?:\.\d+){0,4})[、.\s]/.exec(line);
-	if (compact.length <= 60 && REVISION_HEADER.test(compact) && !(numberedSelf && childAhead(numberedSelf[1], index))) {
+	if (compact.length <= 60 && REVISION_HEADER.test(compact) && !(numberedSelf && childAhead(numberedSelf[1], index))
+		&& !(layout && numberedSelf && /^(?:\d+\.)+\d+$/.test(numberedSelf[1]) && !/修订|修改|变更|revision|change/i.test(compact))) {
 			// 目录页里「8.2 版本信息」这类条目会被当成修订表头：先按目录条目记账，别把真章节名丢了。
 			if (skipSection === 'toc') {
 				const numbered = /^(\d+(?:\.\d+){0,4})[、.\s]*(\S.*)$/.exec(line);
@@ -415,7 +430,10 @@ export function textToBlocks(raw) {
 				const restartedList = level === 1 && first === 1 && revision.rows.length > 0
 					&& /\d{4}[.\-/]\d{1,2}[.\-/]\d{1,2}|V\d+(\.\d+)+/i.test(revision.rows[revision.rows.length - 1] || '')
 					&& !followingProse(index);
-				if (REVISION_ITEM.test(body) || /\d{4}[.\-/]\d{1,2}[.\-/]\d{1,2}|V\d+(\.\d+)+/i.test(body) || listed || restartedList) {
+				const indexedSection = tocNumbers.has(heading[1])
+					&& sameTitle(tocNumbers.get(heading[1]).normalize('NFKC'), tocTitle(line));
+				const releaseEntry = REVISION_ITEM.test(body) || /\d{4}[.\-/]\d{1,2}[.\-/]\d{1,2}|V\d+(\.\d+)+/i.test(body) || listed || restartedList;
+				if (layout ? !indexedSection && (tocNumbers.size >= 3 || level > 1 || releaseEntry) : releaseEntry) {
 					revision.rows.push(line);
 					if (level === 1) revItem = first;
 					continue;
@@ -478,11 +496,28 @@ export function textToBlocks(raw) {
 	return blocks;
 }
 
-export function parsePdf(buffer, extension, filePath) {
+const layoutCache = new Map();
+
+export async function parsePdf(buffer, extension, filePath) {
+	const digest = createHash('sha256').update(buffer).digest('hex');
+	const cached = layoutCache.get(digest);
+	if (cached) return cached;
+	try {
+		const { text, archived } = await readPdfLayout(buffer);
+		const blocks = textToBlocks(text, { layout: true });
+		const result = [...blocks, ...archived].map((block) => ({ ...block, layout: true }));
+		if (result.length) {
+			if (layoutCache.size >= 12) layoutCache.delete(layoutCache.keys().next().value);
+			layoutCache.set(digest, result);
+			return result;
+		}
+	} catch {
+		// 后备文本仍可查阅，版面和删除状态未经核验。
+	}
 	const native = filePath ? (nativeText(filePath) || externalPdfText(filePath)) : null;
 	const text = native && native.trim().length > 40 ? native : jsText(buffer);
 	if (text.trim().length === 0) {
 		throw new Error('PDF 里没有可抽取的文字（可能是扫描件）；请提供文字版 PDF 或转成 docx');
 	}
-	return textToBlocks(text);
+	return textToBlocks(text).map((block) => ({ ...block, kind: 'pending', layout: true }));
 }

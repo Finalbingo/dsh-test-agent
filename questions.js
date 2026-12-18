@@ -4,6 +4,8 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
+import { readJsonSafeSync } from './artifacts.js';
 
 export function questionsPath(dataRoot, projectId, moduleId = '') {
 	return moduleId
@@ -12,18 +14,22 @@ export function questionsPath(dataRoot, projectId, moduleId = '') {
 }
 
 export function load(dataRoot, projectId, moduleId = '') {
-	try {
-		return JSON.parse(fs.readFileSync(questionsPath(dataRoot, projectId, moduleId), 'utf8'));
-	} catch {
-		return { updatedAt: null, items: [] };
-	}
+	const document = readJsonSafeSync(questionsPath(dataRoot, projectId, moduleId), { updatedAt: null, items: [] });
+	if (!Array.isArray(document?.items)) throw new Error('问题文件缺少 items 列表');
+	return document;
 }
 
 export function save(dataRoot, projectId, items, moduleId = '') {
 	const file = questionsPath(dataRoot, projectId, moduleId);
 	fs.mkdirSync(path.dirname(file), { recursive: true });
 	const document = { updatedAt: new Date().toISOString(), items };
-	fs.writeFileSync(file, JSON.stringify(document, null, 1), 'utf8');
+	const temp = `${file}.${crypto.randomUUID()}.tmp`;
+	try {
+		fs.writeFileSync(temp, JSON.stringify(document, null, 1), { encoding: 'utf8', mode: 0o600 });
+		fs.renameSync(temp, file);
+	} finally {
+		fs.rmSync(temp, { force: true });
+	}
 	return document;
 }
 
@@ -92,10 +98,6 @@ export function derive({ bindings, states, cases, points, facts }) {
 		});
 	}
 
-	const unbound = new Map();
-	for (const item of cases?.items || []) {
-		for (const control of item.controls || []) unbound.set(control.name, true);
-	}
 	const bound = new Set((bindings?.items || []).filter((binding) => binding.status === 'bound').map((binding) => binding.subject.name));
 	const mentioned = new Set();
 	for (const item of cases?.items || []) {
@@ -123,11 +125,15 @@ export function derive({ bindings, states, cases, points, facts }) {
 }
 
 /** Keep previous answers so rebuilding does not ask the same thing twice. */
+function questionKey(item) {
+	return JSON.stringify([item.kind, item.subject, item.ref || '']);
+}
+
 export function merge(previous, fresh) {
-	const existing = new Map((previous?.items || []).map((item) => [`${item.kind}:${item.subject}`, item]));
+	const existing = new Map((previous?.items || []).map((item) => [questionKey(item), item]));
 	let nextId = Math.max(0, ...(previous?.items || []).map((item) => Number(item.id?.replace('Q-', '')) || 0));
 	const current = fresh.map((item) => {
-		const key = `${item.kind}:${item.subject}`;
+		const key = questionKey(item);
 		const old = existing.get(key);
 		existing.delete(key);
 		if (!old) return { ...item, id: `Q-${String(++nextId).padStart(3, '0')}` };
@@ -135,4 +141,71 @@ export function merge(previous, fresh) {
 		return { ...item, id: old.id, status: old.status, answer: old.answer || '', applied: old.applied, answeredAt: old.answeredAt, dismissedAt: old.dismissedAt };
 	});
 	return [...current, ...[...existing.values()].filter((item) => item.status !== 'open')];
+}
+
+// 预演和运行时共用归属判断。历史编号在不同模块间可重复，必须核对对象内容。
+export function planLegacyQuestions(root, projectId, moduleIds, legacy = load(root, projectId)) {
+	if (!legacy.items.length) return [];
+	const modules = [...new Set(moduleIds)].map((id) => {
+		const read = (kind) => readJsonSafeSync(path.join(root, 'artifacts', projectId, id, `${kind}.json`), { items: [] });
+		const facts = read('facts').items;
+		const states = read('states').items;
+		const features = read('features').items;
+		const bindings = read('bindings').items;
+		const cases = read('cases').items;
+		const points = read('points').items;
+		const controls = new Set(bindings.filter((item) => item.kind === 'control').map((item) => item.subject?.name));
+		const signals = new Set();
+		for (const item of [...points, ...cases]) {
+			for (const control of item.controls || []) controls.add(control.name);
+			const text = [item.action, ...(Array.isArray(item.steps) ? item.steps : []), item.expected].join(' ');
+			for (const match of text.matchAll(/[【\[]([^】\]]+)[】\]]/g)) controls.add(match[1]);
+			for (const match of JSON.stringify(item).matchAll(/[A-Za-z][A-Za-z0-9_]+/g)) signals.add(match[0]);
+		}
+		return {
+			id, controls, signals, facts, states, features, bindings,
+			questions: load(root, projectId, id).items
+		};
+	});
+
+	return legacy.items.map((question, index) => {
+		const legacyId = `H-${crypto.createHash('sha256').update(JSON.stringify([
+			question.id || index, questionKey(question), question.question
+		])).digest('hex').slice(0, 16)}`;
+		const recordedOwners = modules.filter((module) => module.questions.some((item) => item.id === legacyId));
+		const candidates = recordedOwners.length ? recordedOwners : modules.filter((module) => {
+			if (module.questions.some((item) => questionKey(item) === questionKey(question) && item.question === question.question)) return true;
+			const text = question.question || '';
+			switch (question.kind) {
+				case 'fact': return module.facts.some((item) => question.ref === item.fact_id && item.statement
+					&& text.includes(`「${item.statement.slice(0, 60)}」`));
+				case 'state': return [...module.states, ...module.features].some((item) => question.ref === item.feature_id
+					&& item.name && text.includes(`「${item.name}」`));
+				case 'binding': return module.bindings.some((item) => question.ref === item.binding_id && question.subject === item.subject?.name);
+				case 'control': return module.controls.has(question.subject);
+				case 'signal': return module.signals.has(question.subject);
+				default: return false;
+			}
+		});
+		const owner = candidates.length === 1 ? candidates[0] : null;
+		const existing = owner?.questions.find((item) => item.id === legacyId)
+			|| owner?.questions.find((item) => questionKey(item) === questionKey(question) && item.question === question.question);
+		const conflict = Boolean(existing && existing.status !== 'open' && question.status !== 'open'
+			&& ['status', 'answer', 'applied'].some((key) => (existing[key] || '') !== (question[key] || '')));
+		return { legacyId, question, candidates: candidates.map((item) => item.id), module: owner?.id ?? null, existing, conflict };
+	});
+}
+
+export function projectQuestionView(document, plan, moduleId) {
+	const items = [...document.items];
+	for (const { legacyId, question, module, existing } of plan) {
+		if (module !== moduleId) continue;
+		if (!existing) items.push({ ...question, id: legacyId });
+		else if (existing.status === 'open' && question.status !== 'open') {
+			const i = items.findIndex((item) => item.id === existing.id);
+			items[i] = { ...items[i], status: question.status, answer: question.answer, applied: question.applied,
+				answeredAt: question.answeredAt, dismissedAt: question.dismissedAt };
+		}
+	}
+	return { ...document, items };
 }

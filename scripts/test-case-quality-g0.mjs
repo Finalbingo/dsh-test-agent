@@ -54,7 +54,7 @@ const llm = {
 			firstCaseCall = false;
 			if (throwBudget > 0) { throwBudget -= 1; throw new Error('模拟模型 429'); }
 			const requested = [...new Set([...input.matchAll(/\[(T-\d{4})\]/g)].map((match) => match[1]))];
-			const wanted = points.filter((point) => requested.includes(point.point_id) && point.point_id !== omitPoint && !(first && failMode === 'omit-second' && point.point_id === 'T-0002'));
+			const wanted = points.filter((point) => requested.includes(point.point_id) && point.point_id !== omitPoint && !(failMode === 'omit-second' && point.point_id === 'T-0002'));
 			yield { type: 'text-delta', text: JSON.stringify({ cases: wanted.map(caseFor) }) };
 			return;
 		}
@@ -152,6 +152,7 @@ try {
 	check('G0 本版本内容评审后可批准', good.ok === true, JSON.stringify(good.error || ''));
 
 	// ---- retry on the same baseline ---------------------------------------
+	failMode = 'normal';
 	call = 0;
 	const second = await events('cases', { replace: false });
 	const end2 = second.parsed['run.end'];

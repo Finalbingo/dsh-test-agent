@@ -592,8 +592,9 @@ export function TestingStep() {
 	const renderCaseDetails = (item) => {
 		const gaps = toArray(scopedGaps[item.case_id]);
 		const preItems = toArray(item.prepare_items?.length ? item.prepare_items : item.precondition_items);
-		const expItems = toArray(item.expected_items);
-		const defItems = toArray(item.deferred_items);
+		const allExpected = toArray(item.expected_items);
+		const expItems = allExpected.filter((entry) => !entry.unresolved);
+		const defItems = [...toArray(item.deferred_items), ...allExpected.filter((entry) => entry.unresolved)];
 		const restoreItems = toArray(item.restore_items);
 		const restoreSteps = toTextLines(item.restore_steps);
 		const stepItems = toArray(item.step_items);
@@ -748,7 +749,7 @@ export function TestingStep() {
 					);
 				})
 			),
-			!expItems.length ? h('div', null,
+			!allExpected.length ? h('div', null,
 				h('div', { style: { fontSize: 11.5, fontWeight: 600, marginBottom: 4 } }, `预期结果 (${expLines.length})`),
 				expLines.map((ex, i) => h('div', { key: i, style: { fontSize: 12.5, color: 'var(--ink-primary)', marginBottom: 3 } }, `${i + 1}. ${ex}`))
 			) : null,

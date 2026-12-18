@@ -107,9 +107,16 @@ async function testPureModules() {
 		};
 		assert.equal(evaluateStepLocation(c9.step_items[1], 1, c9.step_items).status, 'ambiguous', 'T06-9 跨设备切换未写明页面应 ambiguous');
 
-		// 10) 结构化 location 字段优先 → clear
+		// 10) 无来源锚点的任意结构化 location 不能成为通行证 → ambiguous
 		const c10 = { step_items: [{ id: 's1', role: 'action', location: 'SettingsPage', text: '点击【开关】' }] };
-		assert.equal(evaluateStepLocation(c10.step_items[0], 0, c10.step_items).status, 'clear', 'T06-10 结构化 location 字段应 clear');
+		assert.equal(evaluateStepLocation(c10.step_items[0], 0, c10.step_items).status, 'ambiguous', 'T06-10 无来源任意 location 应 ambiguous');
+		// 10b) 结构化 location 与正文一致且有来源锚点 → clear
+		const c10b = { step_items: [{ id: 's1', role: 'action', location: '设置页', location_type: 'page', location_ref: 'E-0001', text: '在设置页点击【开关】' }], expected_items: [{ evidence_ref: 'E-0001' }] };
+		assert.equal(evaluateStepLocation(c10b.step_items[0], 0, c10b.step_items, c10b).status, 'clear', 'T06-10b 有来源且正文一致的结构化位置应 clear');
+		const c10c = { step_items: [{ id: 's1', role: 'action', location: '设置页', location_type: 'page', location_ref: 'E-9999', text: '在设置页点击【开关】' }], expected_items: [{ evidence_ref: 'E-0001' }] };
+		assert.equal(evaluateStepLocation(c10c.step_items[0], 0, c10c.step_items, c10c).status, 'ambiguous', 'T06-10c 来源锚点不匹配应 ambiguous');
+		assert.equal(evaluateStepLocation({ id: 's1', role: 'action', location: 'SettingsPage', text: '点击【开关】' }, 0, [], c10c).status, 'ambiguous', 'T06-10d 伪造字段且无正文依据应 ambiguous');
+		assert.equal(evaluateStepLocation({ id: 's1', role: 'action', location: '', text: '在设置页点击【开关】' }, 0, [], c10c).status, 'clear', 'T06-10e 空串位置视为未提供，正文明确时 clear');
 	}
 
 	// --- T07: 数值保真 14 项（含消除自证） ---

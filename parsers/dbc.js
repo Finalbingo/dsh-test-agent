@@ -106,3 +106,23 @@ export function parseDbc(buffer) {
 		return { kind: 'message', text: lines.join('\n'), location: message.name };
 	});
 }
+
+// 仅对本解析器产生的完整报文逐行保留原文，协议定义不能推导产品行为。
+export function dbcSignalFacts(items) {
+	const facts = [];
+	for (const item of items) {
+		if (!/^signals\/.*\.dbc$/i.test(item.source) || item.fragments) return null;
+		for (const message of item.text.split(/\n(?=报文 )/)) {
+			const [header, ...lines] = message.split('\n');
+			if (!/^报文 \w+（ID 0x[\da-f]+ .*）$/i.test(header)) return null;
+			if (lines[0]?.startsWith('说明：')) lines.shift();
+			const count = /^信号 (\d+) 条：$/.exec(lines.shift());
+			if (!count || Number(count[1]) !== lines.length) return null;
+			for (const line of lines) {
+				if (!/^- \w+：\d+\|\d+@(?:intel|motorola)，/.test(line)) return null;
+				facts.push({ type: 'signal', statement: header + '\n' + line, evidence_refs: [item.id] });
+			}
+		}
+	}
+	return facts.length ? facts : null;
+}

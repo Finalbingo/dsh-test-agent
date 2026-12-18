@@ -86,7 +86,14 @@ const llm = {
 	async *stream(request) {
 		const content = request.messages[0].content;
 		received = content.flatMap((item, index) => item.type === 'image' ? [content[index - 1]?.text] : []);
-		yield { type: 'text-delta', text: JSON.stringify({ cases }) };
+		const assertions = [
+			'空调面板打开，可看到风量设置。',
+			'显示设计稿【空调（浅色）（关闭）】中的关闭外观，风量调节区停用。',
+			'检查确认 HVAC_AUTO 随控制报文更新。',
+			'显示开启状态的空调主面板，风量设定区可见。'
+		];
+		const expanded = cases.map((item, index) => ({ ...item, expected: assertions[index] }));
+		yield { type: 'text-delta', text: JSON.stringify({ cases: expanded }) };
 	}
 };
 const routes = new Map();
@@ -173,6 +180,7 @@ try {
 	const stream = await generation.text();
 	assert.ok(!stream.includes('event: error'), stream);
 	assert.match(stream, /"missingInterfaceImages":1/);
+	assert.match(stream, /"dropped":0/);
 	assert.ok(received.some((item) => item?.startsWith('T-0001 · 操作定位 · ')), JSON.stringify(received));
 	assert.ok(received.some((item) => item?.startsWith('T-0002 · 预期界面参考 · ')), JSON.stringify(received));
 	assert.ok(!received.some((item) => item?.startsWith('T-0003 · ')), JSON.stringify(received));

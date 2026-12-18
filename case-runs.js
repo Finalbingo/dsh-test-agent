@@ -3,7 +3,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { currentModule, currentConfig } from './scope.js';
 import { skillDigests } from './skills.js';
-import { readJsonSafeSync } from './artifacts.js';
+import { readJsonSafeSync, expectedPointVariants } from './artifacts.js';
 
 /**
  * A generation run is a list of batches, not one all-or-nothing transaction.
@@ -34,7 +34,10 @@ export function startRun(dataRoot, projectId, baseline) {
 		completed_ids: [],
 		failed_ids: [],
 		pending_ids: [],
+		failed_variants: [],
+		completed_variants: [],
 		dropped_details: [],
+		partial: false,
 		stopped: null,
 		finished_at: null
 	};
@@ -43,24 +46,47 @@ export function startRun(dataRoot, projectId, baseline) {
 }
 
 export function recordBatch(dataRoot, projectId, run, batch) {
-	const entry = { ...batch, at: new Date().toISOString() };
+	const failedVariants = Array.isArray(batch.failed_variants) ? batch.failed_variants
+		: (Array.isArray(batch.missing_variants) ? batch.missing_variants : (batch.failed_points || []));
+	const completedVariants = Array.isArray(batch.completed_variants) ? batch.completed_variants : [];
+	const partial = Boolean(batch.partial || (batch.status === 'ok' && failedVariants.length > 0) || batch.gap_flag);
+	const entry = {
+		...batch,
+		partial,
+		gap_flag: Boolean(batch.gap_flag ?? (failedVariants.length > 0 || partial)),
+		failed_variants: failedVariants,
+		completed_variants: completedVariants,
+		at: new Date().toISOString()
+	};
 	run.batches.push(entry);
-	if (entry.status === 'ok') run.completed_ids.push(...(entry.point_ids || []));
+	const failedPoints = new Set((entry.failed_points || []).map((failure) => failure.point_id));
+	if (entry.status === 'ok') run.completed_ids.push(...(entry.point_ids || []).filter((id) => !failedPoints.has(id)));
 	run.failed_ids.push(...(entry.failed_points || []).map((failure) => failure.point_id));
 	if (entry.status !== 'ok') run.failed_ids.push(...(entry.point_ids || []));
+	run.failed_variants = run.failed_variants || [];
+	for (const failure of failedVariants) {
+		if (!failure?.point_id) continue;
+		if (!run.failed_variants.some((item) => (item.variant_key || item.point_id) === (failure.variant_key || failure.point_id) && item.variant_id === failure.variant_id)) {
+			run.failed_variants.push({ point_id: failure.point_id, variant_id: failure.variant_id || '', variant_key: failure.variant_key || failure.point_id, error: failure.error || '' });
+		}
+	}
+	run.completed_variants = [...new Set([...(run.completed_variants || []), ...completedVariants])];
+	if (partial) run.partial = true;
 	fs.appendFileSync(path.join(runsDir(dataRoot, projectId), 'batches.jsonl'), JSON.stringify({ run_id: run.run_id, ...entry }) + '\n');
 	persist(dataRoot, projectId, run);
 	return entry;
 }
 
-export function finishRun(dataRoot, projectId, run, { pendingIds, pendingVariants: pendingVars, stopped, droppedDetails }) {
+export function finishRun(dataRoot, projectId, run, { pendingIds, pendingVariants: pendingVars, stopped, droppedDetails, failedVariants }) {
 	run.pending_ids = pendingIds;
 	if (Array.isArray(pendingVars)) run.pending_variants = pendingVars;
+	if (Array.isArray(failedVariants)) run.failed_variants = failedVariants;
 	run.stopped = stopped || null;
 	if (Array.isArray(droppedDetails)) run.dropped_details = droppedDetails;
 	const hasPending = (Array.isArray(pendingIds) && pendingIds.length > 0) || (Array.isArray(pendingVars) && pendingVars.length > 0);
 	const hasFailed = Array.isArray(run.failed_ids) && run.failed_ids.length > 0;
-	if (!stopped && !hasPending && !hasFailed) {
+	const hasMissingVariants = Array.isArray(run.failed_variants) && run.failed_variants.length > 0;
+	if (!stopped && !hasPending && !hasFailed && !hasMissingVariants) {
 		run.status = 'completed';
 	} else if (stopped === 'cancelled' || stopped === 'paused' || stopped === 'user_cancelled') {
 		run.status = 'paused';
@@ -69,6 +95,8 @@ export function finishRun(dataRoot, projectId, run, { pendingIds, pendingVariant
 	} else {
 		run.status = 'partial_completed';
 	}
+	run.partial = run.status !== 'completed' || (run.batches || []).some((batch) => batch.partial || batch.gap_flag);
+	run.gap_flag = run.partial || hasPending || hasFailed || hasMissingVariants;
 	run.finished_at = new Date().toISOString();
 	persist(dataRoot, projectId, run);
 	return run;
@@ -124,30 +152,29 @@ export function pendingPoints(points, cases, pointsDigest, delayed = new Set()) 
 export function pendingVariants(points, cases, pointsDigest, delayed = new Set()) {
 	const activeCases = cases?.source_points_digest === pointsDigest ? (cases.items || []) : [];
 	const doneKeys = new Set();
+	const anyCasePoints = new Set();
 	for (const item of activeCases) {
 		if (!item?.point_id) continue;
 		const rawVar = String(item.variant_id || item.case_role || item.caseVariant || '').trim();
 		const variant = rawVar.includes('::') ? rawVar.split('::').slice(1).join('::') : rawVar;
-		doneKeys.add(variant ? `${item.point_id}::${variant}` : item.point_id);
-		doneKeys.add(`${item.point_id}::*`);
+		if (!variant || variant === 'primary') {
+			doneKeys.add(item.point_id);
+			doneKeys.add(`${item.point_id}::primary`);
+		}
+		if (variant) doneKeys.add(`${item.point_id}::${variant}`);
+		anyCasePoints.add(item.point_id);
 	}
 	const pending = [];
 	for (const point of points?.items || []) {
 		if (!point?.point_id || delayed.has(point.point_id)) continue;
-		const variants = Array.isArray(point.variants) && point.variants.length
-			? point.variants.map((v) => String(v?.variant_id || v?.case_role || v || '').trim()).filter(Boolean)
-			: (point.variant_id ? [String(point.variant_id).trim()] : []);
-		if (!variants.length) {
-			if (!doneKeys.has(`${point.point_id}::*`)) {
-				pending.push({ point_id: point.point_id, variant_id: '', key: point.point_id });
-			}
-			continue;
-		}
-		for (const variantId of variants) {
-			const key = `${point.point_id}::${variantId}`;
-			if (!doneKeys.has(key) && !delayed.has(key)) {
-				pending.push({ point_id: point.point_id, variant_id: variantId, key });
-			}
+		const expectedList = expectedPointVariants(point);
+		const undeclared = !expectedList.some((entry) => entry.variant_id);
+		for (const expected of expectedList) {
+			const done = expected.variant_id
+				? doneKeys.has(expected.key) || (expected.variant_id === 'primary' && doneKeys.has(point.point_id))
+				: (anyCasePoints.has(point.point_id) || doneKeys.has(`${point.point_id}::primary`));
+			if (done || delayed.has(expected.key)) continue;
+			pending.push({ point_id: expected.point_id, variant_id: expected.variant_id, key: expected.key });
 		}
 	}
 	return pending;

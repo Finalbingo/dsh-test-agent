@@ -9,7 +9,7 @@ import { approvalGate, caseContentDigest, PASS } from './quality-gate.js';
 
 export { classifySceneType, evaluateContractEligibility, evaluatePointEligibility } from './scene-eligibility.js';
 
-export const QUALITY_RULE_VERSION = 'b1-2026-12-14';
+export const QUALITY_RULE_VERSION = 'b1-2026-12-17';
 
 /** 统一协议硬缺陷状态集合（含报文歧义） */
 export const HARD_DBC_STATUSES = new Set([
@@ -161,7 +161,14 @@ export function evaluateCaseQuality(cases = [], context = {}) {
 
 	for (const err of rawLintErrors) {
 		const idxMatch = /^cases\[(\d+)\]/.exec(String(err.at || ''));
-		const targetIdx = idxMatch ? Number(idxMatch[1]) : -1;
+		const caseMatches = indexByCaseId.get(err.case_id) || [];
+		const candidateMatches = indexByCandidateId.get(err.candidate_id) || [];
+		const byIdentity = caseMatches.length ? caseMatches : candidateMatches;
+		const index = err.case_index ?? (idxMatch ? Number(idxMatch[1]) : (byIdentity.length === 1 ? byIdentity[0] : -1));
+		const matched = items[index];
+		const targetIdx = matched && (!idxMatch || index === Number(idxMatch[1]))
+			&& (!err.case_id || matched.case_id === err.case_id)
+			&& (!candidateMatches.length || candidateMatches.includes(index)) ? index : -1;
 		const item = targetIdx >= 0 && targetIdx < items.length ? items[targetIdx] : null;
 		const point = item ? pointById.get(item.point_id) : null;
 		const defect = {
@@ -281,7 +288,8 @@ export function evaluateCaseQuality(cases = [], context = {}) {
 		const allDeferred = Boolean(item.needs_clarification)
 			|| hardDefects.some((d) => d.code === 'ALL_ASSERTIONS_DEFERRED');
 		const hasHumanReview = hardDefects.some((d) => d.disposition === 'human_review');
-		const hasClarify = allDeferred || hardDefects.some((d) => String(d.disposition || '').startsWith('clarify'));
+		const hasPending = Boolean(item.deferred_items?.length || item.expected_items?.some((entry) => entry.unresolved));
+		const hasClarify = allDeferred || hasPending || hardDefects.some((d) => String(d.disposition || '').startsWith('clarify'));
 		const blockingForExecution = hardDefects.filter((d) => d.disposition !== 'clarify_requirement' && d.code !== 'ALL_ASSERTIONS_DEFERRED');
 		const repairableDefects = hardDefects.filter((d) => d.disposition === 'repair');
 
@@ -307,7 +315,7 @@ export function evaluateCaseQuality(cases = [], context = {}) {
 		const nonDbcHard = hardDefects.filter((d) => !String(d.code || '').startsWith('DBC_'));
 		const strictGatePass = nonDbcHard.length === 0;
 		const structuralPass = blockingForExecution.length === 0 && !allDeferred && !hasHumanReview;
-		const approvalEligible = gate.ok && !allDeferred && !hasHumanReview && !systemDefects.length;
+		const approvalEligible = gate.ok && !hasPending && !allDeferred && !hasHumanReview && !systemDefects.length;
 		const validApproved = item.review_status === 'approved' && approvalEligible;
 		const executableReady = validApproved;
 

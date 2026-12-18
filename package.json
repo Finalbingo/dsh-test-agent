@@ -61,11 +61,13 @@
   "dependencies": {
     "adm-zip": "0.6.1",
     "fzstd": "0.1.1",
-    "kiwi-schema": "0.5.0"
+    "kiwi-schema": "0.5.0",
+    "pdfjs-dist": "5.6.205"
   },
   "bundleDependencies": [
     "adm-zip",
     "fzstd",
-    "kiwi-schema"
+    "kiwi-schema",
+    "pdfjs-dist"
   ]
 }

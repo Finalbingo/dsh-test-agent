@@ -1,3 +1,4 @@
+import { REVIEW_STAGES } from './agent-roles.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -6,7 +7,7 @@ const MAX_SNAPSHOTS = 5;
 const MAX_CHAT_MESSAGES = 80;
 
 export const COPILOT_TOOL_HELP = [
-	'可用工具（需要时只输出一行 JSON，不要加解释、不要加代码块围栏）：',
+	'可用工具（调用时每行输出一个完整 JSON 对象，整轮只输出指令，不加说明或代码块围栏）：',
 	'【只读查询与诊断 · L0 直接执行】',
 	'{"tool":"workbench.inspect","args":{}}  → 查看当前模块全流程状态、产物数量、审查统计与阻塞原因',
 	'{"tool":"project.summary","args":{}}  → 项目资料清单（PRD / 信号 / 设计文件）',
@@ -19,14 +20,14 @@ export const COPILOT_TOOL_HELP = [
 	'{"tool":"artifact.query","args":{"kind":"points|cases|facts|features|questions","query":"关键词","status":"approved|draft|待修改|待证据","code":"审查错误码","ids":["C-0001"],"limit":20}}  → 筛选查看模块产物',
 	'{"tool":"impact.analyze","args":{"path":"prd/xxx.pdf"}}  → 分析资料变更影响哪些事实、测试点与用例',
 	'',
-	'【资料准备与局部改写 · L1 自动执行并留快照（>3 条批量改写自动先请用户确认）】',
+	'【资料准备与局部改写 · 内容改动保留撤销快照，删除、审批和批量操作须确认】',
 	'{"tool":"materials.configure","args":{"paths":["prd/xxx.pdf","signals/xxx.xlsx"],"coverage_mode":"standard|exhaustive"}}  → 关联模块资料并更新覆盖模式',
 	'{"tool":"evidence.build_and_bind","args":{}}  → 构建当前模块证据索引并自动推荐信号/UI绑定',
 	'{"tool":"artifact.patch","args":{"kind":"points|cases","op":"add|update|delete","items":[{"id":"C-0001","patch":{"title":"...","precondition":"...","steps":["..."],"expected":"..."}}]}}  → 增删改指定测试点或用例',
 	'{"tool":"artifact.batch_status","args":{"kind":"points|cases|contracts","action":"approve|reject","scope":"green_only|green_and_p0_passed|feature_group|inherit_outline|all_pending|ids","ids":["T-0001"],"feature_id":"FTR_001","reviewer":"评审人署名"}}  → 按红黄绿分流池/功能组批量签收或驳回条目',
 	'{"tool":"review.batch_repair","args":{"case_ids":["C-0001"],"code":"PREPARE_NO_READBACK","limit":10}}  → 针对审查打回项自动生成修订并应用',
 	'{"tool":"questions.resolve","args":{"resolutions":[{"id":"Q-0001","answer":"答复内容"}]}}  → 批量回答待决问题',
-	'{"tool":"delivery.export","args":{"template":"standard|zentao|jira"}}  → 导出当前模块用例 Excel 并返回下载链接',
+	'{"tool":"delivery.export","args":{"template":"standard|execution|zentao|jira"}}  → 导出当前模块用例 Excel 并返回下载链接',
 	'{"tool":"copilot.undo","args":{}}  → 撤销助手在当前模块最近一次写入修改',
 	'',
 	'【流水线生成与端到端编排 · 增量 L1 / 覆盖或全量 L2 确认】',
@@ -68,12 +69,103 @@ export const COPILOT_TOOL_LABELS = {
 	'pipeline.pause': '安全暂停当前生成任务'
 };
 
-/**
- * 三级安全门禁：
- * - L0: 只读查询，直接放行
- * - L1: 局部可逆写入（<=3 条直接落盘配撤销），直接放行
- * - L2: 高消耗 / 覆盖重跑 / >3 条批量修改或删除 / 端到端 autopilot -> 必须弹「执行计划确认卡」
- */
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const hasText = (value) => typeof value === 'string' && value.trim() !== '';
+const validIds = (value) => Array.isArray(value) && value.every(hasText);
+const validKind = (kind) => ['points', 'cases'].includes(kind);
+
+function validPatch(patch) {
+	if (!isObject(patch)) return false;
+	return Object.entries(patch).every(([key, value]) => {
+		if (['review_status', '__proto__', 'constructor', 'prototype'].includes(key)) return false;
+		if (['steps', 'restore_steps', 'fact_refs'].includes(key)) return Array.isArray(value) && value.every((entry) => typeof entry === 'string');
+		if (['step_items', 'expected_items', 'prepare_items', 'restore_items', 'deferred_items'].includes(key)) return Array.isArray(value) && value.every(isObject);
+		if (key === 'signals') return Array.isArray(value);
+		if (['title', 'point_id', 'requirement', 'action', 'condition', 'precondition', 'transition_ref', 'type', 'priority'].includes(key)) return typeof value === 'string';
+		return true;
+	});
+}
+
+
+export function copilotPatchIds(args) {
+	return (Array.isArray(args.items) ? args.items : []).map((item) =>
+		typeof item === 'string' ? item : item.id || item[args.kind === 'points' ? 'point_id' : 'case_id']);
+}
+
+function validToolArgs(tool, args) {
+	for (const key of ['ids', 'point_ids', 'case_ids', 'paths']) {
+		if (args[key] !== undefined && !validIds(args[key])) return false;
+	}
+	for (const key of ['replace', 'auto_repair', 'include_review', 're_review']) {
+		if (args[key] !== undefined && typeof args[key] !== 'boolean') return false;
+	}
+	for (const key of ['limit', 'offset', 'repair_limit']) {
+		if (args[key] !== undefined && (!Number.isSafeInteger(args[key]) || args[key] < (key === 'offset' ? 0 : 1))) return false;
+	}
+	if (args.coverage_mode !== undefined && !['standard', 'exhaustive'].includes(args.coverage_mode)) return false;
+	switch (tool) {
+		case 'artifact.patch': {
+			const op = args.op ?? 'update';
+			if (!validKind(args.kind) || !['add', 'update', 'delete'].includes(op) || !Array.isArray(args.items) || !args.items.length) return false;
+			if (!args.items.every((item) => isObject(item) || (op === 'delete' && hasText(item)))) return false;
+			if (op !== 'add' && !copilotPatchIds(args).every(hasText)) return false;
+			if (op === 'delete') return true;
+			return args.items.every((item) => validPatch(item.patch ?? item));
+		}
+		case 'artifact.batch_status':
+			return ['points', 'cases', 'contracts'].includes(args.kind) && ['approve', 'reject'].includes(args.action)
+				&& (args.scope === undefined || ['green_only', 'green_and_p0_passed', 'feature_group', 'inherit_outline', 'all_pending', 'ids', 'selected'].includes(args.scope))
+				&& (!['ids', 'selected'].includes(args.scope) || args.ids?.length > 0)
+				&& (args.scope !== 'feature_group' || hasText(args.feature_id));
+		case 'questions.resolve':
+			return Array.isArray(args.resolutions) && args.resolutions.length > 0
+				&& args.resolutions.every((item) => isObject(item) && hasText(item.id) && hasText(item.answer));
+		case 'pipeline.generate': return ['facts', 'features', 'states', 'points', 'cases'].includes(args.kind);
+		case 'pipeline.review': return args.stage === undefined || Object.hasOwn(REVIEW_STAGES, args.stage);
+		case 'pipeline.steer': return hasText(args.note);
+		case 'materials.configure': return args.paths?.length > 0 || Boolean(args.coverage_mode);
+		case 'design.search':
+		case 'history.search': return hasText(args.query);
+		case 'design.node': return hasText(args.id);
+		case 'impact.analyze': return hasText(args.path);
+		case 'signal.lookup': return hasText(args.name) || hasText(args.query);
+		default: return true;
+	}
+}
+
+export function parseCopilotActions(text) {
+	const reply = text.trim();
+	if (!reply.startsWith('{') || !reply.endsWith('}')) return [];
+	let values;
+	try {
+		values = [JSON.parse(reply)];
+	} catch {
+		const lines = reply.split('\n').map((line) => line.trim()).filter(Boolean);
+		// 多条指令逐行编码，混有自然语言或围栏的整轮内容作为回复展示。
+		if (!lines.every((line) => line.startsWith('{') && line.endsWith('}'))) {
+			if (lines.length > 1) return [];
+			throw new Error('工具指令不是合法 JSON');
+		}
+		try {
+			values = lines.map((line) => JSON.parse(line));
+		} catch {
+			throw new Error('工具指令不是合法 JSON');
+		}
+	}
+	if (values.every((value) => !Object.hasOwn(value, 'tool') && !Object.hasOwn(value, 'gate'))) return [];
+	return values.map((value) => {
+		if (Object.hasOwn(value, 'gate') && Object.keys(value).length === 1 && isObject(value.gate)
+			&& hasText(value.gate.question) && (value.gate.options === undefined || validIds(value.gate.options))) return { gate: value.gate };
+		const args = value.args === undefined ? {} : value.args;
+		if (!hasText(value.tool) || !Object.hasOwn(COPILOT_TOOL_LABELS, value.tool)) throw new Error('未知工具或提问格式无效');
+		if (!Object.keys(value).every((key) => key === 'tool' || key === 'args') || !isObject(args) || !validToolArgs(value.tool, args)) {
+			throw new Error(`工具 ${value.tool} 的参数不合法`);
+		}
+		return { tool: value.tool, args };
+	});
+}
+
+/** 按目标、影响范围和审批状态确定是否需要用户确认。 */
 export function assessToolConfirmation(name, args = {}, context = {}) {
 	if (name === 'pipeline.autopilot') {
 		const mode = args.coverage_mode === 'exhaustive' ? '全覆盖模式' : '标准模式';
@@ -91,11 +183,11 @@ export function assessToolConfirmation(name, args = {}, context = {}) {
 		const replace = Boolean(args.replace);
 		const isSubset = Array.isArray(args.point_ids) && args.point_ids.length > 0;
 		const existingCount = Number(context.counts?.[kind] || 0);
-		if (replace && existingCount > 0 && !isSubset) {
+		if (replace) {
 			return {
 				level: 'L2',
 				title: `确认覆盖重跑 ${kind}`,
-				question: `当前模块已有 ${existingCount} 条 ${kind}，开启 replace=true 将覆盖重跑整个阶段（耗时与额度较高）。是否继续？`,
+				question: `当前模块已有 ${existingCount} 条 ${kind}，开启 replace=true 将覆盖重跑${isSubset ? '指定条目' : '整个阶段'}（耗时与额度较高）。是否继续？`,
 				options: ['确认覆盖重跑', '改为增量补跑（保留已有）', '取消'],
 				summary: `阶段：${kind} · 现有 ${existingCount} 条 · 覆盖模式`
 			};
@@ -105,11 +197,11 @@ export function assessToolConfirmation(name, args = {}, context = {}) {
 		const targetCount = Array.isArray(args.case_ids) && args.case_ids.length > 0
 			? args.case_ids.length
 			: Number(context.counts?.cases || 0);
-		if (targetCount > 60) {
+		if (targetCount > 60 || args.auto_repair) {
 			return {
 				level: 'L2',
 				title: '确认大批量独立审查',
-				question: `本次将对 ${targetCount} 条用例逐页调用质量审查 Agent，预计耗时数分钟并消耗较多额度。是否继续？`,
+				question: `本次将对 ${targetCount} 条用例调用质量审查 Agent${args.auto_repair ? '并自动写入返修结果' : ''}。是否继续？`,
 				options: ['确认审查全部', '仅审查前 20 条抽检', '取消'],
 				summary: `待审查用例：${targetCount} 条`
 			};
@@ -118,20 +210,32 @@ export function assessToolConfirmation(name, args = {}, context = {}) {
 	if (name === 'artifact.patch') {
 		const items = Array.isArray(args.items) ? args.items : [];
 		const op = String(args.op || 'update');
-		if (items.length > 3 || (op === 'delete' && items.length > 1)) {
-			const verb = op === 'delete' ? '删除' : op === 'add' ? '新增' : '批量修改';
+		if (op === 'delete' || items.length > 3 || !context.explicitTargets || context.touchesApproved) {
+			const verb = op === 'delete' ? '删除' : op === 'add' ? '新增' : '修改';
+			const ids = op === 'add' ? [] : copilotPatchIds(args).filter(Boolean);
+			const targets = ids.length ? ` · 编号：${ids.slice(0, 8).join('、')}${ids.length > 8 ? '等' : ''}` : '';
 			return {
 				level: 'L2',
 				title: `确认${verb} ${items.length} 条 ${args.kind || '条目'}`,
-				question: `本次将${verb} ${items.length} 条记录（超过 3 条阈值），操作前会自动保存撤销快照。是否确认应用？`,
+				question: `本次将${verb} ${items.length} 条记录${context.touchesApproved ? '，包含已审批条目' : ''}。操作前会自动保存撤销快照。是否确认应用？`,
 				options: ['确认应用', '取消'],
-				summary: `对象：${args.kind || 'cases'} · 操作：${verb} · 数量：${items.length} 条`
+				summary: `对象：${args.kind || 'cases'} · 操作：${verb} · 数量：${items.length} 条${targets}`
 			};
 		}
 	}
+	if (['artifact.batch_status', 'questions.resolve', 'materials.configure', 'evidence.build_and_bind', 'pipeline.pause', 'pipeline.steer', 'copilot.undo'].includes(name)) {
+		const label = COPILOT_TOOL_LABELS[name];
+		return {
+			level: 'L2',
+			title: `确认${label}`,
+			question: `是否对当前模块执行「${label}」？`,
+			options: ['确认执行', '取消'],
+			summary: label
+		};
+	}
 	if (name === 'review.batch_repair') {
-		const limit = Math.min(Number(args.limit) || (Array.isArray(args.case_ids) ? args.case_ids.length : 10), 50);
-		if (limit > 3) {
+		const limit = Math.min(args.limit || 5, 20, args.case_ids?.length || 20);
+		if (!args.case_ids?.length || Math.min(args.case_ids.length, limit) > 3 || !context.explicitTargets) {
 			return {
 				level: 'L2',
 				title: `确认批量修复打回用例（最多 ${limit} 条）`,

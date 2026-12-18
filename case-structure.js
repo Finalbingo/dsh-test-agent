@@ -1,6 +1,7 @@
 import { stepKey, stepDigest } from './steps.js';
 import { surfaces, termsPattern, hasCapability } from './scope.js';
 import { targetsSemanticallyEquivalent } from './numeric-audit.js';
+import { normalizeQuoteText } from './quote-match.js';
 
 /**
  * Structured cases: preparation, one action per step, and assertions that name
@@ -35,6 +36,75 @@ function allocateIds(items, prior, prefix) {
 	});
 }
 
+export function conditionRange(condition) {
+	const value = normalizeQuoteText(condition);
+	const unit = '(%|[a-z]+(?:/[a-z]+)?)?';
+	const match = new RegExp(`^([^<>=≤≥;,]+?)(<=|>=|[<>=≤≥])([+-]?\\d+(?:\\.\\d+)?)${unit}$`).exec(value);
+	if (!match) return { key: value };
+	const [, subject, operator, raw, measure = ''] = match;
+	const limit = Number(raw);
+	const min = /^[>≥=]/.test(operator) ? limit : -Infinity;
+	const max = /^[<≤=]/.test(operator) ? limit : Infinity;
+	const inclusive = /[=≤≥]/.test(operator);
+	return { key: `区间/${subject}/${measure}`, min, max,
+		minIncluded: min !== -Infinity && inclusive, maxIncluded: max !== Infinity && inclusive };
+}
+
+export function conditionsOverlap(a, b) {
+	if (!a || !b) return true;
+	if (a.min === undefined || b.min === undefined) return a.min === undefined && b.min === undefined && a.key === b.key;
+	if (a.key !== b.key) return false;
+	const start = Math.max(a.min, b.min), end = Math.min(a.max, b.max);
+	if (start < end) return true;
+	return start === end && [a, b].every((range) =>
+		(start !== range.min || range.minIncluded) && (end !== range.max || range.maxIncluded));
+}
+
+export function conflictTarget(value) {
+	const target = normalizeQuoteText(value).replace(/[。.!！]$/, '');
+	const scalar = /^([+-]?\d+(?:\.\d+)?)\s*(%|[a-z]+(?:\/[a-z]+)?)?$/i.exec(target);
+	if (scalar) return { family: `数值/${scalar[2] || ''}`, value: Number(scalar[1]) };
+	const pair = [['开启', '关闭'], ['启用', '禁用'], ['通过', '拒绝'], ['true', 'false'], ['on', 'off'], ['显示', '隐藏']];
+	const binary = pair.findIndex(([a, b]) => target === a || target === b);
+	if (binary >= 0) return { family: `二元/${binary}`, value: target };
+	const negative = /^(?:不再|不会|不应|不得|禁止|不)(.+)$/.exec(target);
+	return { family: `极性/${negative?.[1] || target}`, value: !negative };
+}
+
+/** 同一观察槽（对象/信号/方向/协议类型/作用域/观察窗）上的互斥目标判定。 */
+export function obligationConflictPairs(entries = []) {
+	const pairs = [];
+	const rows = entries.filter((entry) => entry && !entry.unresolved && !entry.blocking && entry.object && entry.target);
+	const conditionOf = (entry) => String(entry.condition || '');
+	const triggerOf = (entry) => String(entry.trigger || entry.trigger_ref || '');
+	for (let i = 0; i < rows.length; i += 1) {
+		for (let j = i + 1; j < rows.length; j += 1) {
+			const a = rows[i], b = rows[j];
+			const ta = conflictTarget(a.target), tb = conflictTarget(b.target);
+			if (ta.value === tb.value) continue;
+			const slotKey = (entry, target) => [entry.object, entry.kind, entry.signal || '', entry.direction || '',
+				entry.scope || '', entry.variant_id || '', triggerOf(entry), entry.since || '', Number(entry.delay_s) || 0, Number(entry.frames) || 0]
+				.map((v) => normalizeQuoteText(v)).concat(target.family);
+			const ka = JSON.stringify(slotKey(a, ta)), kb = JSON.stringify(slotKey(b, tb));
+			if (ka !== kb) continue;
+			const ca = conditionRange(conditionOf(a)), cb = conditionRange(conditionOf(b));
+			const overlap = conditionsOverlap(ca, cb);
+			pairs.push({
+				a: a.id || a.assertion_ref || a.object,
+				b: b.id || b.assertion_ref || b.object,
+				object: a.object,
+				target_a: a.target,
+				target_b: b.target,
+				condition_a: conditionOf(a),
+				condition_b: conditionOf(b),
+				splittable: !overlap && Boolean(conditionOf(a) || conditionOf(b)),
+				overlap
+			});
+		}
+	}
+	return pairs;
+}
+
 /**
  * @param raw model output for one case. Steps may be {key,text} or plain strings;
  *        assertions may reference step keys (`trigger`/`observe`) or stable ids.
@@ -43,9 +113,11 @@ function allocateIds(items, prior, prefix) {
 export function buildStructuredCase(raw, point, prior = null) {
 	const rawSteps = Array.isArray(raw?.steps) ? raw.steps : [];
 	const clean = (value) => stepKey(value);
-	const stepInputs = rawSteps.map((step, index) => typeof step === 'string'
-		? { key: `step${index + 1}`, text: clean(step), role: 'action' }
-		: { key: text(step.key) || `step${index + 1}`, text: clean(step.text), role: text(step.role) || 'action' });
+	const stepInputs = rawSteps.map((step, index) => {
+		if (typeof step === 'string') return { key: `step${index + 1}`, text: clean(step), role: 'action' };
+		const loc = stepLocationFields(step);
+		return { key: text(step.key) || `step${index + 1}`, text: clean(step.text), role: text(step.role) || 'action', ...loc };
+	});
 	const stepItems = allocateIds(stepInputs.filter((step) => step.text), prior?.step_items, 's-');
 	const byKey = new Map(stepItems.map((step) => [step.key, step]));
 	const byId = new Map(stepItems.map((step) => [step.id, step]));
@@ -70,6 +142,10 @@ export function buildStructuredCase(raw, point, prior = null) {
 		const inferredSince = (!origin && (Number(entry.delay_s) || 0) > 0 && !text(entry.since))
 			? (/(?:自|从)([^\n，,。；;]{2,14}?)(?:起|后)/.exec(`${entry.target || ''} ${point?.expected || ''} ${point?.action || ''}`)?.[1]?.trim() || '状态改变')
 			: '';
+		const unresolvedText = text(entry.unresolved) || text(origin?.unresolved) || text(entry.gap);
+		const rawDelay = Number(entry.delay_s) || 0;
+		const rawSince = text(origin?.since) || text(entry.since) || inferredSince;
+		const timingUnproven = rawDelay > 0 && !rawSince;
 		return {
 			key: text(entry.key) || `e${index + 1}`,
 			assertion_ref: text(entry.assertion_ref) || origin?.id || '',
@@ -81,13 +157,20 @@ export function buildStructuredCase(raw, point, prior = null) {
 			observe_key: observe?.key || text(entry.observe ?? entry.step_id),
 			evidence_ref: evidenceFor(entry, origin),
 			frames: Number(entry.frames) || 0,
-			since: text(origin?.since) || text(entry.since) || inferredSince,
-			delay_s: Number(entry.delay_s) || 0,
+			since: rawSince,
+			delay_s: rawDelay,
 			signal: text(entry.signal),
-			gap: text(entry.unresolved)
+			condition: text(entry.condition) || text(origin?.condition) || text(point?.condition) || '',
+			scope: text(entry.scope) || text(origin?.scope) || text(point?.scope) || '',
+			variant_id: text(entry.variant_id) || text(origin?.variant_id) || '',
+			gap: unresolvedText,
+			blocking: Boolean(entry.blocking || origin?.blocking),
+			timingUnproven
 		};
 	});
-	const expectedItems = allocateIds(expectedInputs.filter((entry) => entry.text), prior?.expected_items, 'e-').map((entry) => {
+	const unresolvedExpected = expectedInputs.filter((entry) => entry.gap || entry.blocking);
+	const executableExpected = expectedInputs.filter((entry) => !(entry.gap || entry.blocking));
+	const expectedItems = allocateIds(executableExpected.filter((entry) => entry.text), prior?.expected_items, 'e-').map((entry) => {
 		const observe = byKey.get(entry.observe_key);
 		const trigger = byKey.get(entry.trigger_key);
 		const readOnly = entry.kind === 'state_observation' || entry.kind === 'static';
@@ -97,7 +180,12 @@ export function buildStructuredCase(raw, point, prior = null) {
 			id: entry.id, assertion_ref: entry.assertion_ref, text: entry.text, object: entry.object, target: entry.target, kind: entry.kind,
 			trigger_step_id: trigger?.id || '', trigger_step_index: trigger ? stepItems.indexOf(trigger) + 1 : 0,
 			step_id: observe?.id || '', step_index: observe ? stepItems.indexOf(observe) + 1 : 0,
-			evidence_ref: entry.evidence_ref, frames: entry.frames, since: entry.since, delay_s: entry.delay_s, signal: entry.signal,
+			evidence_ref: entry.evidence_ref, frames: entry.frames,
+			since: entry.timingUnproven ? '' : entry.since, delay_s: entry.timingUnproven ? 0 : entry.delay_s, signal: entry.signal,
+			...(entry.condition ? { condition: entry.condition } : {}),
+			...(entry.scope ? { scope: entry.scope } : {}),
+			...(entry.variant_id ? { variant_id: entry.variant_id } : {}),
+			...(entry.timingUnproven ? { timing_gap: true } : {}),
 			unresolved: [entry.gap, anchorGap].filter(Boolean).join('；')
 		};
 	}).map(withSourceGaps);
@@ -141,14 +229,27 @@ export function buildStructuredCase(raw, point, prior = null) {
 	}
 
 	const item = {
-		step_items: stepItems.map((step, index) => ({ id: step.id, key: step.key, text: step.text, index: index + 1, role: step.role, anchor: `S${String(index + 1).padStart(2, '0')}` })),
+		step_items: stepItems.map((step, index) => ({ id: step.id, key: step.key, text: step.text, index: index + 1, role: step.role, anchor: `S${String(index + 1).padStart(2, '0')}`, ...stepLocationFields(step) })),
 		expected_items: expectedItems,
 		prepare_items: prepareItems,
 		restore_items: restoreItems,
 		// 阻断缺口项：保留原文与理由，但不冒充可执行判据，也不占观察步骤。
-		deferred_items: allocateIds(list(raw?.deferred_items).map((entry, index) => {
+		deferred_items: allocateIds([
+			...list(raw?.deferred_items).map((entry) => {
+				const origin = findAssertion(entry);
+				return { entry, origin, isolated: false };
+			}),
+			...unresolvedExpected.map((entry) => {
+				const origin = findAssertion(entry);
+				return { entry: { ...entry, unresolved: entry.gap || origin?.unresolved || '原文未给出可判定条件' }, origin, isolated: true };
+			}),
+			...expectedItems.filter((entry) => entry.timing_gap).map((entry) => ({
+				entry: { assertion_ref: '', auxiliary: true, object: entry.object, target: entry.target, kind: entry.kind,
+					evidence_ref: entry.evidence_ref, unresolved: `时限 ${entry.since || ''} 起点缺失，计时待裁决` },
+				origin: null, isolated: true, timing: true
+			}))
+		].map(({ entry, origin, isolated }, index) => {
 			const assertionRef = text(entry.assertion_ref);
-			const origin = findAssertion(entry);
 			return {
 				key: text(entry.key) || `d${index + 1}`,
 				assertion_ref: assertionRef || origin?.id || '',
@@ -158,7 +259,9 @@ export function buildStructuredCase(raw, point, prior = null) {
 				frames: Number(entry.frames) || origin?.frames || 0,
 				since: origin ? text(origin.since) : text(entry.since),
 				delay_s: Number(entry.delay_s) || origin?.delay_s || 0,
-				unresolved: text(entry.unresolved) || origin?.unresolved || '原文未给出可判定的观察对象或门限'
+				unresolved: text(entry.unresolved) || origin?.unresolved || '原文未给出可判定的观察对象或门限',
+				...(entry.auxiliary ? { auxiliary: true } : {}),
+				...(isolated ? { isolated_from_expected: true } : {})
 			};
 		}).filter((entry) => entry.object), prior?.deferred_items, 'd-')
 	};
@@ -175,12 +278,12 @@ export function renderLegacyFields(item, raw = {}, point = null) {
 		stepPositions.set(step.id, step.index);
 		return `${step.anchor}. ${step.text}`;
 	});
-	item.expected = (item.expected_items || []).map((entry) => {
+	for (const entry of item.expected_items || []) {
 		entry.step_index = stepPositions.get(entry.step_id) || 0;
 		entry.trigger_step_index = stepPositions.get(entry.trigger_step_id) || 0;
-		const anchor = entry.step_index ? `S${String(entry.step_index).padStart(2, '0')}` : 'S00';
-		return `${anchor}-1. ${entry.text}`;
-	}).join('\n');
+	}
+	item.expected = '';
+	item.expected = renderAuthoritativeExpected(item);
 	if (!item.expected && item.needs_clarification && item.deferred_items?.length) {
 		item.expected = `待确认（原文未明确具体表现）：${item.deferred_items.map((entry) => entry.unresolved).join('；')}`;
 	}
@@ -227,11 +330,15 @@ export function renderAuthoritativeAssertionBody(entry) {
 }
 
 /** 确定性渲染结构化用例的权威预期文本（仅对含 expected_items 的结构化用例生效，同步骤动态递增序号）。 */
+export function pendingAssertions(item) {
+	return [...(item?.deferred_items || []), ...(item?.expected_items || []).filter((entry) => entry.unresolved)];
+}
+
 export function renderAuthoritativeExpected(item) {
 	if (!Array.isArray(item?.expected_items) || !item.expected_items.length) return String(item?.expected || '');
 	const stepPositions = new Map((item.step_items || []).map((s, idx) => [s.id, idx + 1]));
 	const perStepCounter = new Map();
-	return item.expected_items.map((entry) => {
+	return item.expected_items.filter((entry) => !entry.unresolved).map((entry) => {
 		const idx = entry.step_index || stepPositions.get(entry.step_id) || 0;
 		const anchor = idx ? `S${String(idx).padStart(2, '0')}` : 'S00';
 		const seq = (perStepCounter.get(anchor) || 0) + 1;
@@ -301,12 +408,17 @@ export function auditStructuredDisplayDrift(item, options = {}) {
 			}
 		}
 		if (text(item?.expected)) {
-			const rawLines = String(item.expected).split(/\r?\n/).map((l) => l.replace(/^S\d+(?:[-.]\d+)*\.?\s*/i, '').replace(/^\d+[.、)]\s*/, '').trim()).filter(Boolean);
-			if (rawLines.length < activeItems.length) {
+			const lines = String(item.expected).split(/\r?\n/).map((l) => l.replace(/^S\d+(?:[-.]\d+)*\.?\s*/i, '').replace(/^\d+[.、)]\s*/, '').trim()).filter(Boolean);
+			// 旧版会同时展示未决判据，只有原位置及内容都吻合才剔除对应行。
+			const legacyAligned = lines.length === expItems.length && lines.length > activeItems.length
+				&& expItems.every((entry, index) => !entry.unresolved ||
+					[entry.text, renderAuthoritativeAssertionBody(entry)].some((value) => normDisplayTxt(value) === normDisplayTxt(lines[index])));
+			const rawLines = legacyAligned ? lines.filter((_, index) => !expItems[index].unresolved) : lines;
+			if (rawLines.length !== activeItems.length && !(activeItems.length === 0 && /^待确认/.test(item.expected))) {
 				findings.push({
 					code: 'DISPLAY_DRIFT_EXPECTED',
 					at: 'expected',
-					message: `预期展示文本仅有 ${rawLines.length} 条，少于结构化判据 ${activeItems.length} 条`
+					message: `预期展示文本有 ${rawLines.length} 条，与可执行判据 ${activeItems.length} 条不一致`
 				});
 			} else {
 				const usedIndices = new Set();
@@ -467,6 +579,112 @@ const PAGE_TRANSITION_RE = /(?:进入|打开|跳转|切换至|切换到|返回|�
 const DANGLING_REF_RE = /(?:该按钮|此按钮|该开关|此开关|该选项|此选项|该控件|此控件|对应按钮|对应选项|上述按钮|上述选项|点击该|点击此|操作该|操作此)/;
 const DEVICE_SWITCH_RE = /(?:手机端|移动端|对端设备|外部设备|车机端|本机)/;
 
+const LOCATION_FIELD_TYPES = { location: 'page', surface: 'surface', channel: 'channel', tool: 'tool' };
+const FORGED_LOCATION_RE = /^(?:位置|地点|地方|这里|那里|此处|该处|本处|原处|某处|多处|各处|对应处|上述处|当前处|当前页|对应页|本页|该页|此页|上一页|下一页|原页|未知|待定|无|none|null|undefined|n\/a|na|随便|任意|某|xxx)$/i;
+
+function stepLocationFields(step) {
+	if (!step || typeof step !== 'object') return {};
+	const out = {};
+	for (const field of Object.keys(LOCATION_FIELD_TYPES)) {
+		if (step[field] === undefined) continue;
+		// 保留原始类型用于校验，不用布尔/对象等非字符串冒充定位来源。
+		out[field] = step[field];
+	}
+	for (const field of ['location_type', 'location_ref', 'location_evidence_ref', 'source_ref']) {
+		if (step[field] !== undefined && step[field] !== null && step[field] !== '') out[field] = step[field];
+	}
+	return out;
+}
+
+function locationValueValid(value) {
+	if (typeof value !== 'string') return false;
+	const trimmed = value.trim();
+	if (!trimmed || trimmed.length > 80 || /[\r\n\t\0]/.test(trimmed)) return false;
+	if (FORGED_LOCATION_RE.test(trimmed) || VAGUE_PAGE_RE.test(trimmed) || VAGUE_PLACE_PHRASE_RE.test(trimmed)) return false;
+	// 仅由泛化地点词组成（如“页面”“设备”“工具”）不构成定位。
+	if (GENERIC_PLACE.some((word) => trimmed === word) || /^[【】\[\]（）()\s、，,。;；:：\-_/]+$/.test(trimmed)) return false;
+	return true;
+}
+
+function locationMentionedIn(value, body) {
+	const hay = String(body || '').toLowerCase();
+	const needle = String(value || '').trim().toLowerCase();
+	if (!needle) return false;
+	if (hay.includes(needle)) return true;
+	// 允许中英文简称：至少连续 2 个汉字/字母数字片段命中，排除只命中泛化词。
+	const chunks = needle.match(/[\u4e00-\u9fff]{2,}|[a-z0-9]{3,}/g) || [];
+	return chunks.length > 0 && chunks.some((chunk) => !GENERIC_PLACE.some((word) => chunk === String(word).toLowerCase()) && hay.includes(chunk));
+}
+
+/**
+ * 规范化步骤的结构化位置字段。无字段返回 null；有字段但非字符串/空泛/无来源/与正文冲突返回 {invalid, reason}。
+ * 空串/纯空白视为未提供，绝不当成通行证。
+ */
+export function normalizeStepLocation(step, { body = '', allowedRefs = [] } = {}) {
+	const fields = stepLocationFields(step);
+	const keys = Object.keys(fields).filter((key) => LOCATION_FIELD_TYPES[key]);
+	if (!keys.length) return null;
+	const nonEmpty = [];
+	for (const key of keys) {
+		const value = fields[key];
+		if (typeof value === 'string' && value.trim() === '') continue;
+		if (value === null || value === undefined) continue;
+		if (!locationValueValid(value)) return { invalid: true, reason: `结构化位置字段 ${key} 为空泛、伪造或非法类型`, field: key };
+		if (fields.location_type && typeof fields.location_type === 'string' && fields.location_type.trim() && LOCATION_FIELD_TYPES[key] !== fields.location_type.trim() && key === keys[0]) {
+			// location_type 仅作说明，不信任其覆盖字段类型；不因此阻断正文匹配的合法位置。
+		}
+		nonEmpty.push({ key, value: value.trim(), type: LOCATION_FIELD_TYPES[key] });
+	}
+	if (!nonEmpty.length) return null;
+	const primary = nonEmpty[0];
+	const textBody = String(body || step.text || '').trim();
+	const ref = text(fields.location_ref || fields.location_evidence_ref || fields.source_ref || step?.evidence_ref);
+	const mentioned = nonEmpty.some((entry) => locationMentionedIn(entry.value, textBody));
+	let refAllowed = false;
+	if (ref) {
+		const refs = [...new Set((allowedRefs || []).map(text).filter(Boolean))];
+		refAllowed = refs.length > 0 && refs.some((allowed) => allowed.includes(ref) || ref.includes(allowed));
+	}
+	if (ref && !refAllowed) {
+		return { invalid: true, reason: `结构化位置「${primary.value}」的来源引用「${ref}」不在当前允许锚点内`, field: primary.key };
+	}
+	if (!mentioned && !refAllowed) {
+		return { invalid: true, reason: `结构化位置「${primary.value}」既未在步骤正文出现，也没有可核验的来源引用`, field: primary.key };
+	}
+	// 文本与结构冲突：正文已写出另一处明确地点，或跨设备指向不一致。
+	const bodyHasPlace = stepPlace().test(textBody) || hasNamedPage(textBody) || hasNamedPlacePhrase(textBody);
+	if (bodyHasPlace && !mentioned) {
+		return { invalid: true, reason: `结构化位置「${primary.value}」与步骤正文写明的执行位置冲突`, field: primary.key };
+	}
+	const DEVICE_TOKEN = /手机端|移动端|对端设备|外部设备|车机端|本机/g;
+	const bodyDevices = textBody.match(DEVICE_TOKEN) || [];
+	const locDevices = primary.value.match(DEVICE_TOKEN) || [];
+	if (locDevices.length && bodyDevices.length && !locDevices.some((d) => bodyDevices.includes(d))) {
+		return { invalid: true, reason: `结构化位置「${primary.value}」与正文设备不一致`, field: primary.key };
+	}
+	return {
+		valid: true,
+		value: primary.value,
+		values: nonEmpty.map((entry) => entry.value),
+		type: primary.type,
+		ref,
+		fields: Object.fromEntries(nonEmpty.map((entry) => [entry.key, entry.value])),
+		mentioned
+	};
+}
+
+function allowedRefsForItem(item) {
+	const refs = [];
+	const collect = (value) => {
+		if (typeof value === 'string' && value.trim()) refs.push(value.trim());
+	};
+	collect(item?.source_reference);
+	for (const entry of item?.expected_items || []) collect(entry?.evidence_ref);
+	for (const entry of item?.deferred_items || []) collect(entry?.evidence_ref);
+	for (const entry of item?.prepare_items || []) collect(entry?.read_back);
+	return refs;
+}
+
 /**
  * 评估单步的执行/观察地点语义（B1-Q06）：
  * 返回三档结论：clear（明确具备定位条件）| ambiguous（存在疑义需人工复核）| missing（确实缺少必要定位信息）。
@@ -475,9 +693,13 @@ const DEVICE_SWITCH_RE = /(?:手机端|移动端|对端设备|外部设备|车�
 export function evaluateStepLocation(step, index, steps = [], item = null, cachedPlaceRe = null) {
 	const body = String(step?.text || '').trim();
 	if (!body) return { status: 'clear', reason: '空步骤跳过' };
-	// 1. 显式结构化定位字段
-	if (step?.location || step?.surface || step?.channel || step?.tool) {
-		return { status: 'clear', reason: '结构化位置字段明确' };
+	// 1. 显式结构化定位字段：必须有合法类型/值、可核验来源且与正文无冲突；空串视为未提供，伪造值 fail-closed。
+	const structured = normalizeStepLocation(step, { body, allowedRefs: allowedRefsForItem(item) });
+	if (structured?.invalid) {
+		return { status: 'ambiguous', reason: `${structured.reason}，需人工复核` };
+	}
+	if (structured?.valid) {
+		return { status: 'clear', reason: `结构化位置字段明确：${structured.value}` };
 	}
 	const placeRe = cachedPlaceRe || stepPlace();
 	const hasPlace = (s) => placeRe.test(s) || hasNamedPage(s) || hasNamedPlacePhrase(s);
@@ -512,7 +734,8 @@ export function evaluateStepLocation(step, index, steps = [], item = null, cache
 			transitionCrossed = true;
 			break;
 		}
-		if (prev?.location || prev?.surface || prev?.channel || prev?.tool || hasPlace(prevBody)) {
+		const prevStructured = normalizeStepLocation(prev, { body: prevBody, allowedRefs: allowedRefsForItem(item) });
+		if (prevStructured?.valid || hasPlace(prevBody)) {
 			// 若前序这一步本身发生了页面跳转，而当前步没有新地点，则存在切换歧义
 			if (PAGE_TRANSITION_RE.test(prevBody)) {
 				transitionCrossed = true;

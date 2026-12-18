@@ -27,7 +27,7 @@ assert.ok(!conflicts.some((item) => item.target.includes('Gamma')), '正文里�
 assert.equal(conflicts.find((item) => item.type === 'section_absent')?.section, '5.3');
 
 const text = revisionAuditText(conflicts);
-assert.ok(text.includes('待确认') && text.includes('不再出现'), '冲突清单要把处置口径一起交给模型');
+assert.ok(text.includes('需要明确适用版本') && text.includes('只有现行依据明确要求移除'), '修订冲突要裁决，负向预期仍要有现行依据');
 assert.equal(revisionAuditText([]), '', '没有冲突就不要往证据里塞说明');
 
 console.log('revision-audit ok');

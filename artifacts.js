@@ -13,9 +13,10 @@ import { buildWorkbook, buildXlsx } from './xlsx.js';
 import { caseFigurePath, renderVisual } from './case-visuals.js';
 import { compose } from './skills.js';
 import { stepDigest, stepKey } from './steps.js';
-import { buildStructuredCase, validateAnchors, withSourceGaps, renderLegacyFields, auditStructuredDisplayDrift, renderAuthoritativeExpected, renderAuthoritativeSteps, renderAuthoritativeRestore } from './case-structure.js';
+import { buildStructuredCase, validateAnchors, withSourceGaps, renderLegacyFields, auditStructuredDisplayDrift, renderAuthoritativeExpected, renderAuthoritativeSteps, renderAuthoritativeRestore, pendingAssertions, obligationConflictPairs } from './case-structure.js';
 import { auditCaseNumerics, targetsSemanticallyEquivalent } from './numeric-audit.js';
 import { formatSemanticDesignEvidence, stripDesignComponentPrefix, evidenceItems } from './evidence.js';
+import { matchQuoteFragments } from './quote-match.js';
 
 const KINDS = ['facts', 'points', 'cases'];
 
@@ -67,6 +68,7 @@ export async function archive(dataRoot, projectId, kind) {
 	const dir = path.join(artifactsDir(dataRoot, projectId), 'revisions');
 	await fs.mkdir(dir, { recursive: true });
 	const file = path.join(artifactsDir(dataRoot, projectId), `${kind}.json`);
+	let archived = false;
 	try {
 		const text = await fs.readFile(file, 'utf8');
 		const stamp = new Date().toISOString().replace(/[:.]/g, '-');
@@ -75,16 +77,17 @@ export async function archive(dataRoot, projectId, kind) {
 		for (const stale of entries.slice(0, Math.max(0, entries.length - 20))) {
 			await fs.unlink(path.join(dir, stale)).catch(() => {});
 		}
-		// 归档/重建时清理已失效的提交槽，避免旧槽阻碍重新初始化
-		const baseDir = artifactsDir(dataRoot, projectId);
-		const slots = (await fs.readdir(baseDir).catch(() => [])).filter((name) => name.startsWith(`.${kind}.v`) && name.endsWith('.commit'));
-		for (const slot of slots) {
-			await fs.unlink(path.join(baseDir, slot)).catch(() => {});
-		}
-		return true;
+		archived = true;
 	} catch {
-		return false;
+		archived = false;
 	}
+	// 即使旧工件不存在或归档失败也要清理失效提交槽，避免重建时被旧槽拦截
+	const baseDir = artifactsDir(dataRoot, projectId);
+	const slots = (await fs.readdir(baseDir).catch(() => [])).filter((name) => name.startsWith(`.${kind}.v`) && name.endsWith('.commit'));
+	for (const slot of slots) {
+		await fs.unlink(path.join(baseDir, slot)).catch(() => {});
+	}
+	return archived;
 }
 
 /** Stable digest over the content that matters, used to detect stale references. */
@@ -310,7 +313,12 @@ export const FACT_TYPES = ['feature', 'state', 'control', 'signal', 'rule', 'cri
 /** Task half of the prompt: payload + three-source context + output schema (rules come from the skill). */
 export function factTask(items, projectName, history = [], context = null) {
 	const normalizedItems = (items || []).map((item) => formatSemanticDesignEvidence(item, context?.designMeta || {}));
-	const block = normalizedItems.map((item) => `[${item.id}]（${item.source} · ${item.location}）\n${item.text}`).join('\n\n---\n\n');
+	const block = normalizedItems.map((item) => {
+		const content = item.fragments?.length
+			? item.fragments.map((fragment) => `[片段 ${fragment.id}] ${fragment.text}`).join('\n')
+			: item.text;
+		return `[${item.id}]（${item.source} · ${item.location}）\n${content}`;
+	}).join('\n\n---\n\n');
 	const historyBlock = history.length === 0 ? '' : [
 		'历史参照（旧项目对同类功能的定义，只用于理解术语与边界，严禁写入 evidence_refs 或直接照抄）：',
 		...history.map((item) => `- [${item.id}] ${item.statement}`),
@@ -331,7 +339,8 @@ export function factTask(items, projectName, history = [], context = null) {
 		`当前项目：${projectName}。下面是要处理的证据片段，每条都有编号。`,
 		historyBlock,
 		refBlock,
-		`输出 JSON：{"facts":[{"type":"${FACT_TYPES.join('|')}","statement":"…","evidence_refs":["E-0001"]}]}` ,
+		`输出 JSON：{"facts":[{"type":"${FACT_TYPES.join('|')}","statement":"…","evidence_refs":["E-0001"],"source_quotes":[{"evidence_id":"E-0001","fragment_id":"片段标记中的编号","quote":"支持本条事实的逐字现行正文"}]}]}`,
+		'有片段标记的事实逐条提供 source_quotes，逐字引用且不含片段标记。条件与结果分行时分别引用两者，不能只引标题。一句原文被换行拆到多个相邻片段时引用整句，fragment_id 填起始片段编号；引用多个条件、单位或表头分开时再分别填写。相同结果多次出现时按紧邻当前条件的片段编号逐条引用。没有片段标记时仍保留证据编号。术语中的明确支持约束可作为独立事实。',
 		'',
 		block
 	].filter(Boolean).join('\n');
@@ -405,6 +414,28 @@ export function caseVariant(item) {
 	return item.point_id && role !== 'primary' ? `${item.point_id}/${role}` : item.point_id || item.case_id;
 }
 
+/** 本轮应产变体集合：复用测试点声明、变体 id 及判据级 variant_id；未声明时按单 primary 处理。 */
+export function expectedPointVariants(point) {
+	const pid = String(point?.point_id || '').trim();
+	if (!pid) return [];
+	const declared = [];
+	if (Array.isArray(point?.variants) && point.variants.length) {
+		for (const v of point.variants) {
+			const id = String(v && typeof v === 'object' ? (v.variant_id || v.case_role || '') : (v ?? '')).trim();
+			if (id) declared.push(id);
+		}
+	} else if (point?.variant_id) {
+		declared.push(String(point.variant_id).trim());
+	}
+	for (const entry of point?.expected_items || []) {
+		const id = String(entry?.variant_id || '').trim();
+		if (id) declared.push(id);
+	}
+	const ids = [...new Set(declared.filter(Boolean))];
+	if (!ids.length) return [{ point_id: pid, variant_id: '', key: pid }];
+	return ids.map((variant_id) => ({ point_id: pid, variant_id, key: `${pid}::${variant_id}` }));
+}
+
 export function casePrompt(points, projectName, hints = {}) {
 	const surface = defaultSurface();
 	const block = points.map((point) => {
@@ -460,11 +491,13 @@ export function casePrompt(points, projectName, hints = {}) {
 		return [
 			`[${point.point_id}] ${point.requirement}`,
 			source.quote ? `冻结原文（${source.location || ''}）：${source.quote}` : '',
+			source.evidence_id ? `当前允许的位置来源锚点：${source.evidence_id}${source.location ? `（${source.location}）` : ''}；结构化位置字段只能引用本条锚点或正文已写明的位置，禁止臆造页面/设备。` : '',
 			`初态（条件，不是步骤）：${point.condition}`,
 			point.branch_status === 'needs_decision' || point.open_question ? `未决字段：${point.open_question || point.rule_reason}——该项保留缺口，不得写成确定判据` : '',
 			`触发：${hint.variant?.action || point.action}`,
 			checklist ? `必须逐项覆盖的判据清单：\n${checklist}` : `预期：${point.expected}`,
 			`优先级：${point.priority}`,
+			hint.expectedRoles?.length ? `本轮必须逐条生成以下用例角色，每条 case_role 原样填写：${hint.expectedRoles.join('、')}（只输出这些角色，禁止改写或遗漏）` : '',
 			hint.retryRoles?.length ? `只重做以下用例角色，逐条原样填写 case_role：${hint.retryRoles.join('、')}` : '',
 			hint.retryPaths?.length ? '各角色对应的原始触发保持一致：' + JSON.stringify(hint.retryPaths) : '',
 			hint.variant ? `只展开已选触发路径，case_role 原样填写 ${hint.variant.case_role}。其余原文路径留给独立用例。` : '',
@@ -481,7 +514,7 @@ export function casePrompt(points, projectName, hints = {}) {
 		`当前项目：${projectName}；默认界面入口：${surface}。请按上方 Skill 规范，每条测试点生成一条用例（输出完整结构化字段）。`,
 		'输出 JSON：{"cases":[{"point_id":"T-0001","case_role":"按指定角色填写，常规用 primary","title":"…","type":"功能|可靠性|健壮性|性能","priority":"P0","precondition":"…",'
 		+ '"prepare_items":[{"key":"p1","text":"…","object":"…","target":"…","establish":"如何建立","read_back":"从哪里读回哪个独立反馈信号及取值，并与哪个 UI 状态核对","on_failure":"…"}],'
-		+ '"steps":[{"key":"click","role":"action","text":"…"},{"key":"read","role":"observe","text":"…"}],'
+		+ '"steps":[{"key":"click","role":"action","text":"…","location":"可选：与正文一致的具体页面/窗口/接口/设备，无明确依据则省略","location_type":"page|surface|channel|tool","location_ref":"可选：取自本条来源锚点"},{"key":"read","role":"observe","text":"…"}],'
 		+ '"expected_items":[{"key":"e1","assertion_ref":"判据清单里方括号内的 ID，原样照抄","trigger":"click","observe":"read","object":"…","target":"…","kind":"沿用清单 kind，如 ui_immediate、can_request、can_feedback、ui_feedback、ui_feedback_30s 或 state_observation","evidence_ref":"本版原文引用","frames":0,"since":"","delay_s":0,"unresolved":""}],'
 		+ '"restore_items":[{"key":"r1","text":"…","baseline":"…","read_back":"…","on_failure":"…"}],'
 		+ '"deferred_items":[{"assertion_ref":"清单判据 ID","object":"…","target":"…","kind":"…","evidence_ref":"本版原文引用","frames":0,"since":"","delay_s":0,"unresolved":"为什么现在判不了"}],'
@@ -512,6 +545,7 @@ export function mergeFacts(existing, raw, evidenceIds, options = {}) {
 		.toLowerCase();
 	const seen = new Set(existing.map((fact) => key(fact.statement)));
 	const designEvidenceIds = options?.designEvidenceIds instanceof Set ? options.designEvidenceIds : null;
+	const evidenceById = options.evidenceById;
 	const added = [];
 	for (const item of list(raw?.facts)) {
 		let statement = text(item.statement)
@@ -539,10 +573,20 @@ export function mergeFacts(existing, raw, evidenceIds, options = {}) {
 			continue;
 		}
 		seen.add(key(statement));
+		const claimed = [...list(item.source_quotes), ...refs.map((evidence_id) => ({ evidence_id, quote: statement }))];
+		const sourceQuotes = claimed.flatMap((source) => {
+			const ref = refs.includes(source?.evidence_id) && evidenceById?.get(source.evidence_id);
+			if (!ref?.fragments) return [];
+			const quote = text(source.quote);
+			const span = matchQuoteFragments(ref.fragments, quote, text(source.fragment_id));
+			return span ? [{ evidence_id: ref.id, fragment_id: span[0].id, ...(span.length > 1 ? { fragment_ids: span.map((entry) => entry.id) } : {}), quote, sha256: ref.sha256 }] : [];
+		});
+		const uniqueQuotes = [...new Map(sourceQuotes.map((source) => [JSON.stringify(source), source])).values()];
 		added.push({
 			type: rawType,
 			statement,
 			evidence_refs: [...new Set(refs)],
+			...(uniqueQuotes.length ? { source_quotes: uniqueQuotes } : {}),
 			status: 'candidate'
 		});
 	}
@@ -913,6 +957,7 @@ export function lint(cases, pointIds, factIds, pointById = null, options = {}) {
 				variant_id: item?.case_role || 'primary',
 				disposition,
 				...issue,
+				case_index: index,
 				at: issue.at || at
 			});
 		};
@@ -923,9 +968,22 @@ export function lint(cases, pointIds, factIds, pointById = null, options = {}) {
 			if (cid && idCount.get(cid) > 1) pushError({ at, code: 'DUPLICATE_CASE_ID', message: `用例编号重复：${cid}`, severity: 'error' });
 			if (!cid && candId && candCount.get(candId) > 1) pushError({ at, code: 'DUPLICATE_CANDIDATE_ID', message: `候选用例编号重复：${candId}`, severity: 'error' });
 			if (!pointIds.has(item.point_id)) pushError({ at, code: 'POINT_MISSING', message: `来源测试点不存在：${item.point_id}`, severity: 'error' });
-			if (!expText || (item.needs_clarification && !item.expected_items?.length)) {
+		const executableCount = (item.expected_items || []).filter((entry) => entry && !entry.unresolved && !entry.blocking).length;
+		for (const entry of item.expected_items || []) {
+			if (entry && (entry.unresolved || entry.blocking) && executableCount > 0) {
+				pushError({ at: `${at}.expected_items[${entry.id || entry.assertion_ref || entry.object}]`, code: 'PENDING_IN_EXPECTED',
+					message: `待裁决判据「${entry.object || entry.id || ''}」不得混入可执行预期：${entry.unresolved || '存在阻断缺口'}`, severity: 'error' });
+			}
+		}
+		for (const pair of obligationConflictPairs(item.expected_items || [])) {
+			if (pair.splittable) continue;
+			pushError({ at: `${at}.expected_items`, code: 'CONDITION_BRANCH_COLLISION',
+				message: `同一观察对象「${pair.object}」在重叠条件下要求互斥结果（「${pair.target_a}」vs「${pair.target_b}」，前提「${pair.condition_a || '未写'}」/「${pair.condition_b || '未写'}」），须提供互斥前提后拆分`, severity: 'error' });
+		}
+			if (!expText || (item.expected_items?.length && item.expected_items.every((entry) => entry.unresolved))
+				|| (item.needs_clarification && !item.expected_items?.length)) {
 				// 全部延期时不能说「缺少预期结果」就算完：要列出延期了哪些义务，否则看不出测试义务去哪了。
-				const deferred = (item.deferred_items || []).map((entry) => `${entry.object}：${entry.unresolved || entry.target}`).filter(Boolean);
+				const deferred = pendingAssertions(item).map((entry) => `${entry.object}：${entry.unresolved || entry.target}`).filter(Boolean);
 				pushError({
 					at, code: deferred.length ? 'ALL_ASSERTIONS_DEFERRED' : 'EXPECTED_EMPTY',
 					message: deferred.length ? `本例已无可执行判据，全部义务延期：${deferred.join('；')}` : '缺少预期结果',
@@ -1337,13 +1395,14 @@ const CASE_COLUMN_SPECS = [
 	{ key: 'images', header: '图片证据', width: 28, get: (item) => figureSummary(item) },
 	{ key: 'source_feature_id', header: '来源功能点ID', width: 14, get: (item) => item.feature_id || '' },
 	{ key: 'source_reference', header: '来源引用', width: 30, get: (item) => item.source_reference || '' },
-	{ key: 'review_conclusion', header: '评审结论', width: 12, get: (item) => item.review_conclusion || (item.review_status === '待确认' ? '待确认' : '待评审') },
-	{ key: 'review_comment', header: '修改意见', width: 24, get: (item) => item.review_comment || '' },
+	{ key: 'review_conclusion', header: '评审结论', width: 12, get: (item) => pendingAssertions(item).length ? '待确认' : (item.review_conclusion || (item.review_status === '待确认' ? '待确认' : '待评审')) },
+	{ key: 'review_comment', header: '修改意见', width: 24, get: (item) => [item.review_comment,
+		...pendingAssertions(item).map((entry) => `待裁决：${entry.object || ''} ${entry.unresolved || ''}`.trim())].filter(Boolean).join('\n') },
 	// 回流读取端（cases.reviewImport）按 JSON 数组解析本列，缺了就无法逐条对账。
 	{ key: 'review_findings', header: '逐条发现', width: 40, get: (item) => item.review_findings || '' },
 	{ key: 'reviewer', header: '评审人', width: 12, get: (item) => item.reviewer || '' },
 	{ key: 'gaps', header: '待完善项', width: 40, get: (item) => {
-		const baseGaps = [...new Set([...(item.gaps || []), ...(item.deferred_items || []).map((d) => (typeof d === 'string' ? d : [d?.field, d?.reason || d?.unresolved].filter(Boolean).join('：')))].filter(Boolean))];
+		const baseGaps = [...new Set([...(item.gaps || []), ...pendingAssertions(item).map((d) => (typeof d === 'string' ? d : [d?.field || d?.object, d?.reason || d?.unresolved].filter(Boolean).join('：')))].filter(Boolean))];
 		const joined = baseGaps.join('；');
 		for (const note of item._dbc_gap_notes || []) {
 			if (!note) continue;
@@ -1740,19 +1799,67 @@ export function featurePrompt(facts, projectName, existingNames = []) {
 	].filter((line, idx, arr) => line !== '' || arr[idx - 1] !== '').join('\n');
 }
 
-export function mergeFeatures(existing, raw, factIds) {
+export function mergeFeatures(existing, raw, factIds, options = {}) {
 	const byName = new Map(existing.map((item) => [item.name, item]));
 	const added = [];
+	const diagnostics = Array.isArray(options?.diagnostics) ? options.diagnostics : null;
+	const requested = options?.requestedFactIds instanceof Set ? options.requestedFactIds : null;
+	const returned = options?.returnedFactIds instanceof Set ? options.returnedFactIds : null;
+	const record = (entry) => { if (diagnostics) diagnostics.push(entry); };
+	const ownerByFact = options?.ownerByFact instanceof Map ? options.ownerByFact : new Map();
+	if (!(options?.ownerByFact instanceof Map)) {
+		for (const feature of existing) {
+			for (const ref of feature.fact_refs || []) if (!ownerByFact.has(ref)) ownerByFact.set(ref, feature.feature_id || feature.name);
+		}
+	}
 	for (const item of list(raw?.features)) {
 		const name = text(item.name);
-		const refs = [...new Set(strings(item.fact_refs).map(text).filter((ref) => factIds.has(ref)))];
-		if (name === '' || refs.length === 0) continue;
-		const prior = byName.get(name);
-		if (prior) {
-			prior.fact_refs = [...new Set([...(prior.fact_refs || []), ...refs])];
+		if (name === '') {
+			record({ type: 'empty_name', raw_refs: strings(item.fact_refs).map(text).filter(Boolean) });
 			continue;
 		}
-		const entry = { name, summary: text(item.summary), fact_refs: refs, status: 'candidate' };
+		const rawRefs = [...new Set(strings(item.fact_refs).map(text).filter(Boolean))];
+		const validRefs = rawRefs.filter((ref) => factIds.has(ref));
+		const invalidRefs = rawRefs.filter((ref) => !factIds.has(ref));
+		if (invalidRefs.length) record({ type: 'invalid_ref', feature_name: name, fact_ids: invalidRefs });
+		if (!validRefs.length) {
+			record({ type: 'empty_fact_refs', feature_name: name, fact_ids: rawRefs });
+			continue;
+		}
+		const prior = byName.get(name);
+		const keptRefs = [];
+		for (const ref of validRefs) {
+			if (returned) returned.add(ref);
+			if (requested && !requested.has(ref)) record({ type: 'context_ref', feature_name: name, fact_id: ref });
+			const owner = ownerByFact.get(ref);
+			const targetOwner = prior?.feature_id || prior?.name || name;
+			if (owner && owner !== targetOwner) {
+				record({ type: 'duplicate_ref_owner', feature_name: name, fact_id: ref, owner });
+				continue;
+			}
+			keptRefs.push(ref);
+		}
+		if (!keptRefs.length) {
+			record({ type: 'no_assignable_refs', feature_name: name, fact_ids: validRefs });
+			continue;
+		}
+		if (prior) {
+			const protectedFeature = Boolean(prior.edited || prior.human_edited || prior.locked
+				|| prior.review_status === 'approved' || prior.source === 'manual');
+			if (protectedFeature) {
+				// 人工修订/已批准功能保持原样，不因同名模型返回而改写或悄悄并入引用。
+				record({ type: 'protected_existing', feature_name: name, fact_ids: keptRefs, reason: '既有功能含人工修订或已批准，保留原内容' });
+				continue;
+			}
+			const before = new Set(prior.fact_refs || []);
+			const merged = [...new Set([...(prior.fact_refs || []), ...keptRefs])];
+			prior.fact_refs = merged;
+			for (const ref of keptRefs) if (!ownerByFact.has(ref)) ownerByFact.set(ref, prior.feature_id || prior.name);
+			record({ type: 'same_name_merged', feature_name: name, added_refs: keptRefs.filter((ref) => !before.has(ref)), protected_existing: false });
+			continue;
+		}
+		const entry = { name, summary: text(item.summary), fact_refs: keptRefs, status: 'candidate' };
+		for (const ref of keptRefs) if (!ownerByFact.has(ref)) ownerByFact.set(ref, name);
 		byName.set(name, entry);
 		added.push(entry);
 	}
@@ -1890,7 +1997,11 @@ export function structureCase(item) {
 		const match = priorByKey.get(key)?.[indexInKey];
 		const id = match?.id && !used.has(match.id) ? (used.add(match.id), match.id) : allocate(`s-${stepDigest(text)}`);
 		// Keep the structured role/key: they are authored, not derivable from text.
-		return { id, text, index: index + 1, anchor: (text.match(/^S\d+/) || [])[0] || '', ...(match?.role ? { role: match.role } : {}), ...(match?.key ? { key: match.key } : {}) };
+		const locFields = {};
+		for (const field of ['location', 'surface', 'channel', 'tool', 'location_type', 'location_ref', 'location_evidence_ref', 'source_ref']) {
+			if (match?.[field] !== undefined && match[field] !== '') locFields[field] = match[field];
+		}
+		return { id, text, index: index + 1, anchor: (text.match(/^S\d+/) || [])[0] || '', ...(match?.role ? { role: match.role } : {}), ...(match?.key ? { key: match.key } : {}), ...locFields };
 	});
 
 	const expectedPrior = (item.expected_items || []).filter((entry) => entry && entry.text !== undefined);

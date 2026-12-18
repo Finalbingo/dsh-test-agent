@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { caseFigurePath } from './case-visuals.js';
 import { figurePlacement, deriveExecutionMeta } from './artifacts.js';
-import { renderAuthoritativeAssertionBody } from './case-structure.js';
+import { renderAuthoritativeAssertionBody, pendingAssertions } from './case-structure.js';
 
 const escape = (value) => String(value ?? '').replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;');
 
@@ -95,7 +95,7 @@ function renderMarkdown(snapshot, items, delays) {
 			lines.push('');
 		}
 		const steps = item.step_items?.length ? item.step_items : (item.steps || []).map((text, index) => ({ text, index: index + 1 }));
-		const expectations = item.expected_items || [];
+		const expectations = (item.expected_items || []).filter((entry) => !entry.unresolved);
 		if (steps.length) {
 			lines.push('### 步骤与预期');
 			steps.forEach((step, index) => {
@@ -106,9 +106,10 @@ function renderMarkdown(snapshot, items, delays) {
 			});
 			lines.push('');
 		}
-		if (item.deferred_items?.length) {
-			lines.push(`### 待裁决判据（${item.deferred_items.length}）`);
-			for (const entry of item.deferred_items) {
+		const pending = pendingAssertions(item);
+		if (pending.length) {
+			lines.push(`### 待裁决判据（${pending.length}）`);
+			for (const entry of pending) {
 				lines.push(`- ${entry.object || ''}：${entry.target || ''}`);
 				if (entry.unresolved) lines.push(`  - 缺口：${entry.unresolved}`);
 				if (entry.evidence_ref) lines.push(`  - 原文：${entry.evidence_ref}`);
@@ -152,14 +153,18 @@ function header(snapshot, items) {
 	const reasonFor = (pointId) => {
 		const reasons = (run.batches || []).flatMap((batch) => [
 			...(batch.status !== 'ok' && (batch.point_ids || []).includes(pointId) ? [batch.error || ''] : []),
-			...(batch.failed_points || []).filter((failure) => failure.point_id === pointId).map((failure) => failure.error || '')
+			...(batch.failed_points || []).filter((failure) => failure.point_id === pointId).map((failure) => `${failure.variant_id ? `[变体 ${failure.variant_id}] ` : ''}${failure.error || ''}`)
 		]).filter(Boolean);
 		return reasons.join('；') || '本轮未产出用例，保留缺口';
 	};
-	const gaps = pending.length || failed.length
-		? `<h2>缺口表</h2><table><tr><th>测试点</th><th>状态</th><th>原因</th></tr>`
-			+ pending.map((point) => `<tr><td>${escape(point.point_id)}</td><td>${failed.includes(point.point_id) ? '生成失败待重试' : '未生成'}</td><td>${escape(reasonFor(point.point_id))}</td></tr>`).join('')
-			+ '</table>'
+	const pendingVariants = Array.isArray(run.pending_variants) ? run.pending_variants : [];
+	const failedVariants = Array.isArray(run.failed_variants) ? run.failed_variants : [];
+	const variantGaps = [...failedVariants, ...pendingVariants];
+	const gapRows = pending.map((point) => `<tr><td>${escape(point.point_id)}</td><td>${failed.includes(point.point_id) ? '生成失败待重试' : '未生成'}</td><td>${escape(reasonFor(point.point_id))}</td></tr>`).join('')
+		+ variantGaps.filter((entry) => entry?.point_id && entry?.variant_id).map((entry) =>
+			`<tr><td>${escape(entry.point_id)} · 变体 ${escape(entry.variant_id)}</td><td>${entry.kind === 'rejected' || entry.reason ? '已拒绝待裁决' : '缺失待重试'}</td><td>${escape(entry.error || entry.reason || '该变体未产出')}</td></tr>`).join('');
+	const gaps = gapRows
+		? `<h2>缺口表</h2><table><tr><th>测试点 / 变体</th><th>状态</th><th>原因</th></tr>${gapRows}</table>`
 		: '';
 	const frozen = snapshot.status === 'frozen' || Boolean(snapshot.model && snapshot.imagesDir);
 	const label = frozen ? '冻结交付' : '候选评审';
@@ -167,7 +172,7 @@ function header(snapshot, items) {
 	<div class="banner"><b>${frozen ? '冻结交付 · 台架未验证' : '候选／未跑台架'}</b>
 	<br>项目 ${escape(snapshot.project || '')} · 模块 ${escape(snapshot.moduleName || '')} · 用例基线 ${escape(baseline.slice(0, 16))}…
 	${snapshot.design_evidence_applicable === false ? '<br>设计图证 · 不适用' : ''}
-	<br>已完成 <b>${covered.size}</b> / 范围测试点 <b>${points.length}</b> · 生成失败待重试 <b>${failed.length}</b> · 未生成 <b>${pending.length}</b>
+	<br>已完成 <b>${covered.size}</b> / 范围测试点 <b>${points.length}</b> · 生成失败待重试 <b>${failed.length}</b> · 未生成 <b>${pending.length}</b>${variantGaps.length ? ` · 变体缺口 <b>${variantGaps.length}</b>${run.partial ? ' · 部分完成' : ''}` : ''}
 	<br>用例 ${cases.length} 条：approved ${approved} · candidate ${cases.length - approved}${stale.length ? ` · <span class="missing">批准已失效 ${stale.length}</span>` : ''}
 	${run.run_id ? `<br>运行 ${escape(run.run_id)}${run.stopped ? ` · 中止原因：${escape(run.stopped)}` : ''}` : ''}</div>${gaps}`;
 }
@@ -177,7 +182,7 @@ function renderCase(item, designEvidence) {
 	const globals = located.filter((entry) => entry.mapped && !entry.step);
 	const unmapped = located.filter((entry) => !entry.mapped);
 	const steps = item.step_items?.length ? item.step_items : (item.steps || []).map((text, index) => ({ id: '', text, index: index + 1 }));
-	const expectations = item.expected_items?.length ? item.expected_items : null;
+	const expectations = item.expected_items?.length ? item.expected_items.filter((entry) => !entry.unresolved) : null;
 	const figuresFor = (stepId, expectedId) => located.filter((entry) => entry.mapped
 		&& (expectedId ? entry.figure.expected_id === expectedId : entry.figure.step_id === stepId));
 	const operations = `<ol>${steps.map((step) => {
@@ -192,9 +197,10 @@ function renderCase(item, designEvidence) {
 		}).join('')}${pictures.map((entry) => picture(entry.figure)).join('')}</li>`;
 	}).join('')}</ol>`;
 	const fallbackExpected = expectations ? '' : `<h3>预期</h3><pre>${escape(item.expected)}</pre>${globals.map((entry) => picture(entry.figure)).join('')}`;
-	const deferred = (item.deferred_items || []).length
-		? `<details open><summary>待裁决判据（${item.deferred_items.length}）· 本轮不可判定</summary>`
-			+ item.deferred_items.map((entry) => `<p class="missing">${entry.assertion_ref ? `${escape(entry.assertion_ref)} · ` : ''}${escape(entry.object)}：${escape(entry.target)}<br>原因 · ${escape(entry.unresolved)}<br>原文 · ${escape(entry.evidence_ref)}</p>`).join('')
+	const pending = pendingAssertions(item);
+	const deferred = pending.length
+		? `<details open><summary>待裁决判据（${pending.length}）· 本轮不可判定</summary>`
+			+ pending.map((entry) => `<p class="missing">${entry.assertion_ref ? `${escape(entry.assertion_ref)} · ` : ''}${escape(entry.object)}：${escape(entry.target)}<br>原因 · ${escape(entry.unresolved)}<br>原文 · ${escape(entry.evidence_ref)}</p>`).join('')
 			+ '</details>'
 		: '';
 	const detailRows = (items, fields) => `<ol>${items.map((entry) => `<li>${escape(entry.text)}${fields

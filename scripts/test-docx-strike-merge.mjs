@@ -72,6 +72,8 @@ assert.ok(para.text.includes('现行有效条款'));
 assert.ok(para.text.includes('取消删除线的有效补充'), 'strike val=0 应保留');
 assert.equal(para.text.includes('已被删除线划掉的条款'), false, '开启的 strike 必须过滤');
 assert.equal(para.text.includes('修订删除内容'), false, '<w:del> 修订删除必须过滤');
+assert.deepEqual(blocks.filter((block) => block.kind === 'deleted').map((block) => block.text).sort(),
+	['修订删除内容', '已被删除线划掉的条款'].sort());
 
 const tbl = blocks.find((b) => b.kind === 'table');
 assert.deepEqual(tbl.rows, [['ECU_A', '信号1'], ['ECU_A', '信号2']], 'vMerge 合并单元格必须继承上一行同列值');
